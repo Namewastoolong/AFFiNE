@@ -112,7 +112,7 @@ await test('Native Playground CI applies desktop gates under the correct conditi
   ]);
   assert.deepEqual(
     [...jobs].flatMap(([job, body]) =>
-      [...body.matchAll(/^ +timeout-minutes: (.+)$/gm)].map(([, value]) => [
+      [...body.matchAll(/^ {4}timeout-minutes: (.+)$/gm)].map(([, value]) => [
         job,
         value,
       ])
