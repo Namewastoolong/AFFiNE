@@ -130,7 +130,7 @@ fn explorer_duplicate_and_move_to_trash_wait_for_the_row_menu_and_confirmation()
                 .store
                 .docs
                 .values()
-                .any(|entry| entry.meta.title == "Copy of Row 0")
+                .any(|entry| entry.meta.title == "Row 0(1)")
         );
     });
 

@@ -625,8 +625,7 @@ mod document_menu {
                 DUPLICATE => {
                     assert_eq!(state.store.docs.len(), count + 1);
                     assert!(state.store.docs.values().any(|copy| {
-                        copy.meta.id != id
-                            && copy.meta.title == format!("Copy of {}", doc.meta.title)
+                        copy.meta.id != id && copy.meta.title == format!("{}(1)", doc.meta.title)
                     }));
                 }
                 ADD_LINKED_DOC => {

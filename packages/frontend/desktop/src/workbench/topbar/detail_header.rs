@@ -421,7 +421,7 @@ pub(in crate::workbench) fn render_detail_header(
         header = header.child(
             block_split_target(icon_frame(
                 id("favorite"),
-                readonly || entry.meta.trashed,
+                readonly,
                 palette,
                 cx.listener(move |this, _, _, cx| {
                     if target.activate(this) && !this.is_workspace_readonly() {
@@ -451,49 +451,56 @@ pub(in crate::workbench) fn render_detail_header(
             }),
         )));
     }
-    let menu_target = target.clone();
-    // The open menu of this header keeps its anchor, so the menu follows the button on each frame.
-    let menu_anchor = shell.header_menu_anchor(&target).unwrap_or_default();
-    let more_bounds = menu_anchor.clone();
-    let header_top = bottom - HEADER_HEIGHT;
-    header = header.child(
-        block_split_target(icon_button(
-            id("more"),
-            ui_tokens::icons::MORE_HORIZONTAL.svg.as_bytes(),
-            false,
-            palette,
-            cx.listener(move |this, _, window, cx| {
-                if menu_target.activate(this) {
-                    this.show_header_overlay(
-                        HeaderOverlay::menu(menu_target.clone(), menu_anchor.clone(), hide_share),
-                        window,
-                        cx,
-                    );
-                }
-            }),
-        ))
-        .w(px(icon_width))
-        .relative()
-        .child(
-            canvas(
-                // The menu opens below the header row, at the right edge of the button.
-                move |bounds, _, _| {
-                    more_bounds.set(Some(Bounds::from_corners(
-                        point(bounds.left(), px(header_top)),
-                        point(bounds.right(), px(bottom)),
-                    )))
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        ),
-    );
+    // A trashed document has no document menu, as `PageHeaderMenuButton` of `0.27.5` returns
+    // nothing for it.
+    if !entry.meta.trashed {
+        let menu_target = target.clone();
+        // The open menu of this header keeps its anchor, so the menu follows the button on each frame.
+        let menu_anchor = shell.header_menu_anchor(&target).unwrap_or_default();
+        let more_bounds = menu_anchor.clone();
+        let header_top = bottom - HEADER_HEIGHT;
+        header = header.child(
+            block_split_target(icon_button(
+                id("more"),
+                ui_tokens::icons::MORE_HORIZONTAL.svg.as_bytes(),
+                false,
+                palette,
+                cx.listener(move |this, _, window, cx| {
+                    if menu_target.activate(this) {
+                        this.show_header_overlay(
+                            HeaderOverlay::menu(
+                                menu_target.clone(),
+                                menu_anchor.clone(),
+                                hide_share,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }
+                }),
+            ))
+            .w(px(icon_width))
+            .relative()
+            .child(
+                canvas(
+                    // The menu opens below the header row, at the right edge of the button.
+                    move |bounds, _, _| {
+                        more_bounds.set(Some(Bounds::from_corners(
+                            point(bounds.left(), px(header_top)),
+                            point(bounds.right(), px(bottom)),
+                        )))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            ),
+        );
+    }
     if !journal {
         header = header.child(div().flex_1().min_w_0());
     }
-    let show_present =
-        !journal && !entry.meta.trashed && mode == DocViewMode::Edgeless && width >= 400.0;
+    let show_present = !journal && mode == DocViewMode::Edgeless && width >= 400.0;
     if show_present {
         let present_target = target.clone();
         let present_id = if index == 0 {

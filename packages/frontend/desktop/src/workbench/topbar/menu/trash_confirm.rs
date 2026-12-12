@@ -71,21 +71,9 @@ impl DesktopShellView {
         if !can_trash_target(self, &overlay.target) {
             return;
         }
-        let target = overlay.target.clone();
+        let doc = overlay.target.doc.clone();
         self.sync_editors(cx);
-        let pane = target.pane_index(self).or_else(|| {
-            self.state
-                .split
-                .panes
-                .iter()
-                .position(|pane| pane.active_route().doc_id() == Some(target.doc.as_str()))
-        });
-        if let Some(pane) = pane {
-            self.state.split.focus_pane(pane);
-            self.state.trash_header_doc(&target.doc);
-        } else {
-            self.state.trash_doc(&target.doc);
-        }
+        self.state.trash_doc(&doc);
         self.close_header_overlay(window, cx);
     }
 

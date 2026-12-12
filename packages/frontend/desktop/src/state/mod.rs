@@ -392,11 +392,7 @@ impl DesktopAppState {
         page.apply_remote_update_v1(&source.session.encode_update_v1().ok()?)
             .ok()?;
         let root = source.snapshot.root.as_ref()?;
-        let title = if source.meta.title.is_empty() {
-            "Copy of Untitled".to_string()
-        } else {
-            format!("Copy of {}", source.meta.title)
-        };
+        let title = duplicated_doc_title(&source.meta.title);
         page.set_block_title_text(&root.id, &title, now.max(0) as u64)
             .ok()?;
         let typed_id = DocId::new(id.clone()).ok()?;
@@ -407,21 +403,26 @@ impl DesktopAppState {
         meta.title = title;
         meta.is_favorite = false;
         meta.journal_date = None;
-        meta.tags.clear();
         meta.page_width = None;
         meta.updated_at_ms = now;
         let update = page.encode_update_v1().ok()?;
-        if let Some(result) = self.store.with_session(now, |session| {
+        let tags = meta.tags.clone();
+        let written = self.store.with_session(now, |session| {
             let empty_page = PageDocSession::new(&id, client_id)
                 .map_err(|error| ClientError::Store(error.to_string()))?;
             session.register_shell_page(typed_id, &meta.title, meta.default_mode, now)?;
+            session.set_document_tags(&id, &meta.tags, now)?;
             session.register_loaded_doc(id.clone(), empty_page);
             session.merge_local_doc_update(&id, &update, now)
-        }) {
-            result.ok()?.then_some(())?;
+        });
+        if let Some(result) = &written {
+            result.as_ref().ok()?.then_some(())?;
             self.store.mark_writer_started(&id);
         }
         self.store.register_seeded(meta, page, note_id, surface_id);
+        if written.is_none() && self.store.directory.db().root().is_meta_initialized() {
+            let _ = self.store.directory.db_mut().set_page_tags(&id, &tags);
+        }
         self.store.index_doc_links(&id);
         Some(id)
     }
@@ -594,13 +595,6 @@ impl DesktopAppState {
         changed
     }
 
-    pub(crate) fn trash_header_doc(&mut self, doc_id: &str) {
-        let active_doc = self.split.active().active_route().doc_id() == Some(doc_id);
-        if self.trash_doc(doc_id) && active_doc {
-            self.navigate_active_pane(DesktopRoute::Trash);
-        }
-    }
-
     pub fn restore_doc(&mut self, doc_id: &str) -> bool {
         if self.store.is_readonly_sqlite() {
             return false;
@@ -730,6 +724,24 @@ impl DesktopAppState {
     }
 }
 
+/// Title of a duplicated document, as `getDuplicatedDocTitle` of `0.27.5` builds it: a
+/// trailing `(n)` becomes `(n+1)`, and any other title gets `(1)`.
+fn duplicated_doc_title(title: &str) -> String {
+    let numbered = title
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
+        .filter(|(_, digits)| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    match numbered {
+        Some((base, digits)) => {
+            let next = digits
+                .parse::<u64>()
+                .map_or(u64::MAX, |n| n.saturating_add(1));
+            format!("{base}({next})")
+        }
+        None => format!("{title}(1)"),
+    }
+}
+
 fn is_openable_doc(store: &DesktopDocStore, doc_id: &str) -> bool {
     store
         .get_doc(doc_id)
@@ -788,18 +800,21 @@ mod tests {
             now,
         ));
 
+        let source_tags = state.store.get_doc("doc-arch").unwrap().meta.tags.clone();
+        assert!(!source_tags.is_empty());
         let copy = state.duplicate_header_doc("doc-arch").expect("copy");
-        let title = "Copy of AFFiNE Desktop Shell Architecture";
+        let title = "AFFiNE Desktop Shell Architecture(1)";
         state.store.unbind_writer();
         let mut session = Arc::into_inner(session).unwrap().into_inner().unwrap();
         let queued = peer.take_pushes();
+        // One root update registers the page and one sets its tags.
         assert_eq!(
             queued
                 .iter()
                 .filter(|push| matches!(&push.address.route,
             DocRoute::Workspace { id, resource: WorkspaceResource::Root } if id == &space))
                 .count(),
-            1
+            2
         );
         assert!(queued.iter().any(|push| matches!(&push.address.route,
             DocRoute::Workspace { id, resource: WorkspaceResource::Page(page) } if id == &space && page == &copy)));
@@ -820,6 +835,7 @@ mod tests {
             .unwrap()
             .expect("copy in persisted directory");
         assert_eq!(entry.title, title);
+        assert_eq!(entry.tags, source_tags);
         let row = reopened
             .directory()
             .lock_directory()
@@ -832,6 +848,44 @@ mod tests {
         let page = sqlite.load_doc_session(&copy, 42).await.unwrap().unwrap();
         let root = page.read_page_snapshot().unwrap().root.unwrap();
         assert!(matches!(&root.content, BlockContent::Page { title: text } if text.plain == title));
+    }
+
+    #[test]
+    fn duplicate_keeps_the_tags_of_its_source_without_a_session() {
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
+        let tags = state.store.get_doc("doc-arch").unwrap().meta.tags.clone();
+        assert!(!tags.is_empty());
+        let copy = state.duplicate_header_doc("doc-arch").expect("copy");
+        assert_eq!(state.store.get_doc(&copy).unwrap().meta.tags, tags);
+        let page = state.store.directory.db().root().get_page(&copy).unwrap();
+        assert_eq!(page.expect("copy in meta.pages").tags, tags);
+    }
+
+    #[test]
+    fn duplicated_doc_title_numbers_a_trailing_sequence_like_0_27_5() {
+        // Expected titles are the output of `getDuplicatedDocTitle`
+        // (`packages/frontend/core/src/modules/doc/services/duplicate-title.ts`) for each input.
+        for (title, expected) in [
+            ("", "(1)"),
+            ("Foo", "Foo(1)"),
+            ("Foo(1)", "Foo(2)"),
+            ("Foo (2)", "Foo (3)"),
+            ("Foo(9)", "Foo(10)"),
+            (" Foo ", " Foo (1)"),
+            ("Foo (1) ", "Foo (1) (1)"),
+            ("Foo(x)", "Foo(x)(1)"),
+            ("Foo()", "Foo()(1)"),
+            ("(3)", "(4)"),
+            ("a(1)(2)", "a(1)(3)"),
+            ("Foo(007)", "Foo(8)"),
+            ("Foo\u{ff08}1\u{ff09}", "Foo\u{ff08}1\u{ff09}(1)"),
+            ("Foo(1", "Foo(1(1)"),
+            ("中文(5)", "中文(6)"),
+            ("Foo(\u{661})", "Foo(\u{661})(1)"),
+            ("Foo(-1)", "Foo(-1)(1)"),
+        ] {
+            assert_eq!(duplicated_doc_title(title), expected, "{title:?}");
+        }
     }
 
     #[test]

@@ -350,7 +350,7 @@ mod tests {
             (DocViewMode::Edgeless, 399, false, false),
             (DocViewMode::Edgeless, 400, false, true),
             (DocViewMode::Edgeless, 1280, false, true),
-            (DocViewMode::Edgeless, 1280, true, false),
+            (DocViewMode::Edgeless, 1280, true, true),
         ] {
             let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-02");
             state.navigate_active_pane(DesktopRoute::Doc("doc-board".into()));

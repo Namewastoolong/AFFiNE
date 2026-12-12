@@ -367,11 +367,132 @@ fn workbench_buttons_close_an_inactive_tab_and_confirm_before_moving_the_page_to
                 .iter()
                 .any(|doc| doc.id == new_id)
         );
-        assert!(matches!(
-            view.state.split.active().active_route(),
-            crate::split_view::DesktopRoute::Trash
-        ));
+        assert_eq!(
+            view.state.split.active().active_route().doc_id(),
+            Some(new_id.as_str())
+        );
     });
+}
+
+#[cfg(test)]
+mod header_trash {
+    use super::*;
+
+    #[test]
+    fn header_trash_keeps_each_pane_on_its_page_read_only_with_the_restore_bar_favorite_and_no_menu()
+     {
+        use crate::split_view::DesktopRoute;
+
+        let routes = |view: &DesktopShellView| {
+            view.state
+                .split
+                .panes
+                .iter()
+                .flat_map(|pane| pane.tabs.iter().map(|tab| (tab.id, tab.route.clone())))
+                .collect::<Vec<_>>()
+        };
+        let editor_readonly =
+            |view: &DesktopShellView, pane, cx: &mut Context<DesktopShellView>| {
+                view.editor_host()
+                    .pane_entity(pane)
+                    .map(|editor| editor.read(cx).page_readonly())
+            };
+        let has = |app: &Workbench, id: &str| {
+            app.shell(|_, window, _| window.frame_snapshot().record_count(id))
+        };
+        // The split pane shows another document, then the same document as the first pane.
+        for split_doc in ["doc-sync", "doc-arch"] {
+            let shared = split_doc == "doc-arch";
+            let app = Workbench::new(1440, 900);
+            let (tab_0, tab_1) = app.shell(|view, _, cx| {
+                let scope = view.state.current_scope();
+                view.state.split.active_mut().push_tab(
+                    scope,
+                    DesktopRoute::Doc("doc-sync".into()),
+                    crate::DocViewMode::Page,
+                );
+                let tab_1 = view.state.split.active().active_tab().id;
+                view.state.split.active_mut().select_tab(0);
+                let tab_0 = view.state.split.active().active_tab().id;
+                view.state.open_doc_in_split(split_doc);
+                view.state.split.focus_pane(0);
+                cx.notify();
+                (tab_0, tab_1)
+            });
+            app.window.request_frame();
+            let before = app.shell(|view, _, _| {
+                assert_eq!(
+                    view.state.split.panes[0].active_route().doc_id(),
+                    Some("doc-arch")
+                );
+                assert_eq!(
+                    view.state.split.panes[1].active_route().doc_id(),
+                    Some(split_doc)
+                );
+                routes(view)
+            });
+            app.click("desktop.topbar.more");
+            app.click("desktop.header.menu.trash");
+            app.click("desktop.header.trash.confirm");
+            app.shell(|view, _, cx| {
+                assert!(view.state.store.get_doc("doc-arch").unwrap().meta.trashed);
+                assert_eq!(routes(view), before, "{split_doc}");
+                assert_eq!(view.state.split.active_pane, 0);
+                for (index, doc) in [(0, "doc-arch"), (1, split_doc)] {
+                    let pane = &view.state.split.panes[index];
+                    let trashed = doc == "doc-arch";
+                    let (pane, tab) = (pane.id, pane.active_tab().id);
+                    assert_eq!(
+                        view.is_pane_readonly(pane, tab, doc),
+                        trashed,
+                        "{index} {doc}"
+                    );
+                    assert_eq!(
+                        editor_readonly(view, pane, cx),
+                        Some(trashed),
+                        "{index} {doc}"
+                    );
+                }
+            });
+            assert_eq!(has(&app, "desktop.trash.footer"), 1 + usize::from(shared));
+            let favorite = |app: &Workbench| {
+                app.shell(|view, _, _| {
+                    view.state
+                        .store
+                        .get_doc("doc-arch")
+                        .unwrap()
+                        .meta
+                        .is_favorite
+                })
+            };
+            let was_favorite = favorite(&app);
+            app.click("desktop.topbar.favorite");
+            assert_eq!(favorite(&app), !was_favorite, "{split_doc}");
+            assert_eq!(has(&app, "desktop.topbar.more"), 0, "{split_doc}");
+            assert_eq!(
+                has(&app, "desktop.pane.1.topbar.more"),
+                usize::from(!shared),
+                "{split_doc}"
+            );
+            app.click("desktop.trash.footer.restore");
+            app.shell(|view, _, cx| {
+                assert!(!view.state.store.get_doc("doc-arch").unwrap().meta.trashed);
+                assert_eq!(routes(view), before, "{split_doc}");
+                let pane_0 = view.state.split.panes[0].id;
+                assert!(!view.is_pane_readonly(pane_0, tab_0, "doc-arch"));
+                assert_eq!(editor_readonly(view, pane_0, cx), Some(false));
+                assert!(
+                    view.state.split.panes[0]
+                        .tabs
+                        .iter()
+                        .any(|tab| tab.id == tab_1)
+                );
+            });
+            assert_eq!(has(&app, "desktop.trash.footer"), 0, "{split_doc}");
+            app.click("desktop.topbar.more");
+            assert_eq!(has(&app, "desktop.header.menu"), 1, "{split_doc}");
+        }
+    }
 }
 
 #[test]
