@@ -12,7 +12,7 @@
 use anyhow::{Context as _, Result, bail};
 use playground::{PlaygroundMode, PlaygroundOptions, PlaygroundTheme};
 use serde::Deserialize;
-use ui_harness::{ShotHost, ShotTarget};
+use ui_harness::{DumpFields, ShotHost, ShotTarget};
 
 use super::{HeadlessSession, OverlayState, apply_overlay_state, start_headless_session};
 
@@ -32,6 +32,23 @@ impl ShotHost for HeadlessSession {
             window: self.window_handle.into(),
             headless_win: &self.headless_win,
         }
+    }
+
+    fn with_dump_capture<T>(run: impl FnOnce() -> T) -> T {
+        playground::with_database_snapshots(run)
+    }
+
+    fn dump_fields(&self, frame: &ui::FrameSnapshot) -> Result<DumpFields> {
+        self.app.update(|cx| {
+            self.window_handle.read_with(cx, |view, _| {
+                let mut fields = DumpFields::new();
+                view.extend_dump_fields(
+                    ui_harness::script::dump_element_bounds(frame),
+                    &mut fields,
+                );
+                fields
+            })
+        })
     }
 }
 

@@ -30,7 +30,7 @@ pub struct DatabaseTableCell<'a> {
     pub primitives: Range<usize>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct TableAccessibility {
     pub(crate) primitive_offset: usize,
     columns: Vec<Column>,
@@ -39,12 +39,14 @@ pub(crate) struct TableAccessibility {
     primitive_ends: Vec<u32>,
 }
 
+#[derive(Clone, Debug)]
 struct Column {
     id: String,
     label: String,
     rect: FlowRect,
 }
 
+#[derive(Clone, Debug)]
 struct Row {
     id: String,
     group: Option<usize>,
@@ -104,12 +106,18 @@ impl DatabaseAccessibility {
 
     /// Visit the headers and cells that intersect the unscrolled block-local viewport.
     /// Layout sorts the columns by horizontal position and rows by vertical position.
-    pub fn visit_table_cells(
+    pub fn visit_table_cells(&self, viewport: FlowRect, visit: impl FnMut(DatabaseTableCell<'_>)) {
+        self.table.visit_table_cells(viewport, visit);
+    }
+}
+
+impl TableAccessibility {
+    pub(super) fn visit_table_cells(
         &self,
         viewport: FlowRect,
         mut visit: impl FnMut(DatabaseTableCell<'_>),
     ) {
-        let table = &self.table;
+        let table = self;
         let first_column = table
             .columns
             .partition_point(|col| col.rect.right() <= viewport.x);

@@ -10,6 +10,9 @@
 
 pub use frame_audit::{AuditViolation, SnapshotRect};
 
+/// Storage that occupies no space and holds no elements without snapshot support.
+pub type SnapshotStorage<T> = [T; cfg!(any(test, feature = "harness")) as usize];
+
 /// Build child elements that only contribute snapshot regions.
 pub fn snapshot_children(
     build: impl FnOnce(&mut Vec<crate::AnyElement>),

@@ -14,7 +14,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use blocksuite_playground_doc::read::BlockContent;
 use serde::Deserialize;
 use ui::{AnyWindowHandle, Edges, WindowInsets, px};
-use ui_harness::{ShotConfig, ShotHost, ShotTarget, run_shot_cli};
+use ui_harness::{DumpFields, ShotConfig, ShotHost, ShotTarget, run_shot_cli};
 use ui_tokens::ThemeMode;
 
 use super::{MobileSession, start_session_with_view};
@@ -48,6 +48,25 @@ impl ShotHost for MobileSession {
             window: AnyWindowHandle::from(self.window_handle),
             headless_win: &self.headless_win,
         }
+    }
+
+    fn with_dump_capture<T>(run: impl FnOnce() -> T) -> T {
+        playground::with_database_snapshots(run)
+    }
+
+    fn dump_fields(&self, frame: &ui::FrameSnapshot) -> Result<DumpFields> {
+        self.app.update(|cx| {
+            self.window_handle.read_with(cx, |view, cx| {
+                let mut fields = DumpFields::new();
+                if let Some(editor) = view.page_editor() {
+                    editor.read(cx).extend_dump_fields(
+                        ui_harness::script::dump_element_bounds(frame),
+                        &mut fields,
+                    );
+                }
+                fields
+            })
+        })
     }
 }
 

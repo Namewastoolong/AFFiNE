@@ -18,6 +18,7 @@ use super::{
     DatabaseUiState, InlineAxis, filter_search_and_sort_view_rows, filter_sort_bar,
     render_calendar, render_chrome, render_kanban, render_table, render_table_parts,
     rich_cell_cache::{CellCacheEnvironment, DatabaseBlockCellCache},
+    snapshot_regions::{SnapshotLayout, ViewGeometry},
     table_selection,
 };
 
@@ -103,6 +104,7 @@ pub(crate) fn layout_database_block_cached(
         data.views.iter().collect()
     };
     let is_touch = form_factor.is_touch_form_factor();
+    let mut snapshots = SnapshotLayout::new();
     let mut accessibility = is_touch.then(|| super::DatabaseAccessibility {
         title: title_text.into(),
         title_rect,
@@ -388,6 +390,11 @@ pub(crate) fn layout_database_block_cached(
     // 6. Render active view content starting at `y`.
     let content_top = y;
     let mut frozen = 0.0;
+    let kanban = if active_view.mode == DatabaseViewMode::Kanban {
+        render_kanban::layout_kanban_lanes(&ctx)
+    } else {
+        None
+    };
     let (
         content_h,
         content_max_x,
@@ -402,9 +409,14 @@ pub(crate) fn layout_database_block_cached(
             table_groups,
             content_top,
             &mut frozen,
-            accessibility.as_mut(),
+            accessibility
+                .as_mut()
+                .map(|info| &mut info.table)
+                .or_else(|| snapshots.table_geometry()),
         ),
-        DatabaseViewMode::Kanban => render_kanban::render_kanban_view(&ctx, content_top),
+        DatabaseViewMode::Kanban => {
+            render_kanban::render_kanban_view(&ctx, content_top, kanban.as_ref())
+        }
         DatabaseViewMode::Calendar => {
             let (h, mx, vp, vh, vah, pa) =
                 render_calendar::render_calendar_view(&ctx, content_top, phone_calendar_can_add);
@@ -461,6 +473,10 @@ pub(crate) fn layout_database_block_cached(
             })
             .cloned();
     }
+    snapshots.seal_table(
+        accessibility.as_ref().map(|info| &info.table),
+        prims.len() + 1,
+    );
     prims.extend(view_prims);
     hits.extend(view_hits);
     authoring_hits.extend(view_auth_hits);
@@ -627,6 +643,18 @@ pub(crate) fn layout_database_block_cached(
         }
     }
 
+    snapshots.collect(
+        &ctx,
+        ViewGeometry {
+            hits: &hits,
+            authoring_hits: &authoring_hits,
+            overflow_count: overflow_tabs.len(),
+            content_top,
+            calendar_month: (cal_y, cal_m),
+            kanban: kanban.as_ref(),
+        },
+    );
+
     DatabaseLayoutOutput {
         height: total_height,
         plain: plain_parts.join(" | "),
@@ -648,5 +676,6 @@ pub(crate) fn layout_database_block_cached(
         view_tabs_scroll_px,
         view_tabs_max_scroll_px,
         accessibility,
+        snapshots,
     }
 }

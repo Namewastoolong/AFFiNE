@@ -37,6 +37,64 @@ Optional `frames_dir` on `pointer_move` saves one full-window PNG per movement s
 }
 ```
 
+### Read a frame with `dump_ids`
+
+`{"op":"dump_ids","prefix":"page.block.","out":"blocks.json"}` writes a JSON array
+in ID order. Omit `out` to write to stdout. Each row starts with `id`, `bounds`,
+`text`, `role`, `interactive`, and `focused`. Bounds use logical window pixels.
+The optional `prefix` applies to the full ID.
+
+The BlockSuite hosts append these fields when the corresponding element is in the frame.
+
+- A `page.block.<id>` row carries the full JS `flavour` and a short `type`,
+  for example `paragraph:h2`, `list:todo`,
+  `code:rust`, or `database:kanban`. The first part is the JS flavour without
+  `affine:`. Subtypes use the original model value. To-do rows carry `checked`,
+  code rows carry `language`, and database rows carry the active `view`.
+- Rich-text blocks carry `marks`, an array of JS delta runs in model order,
+  each with `insert` and optional `attributes`. Embeds keep the original
+  value. Attribute keys such as `bold`, `italic`, `underline`, `strike`,
+  `code`, `link`, and `reference` appear in alphabetical order.
+  `type` and `marks` read the shared document, while the existing `text`
+  field can show uncommitted IME composition.
+- `edgeless.viewport` carries `tool`, `viewport_center` as world `[x,y]`, and
+  `zoom` as a multiplier. For example, `1.25` is 125%.
+  The link and mind map menus use the JS `default` tool.
+
+A script with `dump_ids` also registers the visible database regions. IDs are
+descendants of `page.block.<id>`.
+
+- `views`, `views.tab.<view-id>`, `views.more`, and `views.add` identify the
+  view bar and its controls. `toolbar.filter`, `toolbar.sort`, `toolbar.search`,
+  and `toolbar.view_settings` identify the tools when they are available.
+- A Table view uses `header.<column-id>`, `cell.<row-id>.<column-id>`, and
+  `new_record`. Empty visible cells carry empty text. A grouped cell adds
+  `.group.<group-key>` so repeated records have distinct IDs.
+- A Kanban view uses `kanban.group.<group-key>` and
+  `kanban.group.<group-key>.card.<row-id>`. A multi-select card has an ID in
+  each group where it appears. A shown lane add button ends in `.new_record`.
+- A Calendar view uses `calendar.day.<YYYY-MM-DD>` and
+  `calendar.day.<YYYY-MM-DD>.event.<row-id>`. For a multi-day event the date
+  is the start of the drawn segment. Phone agenda cards use
+  `calendar.agenda.<YYYY-MM-DD>.event.<row-id>`. A shown add button ends in
+  `.new_record`. Hover overlays may use their own IDs, such as
+  `overlay.calendar_day_new_row` and `overlay.kanban_lane_footer_add`.
+
+View, row, and column suffixes use model IDs and keep their identity through
+filtering, sorting, and scrolling. The export escapes `%` as `%25` and `.` as
+`%2E` inside these suffixes and the group keys. The dump contains only the
+regions visible in the current frame. The dump adds model fields to existing
+block roots whose visible region intersects their editor viewport. Page
+registers a root when the entire block fits vertically in the viewport.
+A clipped database can still have visible child regions. In split views, the
+frame keeps the last element registered for each ID.
+
+Expect new rows when filtering by `page.block.`. To count blocks, select rows
+with `flavour`. The host runs `with_database_snapshots` around window setup
+and replay so the first layout has the needed geometry. Reusing an open window
+requires rebuilding the layout and its cached block bodies. Programmatic
+`run_steps` has no host and emits the base fields.
+
 ## Profiling
 
 - `alloc.rs` counts the heap allocations of a thread. A harness binary expands `ui_harness::install_counting_allocator!()` once (the crate itself keeps `#![forbid(unsafe_code)]`). Counting runs only while a `CountingScope` is open; scopes nest. The hooks use `try_with`, so a free during thread teardown is not counted and never panics.

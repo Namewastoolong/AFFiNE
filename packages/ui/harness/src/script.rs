@@ -7,7 +7,7 @@
 //! it, and writes screenshots, frame snapshots and element dumps.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -34,9 +34,37 @@ pub struct ShotTarget<'a> {
     pub headless_win: &'a HeadlessWindow,
 }
 
+/// Additional `dump_ids` fields keyed by the ID of an existing snapshot element.
+pub type DumpFields = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
+
+/// Look up an element's bounds and content mask in the frame being dumped.
+pub fn dump_element_bounds(
+    frame: &FrameSnapshot,
+) -> impl Fn(&str) -> Option<(SnapshotRect, SnapshotRect)> + '_ {
+    move |id| {
+        frame
+            .elements
+            .get(id)
+            .map(|element| (element.bounds, element.content_mask))
+    }
+}
+
 /// A harness session that owns a headless window.
 pub trait ShotHost {
     fn shot_target(&self) -> ShotTarget<'_>;
+
+    /// Enable host capture around a script that contains `dump_ids`, including window setup.
+    fn with_dump_capture<T>(run: impl FnOnce() -> T) -> T
+    where
+        Self: Sized,
+    {
+        run()
+    }
+
+    /// Read host fields for the frame being dumped. The six built-in fields are reserved.
+    fn dump_fields(&self, _snapshot: &FrameSnapshot) -> Result<DumpFields> {
+        Ok(DumpFields::new())
+    }
 }
 
 impl ShotTarget<'_> {
@@ -158,9 +186,11 @@ struct DumpedElement<'a> {
     role: serde_json::Value,
     interactive: bool,
     focused: bool,
+    #[serde(flatten)]
+    fields: Option<&'a serde_json::Map<String, serde_json::Value>>,
 }
 
-fn dump_ids(snapshot: &FrameSnapshot, prefix: Option<&str>) -> Result<String> {
+fn dump_ids(snapshot: &FrameSnapshot, fields: &DumpFields, prefix: Option<&str>) -> Result<String> {
     let rows = snapshot
         .elements
         .values()
@@ -173,6 +203,7 @@ fn dump_ids(snapshot: &FrameSnapshot, prefix: Option<&str>) -> Result<String> {
                 role: serde_json::to_value(el.role)?,
                 interactive: el.interactive,
                 focused: el.focused,
+                fields: fields.get(&el.id),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -195,6 +226,7 @@ fn write_file(path: &Path, text: &str) -> Result<()> {
 
 struct Runner<'a, 'b> {
     t: &'b ShotTarget<'a>,
+    host: Option<&'b dyn ShotHost>,
     base_dir: &'b Path,
     dirty: bool,
     written: Vec<PathBuf>,
@@ -361,7 +393,13 @@ impl Runner<'_, '_> {
                 self.dirty = *ms == 0;
             }
             ShotStep::DumpIds { prefix, out } => {
-                let json = dump_ids(&self.t.snapshot()?, prefix.as_deref())?;
+                let snapshot = self.t.snapshot()?;
+                let fields = self
+                    .host
+                    .map(|host| host.dump_fields(&snapshot))
+                    .transpose()?
+                    .unwrap_or_default();
+                let json = dump_ids(&snapshot, &fields, prefix.as_deref())?;
                 match out {
                     Some(out) => {
                         let out = self.path(out);
@@ -583,16 +621,18 @@ pub fn run_steps(
     base_dir: &Path,
 ) -> Result<Vec<PathBuf>> {
     prepare_steps(steps, base_dir)?;
-    run_validated_steps(target, steps, base_dir)
+    run_validated_steps(target, None, steps, base_dir)
 }
 
 fn run_validated_steps(
     target: &ShotTarget<'_>,
+    host: Option<&dyn ShotHost>,
     steps: &[ShotStep],
     base_dir: &Path,
 ) -> Result<Vec<PathBuf>> {
     let mut runner = Runner {
         t: target,
+        host,
         base_dir,
         dirty: true,
         written: Vec::new(),
@@ -649,8 +689,19 @@ pub fn run_shot_cli<H: ShotHost>(
         out_dir.unwrap_or_else(|| script.parent().unwrap_or(Path::new("")).to_path_buf());
     prepare_steps(&batch.steps, &base_dir)
         .with_context(|| format!("validating {}", script.display()))?;
-    let host = open(&batch.config)?;
-    let written = run_validated_steps(&host.shot_target(), &batch.steps, &base_dir)?;
+    let run = || {
+        let host = open(&batch.config)?;
+        run_validated_steps(&host.shot_target(), Some(&host), &batch.steps, &base_dir)
+    };
+    let written = if batch
+        .steps
+        .iter()
+        .any(|step| matches!(step, ShotStep::DumpIds { .. }))
+    {
+        H::with_dump_capture(run)?
+    } else {
+        run()?
+    };
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({ "written": written }))?
@@ -669,6 +720,56 @@ mod tests {
         Application, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Render, Window,
         WindowBounds, WindowOptions, div, prelude::*, size,
     };
+
+    #[test]
+    fn dump_fields_append_after_existing_keys_and_respect_the_prefix() {
+        let mut snapshot = FrameSnapshot::new(40.0, 30.0, 1.0);
+        for id in ["second", "first"] {
+            snapshot.record(ui::DebugElementSnapshot::new(
+                id,
+                snapshot.viewport,
+                snapshot.viewport,
+            ));
+        }
+        let fields = DumpFields::from_iter([
+            (
+                "first".into(),
+                serde_json::Map::from_iter([("value".into(), 1.into())]),
+            ),
+            (
+                "second".into(),
+                serde_json::Map::from_iter([("value".into(), 2.into())]),
+            ),
+            (
+                "missing".into(),
+                serde_json::Map::from_iter([("value".into(), 3.into())]),
+            ),
+        ]);
+        for (prefix, rows) in [(None, 2), (Some("first"), 1), (Some("missing"), 0)] {
+            let old = dump_ids(&snapshot, &DumpFields::new(), prefix).unwrap();
+            let new = dump_ids(&snapshot, &fields, prefix).unwrap();
+            let actual: Vec<serde_json::Value> = serde_json::from_str(&new).unwrap();
+            assert_eq!(actual.len(), rows);
+            let expected = old.replacen(
+                "\"focused\": false",
+                "\"focused\": false,\n    \"value\": 1",
+                1,
+            );
+            let expected = if rows == 2 {
+                let split = "\"value\": 1";
+                let (head, tail) = expected.split_once(split).unwrap();
+                let tail = tail.replacen(
+                    "\"focused\": false",
+                    "\"focused\": false,\n    \"value\": 2",
+                    1,
+                );
+                format!("{head}{split}{tail}")
+            } else {
+                expected
+            };
+            assert_eq!(new, expected);
+        }
+    }
 
     #[test]
     fn crop_rect_physical_scales_pads_and_clamps() {

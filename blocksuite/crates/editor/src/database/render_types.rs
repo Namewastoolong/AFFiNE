@@ -76,6 +76,7 @@ pub struct DatabaseLayoutOutput {
     pub view_tabs_scroll_px: f32,
     pub view_tabs_max_scroll_px: f32,
     pub(crate) accessibility: Option<super::DatabaseAccessibility>,
+    pub(crate) snapshots: super::snapshot_regions::SnapshotLayout,
 }
 
 /// Shared rendering context passed into Table / Kanban / Calendar view painters.

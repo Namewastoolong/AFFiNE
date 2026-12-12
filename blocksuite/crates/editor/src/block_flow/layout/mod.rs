@@ -248,6 +248,9 @@ impl BlockFlow {
         self.database_accessibility = pass.database_accessibility;
         self.database_accessibility
             .retain(|id, _| self.bodies.contains_key(id));
+        self.database_state
+            .snapshots
+            .retain(|id| self.bodies.contains_key(id));
         self.database_authoring_hits = pass.database_authoring_hits;
         self.database_popover_anchors = pass.database_popover_anchors;
         self.database_active_cells = pass.database_active_cells;

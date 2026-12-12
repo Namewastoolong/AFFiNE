@@ -36,5 +36,6 @@ pub mod trace;
 pub use compare::run_compare_cli;
 #[cfg(not(target_family = "wasm"))]
 pub use script::{
-    ShotBatch, ShotConfig, ShotHost, ShotStep, ShotTarget, capture_png, run_shot_cli, run_steps,
+    DumpFields, ShotBatch, ShotConfig, ShotHost, ShotStep, ShotTarget, capture_png, run_shot_cli,
+    run_steps,
 };

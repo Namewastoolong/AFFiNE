@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use affine_desktop::{ContentHash, DesktopAppState, DesktopDocStore, route_spec::RouteSpec};
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde::Deserialize;
-use ui_harness::{ShotHost, ShotTarget};
+use ui_harness::{DumpFields, ShotHost, ShotTarget};
 use ui_tokens::ThemeMode;
 
 use super::{
@@ -66,6 +66,32 @@ impl ShotHost for DesktopSession {
             window: self.window_handle.into(),
             headless_win: &self.headless_win,
         }
+    }
+
+    fn with_dump_capture<T>(run: impl FnOnce() -> T) -> T {
+        playground::with_database_snapshots(run)
+    }
+
+    fn dump_fields(&self, frame: &ui::FrameSnapshot) -> Result<DumpFields> {
+        self.app.update(|cx| {
+            self.window_handle.read_with(cx, |view, cx| {
+                let mut fields = DumpFields::new();
+                let host = view.editor_host();
+                let panes = view
+                    .state()
+                    .split
+                    .panes
+                    .iter()
+                    .filter_map(|pane| host.pane_entity(pane.id));
+                for editor in panes.chain(host.peek_entity()) {
+                    editor.read(cx).extend_dump_fields(
+                        ui_harness::script::dump_element_bounds(frame),
+                        &mut fields,
+                    );
+                }
+                fields
+            })
+        })
     }
 }
 

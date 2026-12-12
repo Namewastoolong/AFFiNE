@@ -37,6 +37,11 @@ mod rich_cell_cache;
 mod row_ops;
 mod search;
 mod select_popover;
+mod snapshot_regions;
+pub use snapshot_regions::{
+    DatabaseSnapshotLayout, DatabaseSnapshotRegion, database_snapshots_enabled,
+    snapshot_id_component, with_database_snapshots,
+};
 mod sort_key;
 mod table_selection;
 mod title;
@@ -244,6 +249,7 @@ pub struct DatabaseFlowState {
     /// Blocks whose view state changed since the host last took them for a layout pass.
     dirty_blocks: BTreeSet<String>,
     cell_caches: RefCell<Vec<(String, RefCell<rich_cell_cache::DatabaseBlockCellCache>)>>,
+    pub(crate) snapshots: snapshot_regions::SnapshotCache,
 }
 
 impl Clone for DatabaseFlowState {
@@ -255,11 +261,19 @@ impl Clone for DatabaseFlowState {
             revision: self.revision,
             dirty_blocks: self.dirty_blocks.clone(),
             cell_caches: RefCell::default(),
+            snapshots: Default::default(),
         }
     }
 }
 
 impl DatabaseFlowState {
+    pub fn snapshot_layout(
+        &self,
+        block_id: &str,
+    ) -> Option<std::cell::Ref<'_, DatabaseSnapshotLayout>> {
+        self.snapshots.get(block_id)
+    }
+
     pub(crate) fn cell_cache(
         &self,
         block_id: &str,

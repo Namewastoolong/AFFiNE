@@ -184,18 +184,30 @@ pub(super) fn seed_authoring_doc(title_less: bool) -> (DocState, String) {
     (state, db_id)
 }
 
+type AuthoringWindow = (
+    std::rc::Rc<HeadlessPlatform>,
+    ApplicationHandle,
+    WindowHandle<PlaygroundView>,
+    HeadlessWindow,
+);
+
 pub(super) fn open_authoring_window(
     w: u32,
     h: u32,
     opts: PlaygroundOptions,
     state: DocState,
-) -> (
-    std::rc::Rc<HeadlessPlatform>,
-    ApplicationHandle,
-    WindowHandle<PlaygroundView>,
-    HeadlessWindow,
-) {
-    let platform = HeadlessPlatform::new(w, h, 1.0);
+) -> AuthoringWindow {
+    open_scaled_authoring_window(w, h, 1.0, opts, state)
+}
+
+pub(super) fn open_scaled_authoring_window(
+    w: u32,
+    h: u32,
+    scale: f32,
+    opts: PlaygroundOptions,
+    state: DocState,
+) -> AuthoringWindow {
+    let platform = HeadlessPlatform::new(w, h, scale);
     let win_cell = std::rc::Rc::new(std::cell::RefCell::new(None));
     let win_out = win_cell.clone();
     let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {

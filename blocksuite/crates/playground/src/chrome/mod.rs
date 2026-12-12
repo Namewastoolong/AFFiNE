@@ -706,6 +706,7 @@ impl ui::Render for PlaygroundView {
         let mut popovers = Vec::new();
         if self.edgeless.capture_keep_ids.is_none() {
             if let Some((_, layout, _)) = self.active_overlay_target() {
+                popovers.extend(self.database_snapshot_elements(window));
                 popovers.extend(self.database_popover_elements(&layout, window, cx));
                 popovers.extend(self.database_dnd_overlay_elements(window, cx));
             }

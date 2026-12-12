@@ -1,6 +1,6 @@
 //! Kanban view renderer for `affine:database` (`0.27.5` `kanban/kanban-view-manager.ts`).
 
-use blocksuite_playground_doc::read::DatabaseColumn;
+use blocksuite_playground_doc::read::{DatabaseColumn, DatabaseGroupBy};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
@@ -9,8 +9,8 @@ use crate::{
 };
 
 use super::{
-    DatabaseActiveCellLayout, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseHitTarget,
-    DatabasePopoverAnchor, InlineAxis,
+    DatabaseActiveCellLayout, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseGroupBucket,
+    DatabaseHitTarget, DatabasePopoverAnchor, InlineAxis,
     add_group::{ADD_GROUP_W, can_add_group, push_add_group_button},
     column_ops::SelectColumnStyleCache,
     group_view_rows_with_titles,
@@ -19,12 +19,59 @@ use super::{
     resolve_effective_group_by, resolve_tag_color,
 };
 
-const LANE_WIDTH: f32 = 260.0;
-const LANE_GAP: f32 = 12.0;
+pub(super) const LANE_WIDTH: f32 = 260.0;
+pub(super) const LANE_GAP: f32 = 12.0;
 const LANE_PAD: f32 = 4.0;
 const CARD_GAP: f32 = 12.0;
-const LANE_HEADER_HEIGHT: f32 = 36.0;
+pub(super) const LANE_HEADER_HEIGHT: f32 = 36.0;
 const PAD_X: f32 = 8.0;
+
+pub(super) struct KanbanLaneLayout {
+    pub group_by: DatabaseGroupBy,
+    pub buckets: Vec<DatabaseGroupBucket>,
+    pub order: Vec<usize>,
+    pub first_x: f32,
+    pub add_group_w: f32,
+    pub total_width: f32,
+}
+
+pub(super) fn layout_kanban_lanes(ctx: &DbRenderCtx<'_>) -> Option<KanbanLaneLayout> {
+    let group_by = resolve_effective_group_by(ctx.view, ctx.data)?;
+    let buckets = group_view_rows_with_titles(
+        ctx.rows,
+        ctx.view,
+        &group_by,
+        ctx.data,
+        ctx.now_ms,
+        ctx.offset_at_ms,
+        ctx.page_titles,
+    );
+    let lane_count = buckets.len().max(1);
+    let add_group_w = if can_add_group(ctx, &group_by) {
+        ADD_GROUP_W + LANE_GAP
+    } else {
+        0.0
+    };
+    let total_width = lane_count as f32 * LANE_WIDTH
+        + lane_count.saturating_sub(1) as f32 * LANE_GAP
+        + add_group_w;
+    let axis = InlineAxis::new(ctx.direction, total_width - add_group_w);
+    let order = axis.order_indices(buckets.len());
+    let inner_avail_w = (ctx.width - 2.0 * PAD_X).max(1.0);
+    let first_x = if ctx.direction.is_rtl() && total_width < inner_avail_w {
+        ctx.width - PAD_X - total_width
+    } else {
+        PAD_X
+    };
+    Some(KanbanLaneLayout {
+        group_by,
+        buckets,
+        order,
+        first_x,
+        add_group_w,
+        total_width,
+    })
+}
 
 impl DatabaseAuthoringHit {
     /// The title bar of a Kanban lane, in the same coordinates as its drop target.
@@ -41,6 +88,7 @@ impl DatabaseAuthoringHit {
 pub(super) fn render_kanban_view<'a>(
     ctx: &DbRenderCtx<'a>,
     top_y: f32,
+    layout: Option<&KanbanLaneLayout>,
 ) -> (
     f32,
     f32,
@@ -56,8 +104,7 @@ pub(super) fn render_kanban_view<'a>(
     let mut popover_anchor = None;
     let mut active_cell_rect = None;
 
-    // Resolve groupBy column via shared canonical helper.
-    let Some(group_by) = resolve_effective_group_by(ctx.view, ctx.data) else {
+    let Some(layout) = layout else {
         let empty_rect = FlowRect::new(PAD_X, top_y, (ctx.width - 2.0 * PAD_X).max(1.0), 64.0);
         prims.push(DatabasePrim::Quad {
             rect: empty_rect,
@@ -91,27 +138,8 @@ pub(super) fn render_kanban_view<'a>(
         );
     };
 
-    let buckets = group_view_rows_with_titles(
-        ctx.rows,
-        ctx.view,
-        &group_by,
-        ctx.data,
-        ctx.now_ms,
-        ctx.offset_at_ms,
-        ctx.page_titles,
-    );
-    let lane_count = buckets.len().max(1);
-    let add_group = can_add_group(ctx, &group_by);
-    let add_group_w = if add_group {
-        ADD_GROUP_W + LANE_GAP
-    } else {
-        0.0
-    };
-    let total_kanban_w = lane_count as f32 * LANE_WIDTH
-        + lane_count.saturating_sub(1) as f32 * LANE_GAP
-        + add_group_w;
-    let axis = InlineAxis::new(ctx.direction, total_kanban_w - add_group_w);
-    let ordered_lanes = axis.order_indices(buckets.len());
+    let group_by = &layout.group_by;
+    let add_group = layout.add_group_w > 0.0;
 
     // Visible card properties ordered by `view.columns` first, then remaining schema columns
     // (mirroring `0.27.5` `kanban-view-manager.ts` `propertiesRaw$`), excluding title & groupBy.
@@ -131,19 +159,14 @@ pub(super) fn render_kanban_view<'a>(
     };
 
     let mut max_lane_h = 110.0_f32;
-    let inner_avail_w = (ctx.width - 2.0 * PAD_X).max(1.0);
-    let mut lane_x = if ctx.direction.is_rtl() && total_kanban_w < inner_avail_w {
-        ctx.width - PAD_X - total_kanban_w
-    } else {
-        PAD_X
-    };
+    let mut lane_x = layout.first_x;
     if add_group && ctx.direction.is_rtl() {
         push_add_group_button(ctx, lane_x, top_y + 6.0, &mut prims, &mut authoring_hits);
-        lane_x += add_group_w;
+        lane_x += layout.add_group_w;
     }
 
-    for &b_idx in &ordered_lanes {
-        let bucket = &buckets[b_idx];
+    for &b_idx in &layout.order {
+        let bucket = &layout.buckets[b_idx];
         let is_drag_target = ctx
             .ui_state
             .authoring
@@ -379,7 +402,9 @@ pub(super) fn render_kanban_view<'a>(
     if add_group && !ctx.direction.is_rtl() {
         push_add_group_button(ctx, lane_x, top_y + 6.0, &mut prims, &mut authoring_hits);
     }
-    let max_scroll_x = (total_kanban_w + 2.0 * PAD_X - ctx.width).max(0.0).ceil();
+    let max_scroll_x = (layout.total_width + 2.0 * PAD_X - ctx.width)
+        .max(0.0)
+        .ceil();
     (
         max_lane_h,
         max_scroll_x,

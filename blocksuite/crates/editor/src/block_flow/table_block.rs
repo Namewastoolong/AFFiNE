@@ -447,6 +447,9 @@ impl FlowPass<'_> {
             block_id.to_string(),
             (output.view_tabs_scroll_px, output.view_tabs_max_scroll_px),
         );
+        self.database_state
+            .snapshots
+            .store(block_id, output.snapshots);
         let prims = output
             .prims
             .into_iter()

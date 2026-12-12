@@ -20,6 +20,7 @@ mod paint_hover;
 mod pointer;
 mod popover_layout;
 mod record_title;
+mod snapshots;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

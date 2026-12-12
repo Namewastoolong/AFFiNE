@@ -48,7 +48,7 @@ pub(super) fn render_table_view<'a>(
     groups: Option<Vec<DatabaseGroupBucket>>,
     top_y: f32,
     frozen_width: &mut f32,
-    mut accessibility: Option<&mut super::DatabaseAccessibility>,
+    mut table_geometry: Option<&mut super::accessibility::TableAccessibility>,
 ) -> (
     f32,
     f32,
@@ -159,8 +159,8 @@ pub(super) fn render_table_view<'a>(
             HEADER_HEIGHT,
             align,
         ));
-        if let Some(accessibility) = &mut accessibility {
-            accessibility.table.add_column(&col.id, label, cell_rect);
+        if let Some(table) = &mut table_geometry {
+            table.add_column(&col.id, label, cell_rect);
         }
         if !ctx.mobile_readonly {
             if menu_open {
@@ -260,9 +260,9 @@ pub(super) fn render_table_view<'a>(
                 &mut hits,
             );
             if !collapsed {
-                let group = accessibility
+                let group = table_geometry
                     .as_mut()
-                    .map(|a| a.table.add_group(&bucket.key));
+                    .map(|table| table.add_group(&bucket.key));
                 for row in &bucket.rows {
                     y += render_table_row(
                         ctx,
@@ -280,7 +280,7 @@ pub(super) fn render_table_view<'a>(
                         &mut authoring_hits,
                         &mut popover_anchor,
                         &mut active_cell_rect,
-                        accessibility.as_mut().map(|a| &mut a.table),
+                        table_geometry.as_deref_mut(),
                         group,
                     );
                 }
@@ -339,7 +339,7 @@ pub(super) fn render_table_view<'a>(
                 &mut authoring_hits,
                 &mut popover_anchor,
                 &mut active_cell_rect,
-                accessibility.as_mut().map(|a| &mut a.table),
+                table_geometry.as_deref_mut(),
                 None,
             );
         }

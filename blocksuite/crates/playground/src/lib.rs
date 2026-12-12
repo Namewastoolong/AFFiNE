@@ -18,6 +18,8 @@ mod comments;
 pub use comments::CommentSelection;
 mod database_authoring;
 mod doc_panel;
+mod dump_semantics;
+pub use blocksuite_editor::database::with_database_snapshots;
 pub mod edgeless;
 pub use edgeless::{DocCanvasView, DocCanvasViewFn, EdgelessDefaults};
 mod edgeless_find;
