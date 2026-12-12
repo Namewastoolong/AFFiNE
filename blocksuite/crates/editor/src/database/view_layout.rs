@@ -252,6 +252,120 @@ mod tests {
     }
 
     #[test]
+    fn calendar_to_kanban_keeps_long_row_title_and_editable_custom_title_property() {
+        use crate::{
+            block_flow::{FlowRect, FormFactor},
+            database::{
+                DatabaseAuthoringHitKind, DatabaseAuthoringKey, DatabasePrim, column_icon_name,
+                handle_authoring_hit, handle_authoring_key, layout_database_block,
+            },
+            i18n::Locale,
+            theme::{IconPaint, PlaygroundTheme},
+        };
+        use blocksuite_playground_doc::schema::DatabaseCellSpec;
+        use std::collections::BTreeMap;
+        use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+        let mut page = seed_with_target("calendar", json!({"card": {"titleColumnId": "cost"}}));
+        let title = "A long title that wraps across the card while leaving padding on each side. "
+            .repeat(3);
+        page.add_database_row_with_cells(
+            "db",
+            "record",
+            &title,
+            vec![("cost".into(), DatabaseCellSpec::Number(42.0))],
+            2,
+        )
+        .unwrap();
+        convert(&mut page, DatabaseViewMode::Kanban, 4);
+        let converted = data(&page);
+        assert_eq!(
+            converted.views[1]
+                .header
+                .as_ref()
+                .unwrap()
+                .title_column
+                .as_deref(),
+            Some("cost")
+        );
+        let mut flow = DatabaseFlowState::default();
+        flow.set_active_view("db", "target");
+        let titles = BTreeMap::new();
+        let app = Application::with_platform(HeadlessPlatform::new(900, 800, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let layout = |flow: &DatabaseFlowState| {
+                    layout_database_block(
+                        &converted, &flow.state_for("db"), 860.0, PlaygroundTheme::Light,
+                        Direction::Ltr, Locale::En, FormFactor::Desktop, false, 0, &|_| 0,
+                        &titles, window,
+                    )
+                };
+                let idle = layout(&flow);
+                let edit_hit = |column: &str| idle.authoring_hits.iter().find(|hit| matches!(
+                    &hit.kind, DatabaseAuthoringHitKind::EditCell { row_id, column_id, .. }
+                        if row_id == "record" && column_id == column
+                )).unwrap();
+                let title_hit = edit_hit("title");
+                let cost_hit = edit_hit("cost");
+                assert!(idle.prims.iter().any(|prim| matches!(
+                    prim, DatabasePrim::Text { x, y, .. } if cost_hit.rect.contains(*x, *y)
+                )));
+                let box_rect = title_hit.rect;
+                let content = FlowRect::new(
+                    box_rect.x + 5.0, box_rect.y + 5.0, box_rect.w - 10.0, box_rect.h - 10.0,
+                );
+                let has_title = |prims: &[DatabasePrim]| prims.iter().any(|prim| matches!(
+                    prim, DatabasePrim::Rich { x, y, layout, clip: Some(clip) }
+                        if *x == content.x && *y == content.y && *clip == content && layout.lines().len() > 1
+                ));
+                assert!(has_title(&idle.prims));
+                handle_authoring_hit(
+                    &mut page, &mut flow, "db", &converted, title_hit, box_rect.x + 8.0, &|_| 0, 5,
+                ).unwrap();
+                let editing = layout(&flow);
+                assert!(has_title(&editing.prims));
+                let rich_hit = editing.active_cell.unwrap().rich_hit.unwrap();
+                assert_eq!(rich_hit.rect, content);
+                assert_eq!(rich_hit.text_origin, (content.x, content.y));
+                for (i, expected) in ["status", "cost"].into_iter().enumerate() {
+                    handle_authoring_key(
+                        &mut page, &mut flow, "db", &converted, &titles, DatabaseAuthoringKey::Tab,
+                        &|_| 0, 6 + i as u64,
+                    ).unwrap();
+                    assert_eq!(flow.state_for("db").authoring.active_cell.unwrap().column_id, expected);
+                }
+                let editing_cost = layout(&flow);
+                assert_eq!(editing_cost.active_cell.unwrap().rect, cost_hit.rect);
+                let background = editing_cost.prims.iter().position(|prim| matches!(
+                    prim, DatabasePrim::Quad { rect, fill: Some(_), border: Some(_), .. }
+                        if *rect == cost_hit.rect
+                )).unwrap();
+                let number_icon = IconPaint::named(column_icon_name("number"));
+                let icon = editing_cost.prims.iter().position(|prim| matches!(
+                    prim, DatabasePrim::Icon { rect, icon, .. }
+                        if cost_hit.rect.contains(rect.x, rect.y) && icon.svg_str() == number_icon.svg_str()
+                )).unwrap();
+                assert!(background < icon, "editing background must paint before the property icon");
+                flow.authoring_mut("db").active_cell.as_mut().unwrap().draft = "51".into();
+                assert!(handle_authoring_key(
+                    &mut page, &mut flow, "db", &converted, &titles, DatabaseAuthoringKey::Enter,
+                    &|_| 0, 8,
+                ).unwrap().doc_mutated);
+            }).unwrap()
+        });
+        let edited = data(&page);
+        assert_eq!(edited.cell("record", "cost").unwrap().as_f64(), Some(51.0));
+        assert_eq!(edited.rows[0].title, converted.rows[0].title);
+    }
+
+    #[test]
     fn calendar_layout_roundtrips_legacy_and_explicit_card_titles() {
         for (legacy, card, expected) in [
             ("title", None, Some("title")),

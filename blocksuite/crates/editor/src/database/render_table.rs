@@ -1,6 +1,9 @@
 //! Table view renderer for `affine:database` (`0.27.5` `table/consts.ts` & `table-view-manager.ts`).
 
+use std::collections::HashMap;
+
 use blocksuite_playground_doc::read::DatabaseRow;
+use ui_tokens::icons::{self, IconDef};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
@@ -13,8 +16,8 @@ use super::{
     DatabaseHitKind, DatabaseHitTarget, DatabasePopoverAnchor, InlineAxis,
     calculate::render_calc_footer,
     cell_editor::{
-        TableRichStyles, is_editable_column_type, prelayout_table_row_rich_cells,
-        rich_cell_prim_with_hit,
+        TABLE_TITLE_ICON_SPACE, TableRichStyles, is_editable_column_type,
+        prelayout_table_row_rich_cells, rich_cell_prim_with_hit,
     },
     column_icon_name,
     column_ops::{
@@ -35,6 +38,7 @@ const PAD_X: f32 = 8.0;
 struct TableRowShared {
     align: InlineAlign,
     row_w: f32,
+    rule_w: f32,
     border: ui::Hsla,
     rich_styles: TableRichStyles,
     rich_layouts: Vec<Option<std::sync::Arc<crate::rich_text::LaidOutRichParagraph>>>,
@@ -45,6 +49,7 @@ struct TableRowShared {
 /// `table_selection::table_groups`).
 pub(super) fn render_table_view<'a>(
     ctx: &DbRenderCtx<'a>,
+    row_icons: &HashMap<&str, &'static IconDef>,
     groups: Option<Vec<DatabaseGroupBucket>>,
     top_y: f32,
     frozen_width: &mut f32,
@@ -69,14 +74,15 @@ pub(super) fn render_table_view<'a>(
     } else {
         34.0_f32
     };
-    let total_table_w: f32 = cols.iter().map(|c| c.width).sum::<f32>().max(180.0) + add_col_w;
-    let inner_avail_w = (ctx.width - 2.0 * PAD_X).max(1.0);
-    let start_x = if ctx.direction.is_rtl() && total_table_w < inner_avail_w {
-        ctx.width - PAD_X - total_table_w
+    let columns_w = cols.iter().map(|c| c.width).sum::<f32>();
+    let total_table_w = columns_w.max(180.0) + add_col_w + 2.0 * PAD_X;
+    let rule_w = total_table_w.max(ctx.width);
+    let start_x = if ctx.direction.is_rtl() && total_table_w < ctx.width {
+        ctx.width - PAD_X - columns_w.max(180.0) - add_col_w
     } else {
         PAD_X
     };
-    let axis = InlineAxis::new(ctx.direction, total_table_w - add_col_w);
+    let axis = InlineAxis::new(ctx.direction, columns_w);
     let ordered_col_indices = axis.order_indices(cols.len());
 
     let mut prims = Vec::new();
@@ -96,7 +102,7 @@ pub(super) fn render_table_view<'a>(
     push_header_select(ctx, start_x, y, HEADER_HEIGHT, &mut authoring_hits);
     // 1. Table header row (`table/pc/header/styles.ts`: primary bg + 1px top/bottom hairlines).
     prims.push(DbRenderCtx::hairline(
-        FlowRect::new(start_x, y, total_table_w, 1.0),
+        FlowRect::new(0.0, y, rule_w, 1.0),
         border_col,
     ));
     let mut col_x = start_x;
@@ -206,7 +212,7 @@ pub(super) fn render_table_view<'a>(
         });
     }
     prims.push(DbRenderCtx::hairline(
-        FlowRect::new(start_x, y + HEADER_HEIGHT - 1.0, total_table_w, 1.0),
+        FlowRect::new(0.0, y + HEADER_HEIGHT - 1.0, rule_w, 1.0),
         border_col,
     ));
     y += HEADER_HEIGHT;
@@ -226,7 +232,8 @@ pub(super) fn render_table_view<'a>(
     };
     let mut shared = TableRowShared {
         align: row_align,
-        row_w: cols.iter().map(|c| c.width).sum(),
+        row_w: columns_w,
+        rule_w,
         border: border_col,
         rich_styles: TableRichStyles::new(ctx, row_align),
         rich_layouts: Vec::with_capacity(ordered_col_indices.len()),
@@ -255,7 +262,7 @@ pub(super) fn render_table_view<'a>(
                 &bucket,
                 start_x,
                 y,
-                total_table_w,
+                (rule_w - start_x).max(1.0),
                 &mut prims,
                 &mut hits,
             );
@@ -271,6 +278,10 @@ pub(super) fn render_table_view<'a>(
                         &mut shared,
                         &ordered_col_indices,
                         row,
+                        row_icons
+                            .get(row.row_id.as_str())
+                            .copied()
+                            .unwrap_or(&icons::TEXT),
                         focus_slot,
                         Some(bucket.key.as_str()),
                         start_x,
@@ -301,7 +312,7 @@ pub(super) fn render_table_view<'a>(
             }
         }
     } else if ctx.rows.is_empty() {
-        let empty_rect = FlowRect::new(start_x, y, total_table_w, ROW_HEIGHT);
+        let empty_rect = FlowRect::new(0.0, y, rule_w, ROW_HEIGHT);
         prims.push(DbRenderCtx::hairline(
             FlowRect::new(empty_rect.x, empty_rect.bottom() - 1.0, empty_rect.w, 1.0),
             border_col,
@@ -330,6 +341,10 @@ pub(super) fn render_table_view<'a>(
                 &mut shared,
                 &ordered_col_indices,
                 row,
+                row_icons
+                    .get(row.row_id.as_str())
+                    .copied()
+                    .unwrap_or(&icons::TEXT),
                 true,
                 None,
                 start_x,
@@ -347,7 +362,7 @@ pub(super) fn render_table_view<'a>(
 
     // 3. Desktop "+ New record" footer row (`table/pc/group.ts`: borderless sides, 1px bottom line).
     if !ctx.mobile_readonly {
-        let add_rect = FlowRect::new(start_x, y, total_table_w, 30.0);
+        let add_rect = FlowRect::new(0.0, y, rule_w, 30.0);
         prims.push(DbRenderCtx::hairline(
             FlowRect::new(add_rect.x, add_rect.bottom() - 1.0, add_rect.w, 1.0),
             border_col,
@@ -365,9 +380,9 @@ pub(super) fn render_table_view<'a>(
                 400.0,
                 ctx.palette.text_secondary,
             ),
-            add_rect.x + 10.0,
+            add_rect.x + PAD_X + 10.0,
             add_rect.y,
-            (add_rect.w - 20.0).max(1.0),
+            (add_rect.w - 2.0 * PAD_X - 20.0).max(1.0),
             30.0,
             add_align,
         ));
@@ -393,7 +408,7 @@ pub(super) fn render_table_view<'a>(
         );
     }
 
-    let max_scroll_x = (total_table_w + 2.0 * PAD_X - ctx.width).max(0.0).ceil();
+    let max_scroll_x = (total_table_w - ctx.width).max(0.0).ceil();
     if max_scroll_x > 0.0
         && !ctx.direction.is_rtl()
         && !ctx.form_factor.is_touch_form_factor()
@@ -428,6 +443,7 @@ fn render_table_row<'a>(
     shared: &mut TableRowShared,
     ordered_col_indices: &[usize],
     row: &DatabaseRow,
+    row_icon: &'static IconDef,
     focus_slot: bool,
     group_key: Option<&str>,
     start_x: f32,
@@ -461,6 +477,10 @@ fn render_table_row<'a>(
         prims,
         authoring_hits,
     );
+    prims.push(DbRenderCtx::hairline(
+        FlowRect::new(0.0, y + row_h - 1.0, shared.rule_w, 1.0),
+        border_col,
+    ));
     if let Some(table) = &mut accessibility {
         table.add_row(&row.row_id, accessible_group, y, row_h, prims.len());
     }
@@ -497,13 +517,36 @@ fn render_table_row<'a>(
                     border_col,
                 ));
             }
-            prims.push(DbRenderCtx::hairline(
-                FlowRect::new(cell_rect.x, cell_rect.bottom() - 1.0, cell_rect.w, 1.0),
-                border_col,
-            ));
         }
-        let inner_x = cell_rect.x + 8.0;
-        let inner_w = (cell_rect.w - 16.0).max(1.0);
+        let mut inner_x = cell_rect.x + 8.0;
+        let mut inner_w = (cell_rect.w - 16.0).max(1.0);
+        if col.col_type == "title" {
+            const ICON_SIZE: f32 = 16.0;
+            const ICON_PAD: f32 = 2.0;
+            const ICON_BOX: f32 = ICON_SIZE + 2.0 * ICON_PAD;
+            let icon_x = if ctx.direction.is_rtl() {
+                cell_rect.right() - 8.0 - ICON_BOX
+            } else {
+                inner_x
+            };
+            let icon_y = cell_rect.y + (ROW_HEIGHT - ICON_BOX) * 0.5;
+            prims.push(DatabasePrim::Quad {
+                rect: FlowRect::new(icon_x, icon_y, ICON_BOX, ICON_BOX),
+                fill: Some(ctx.palette.background_secondary),
+                border: None,
+                radius: 4.0,
+                dashed: false,
+            });
+            prims.push(DatabasePrim::Icon {
+                rect: FlowRect::new(icon_x + ICON_PAD, icon_y + ICON_PAD, ICON_SIZE, ICON_SIZE),
+                icon: IconPaint::from_def(row_icon),
+                color: ctx.palette.icon,
+            });
+            inner_w = (inner_w - TABLE_TITLE_ICON_SPACE).max(1.0);
+            if !ctx.direction.is_rtl() {
+                inner_x += TABLE_TITLE_ICON_SPACE;
+            }
+        }
         if let Some(ed) = active_ed {
             if col.col_type == "date" {
                 *popover_anchor = Some(DatabasePopoverAnchor {
@@ -1059,7 +1102,8 @@ mod tests {
                             pointer_in_view: None,
                             window,
                         };
-                        let (_, _, prims, ..) = render_table_view(&ctx, None, 0.0, &mut 0.0, None);
+                        let (_, _, prims, ..) =
+                            render_table_view(&ctx, &HashMap::new(), None, 0.0, &mut 0.0, None);
                         let got: Vec<String> = prims
                             .iter()
                             .filter_map(|prim| match prim {
@@ -1084,7 +1128,7 @@ mod tests {
                                     20.0,
                                     500.0,
                                     ink,
-                                    134.0,
+                                    134.0 - crate::database::cell_editor::TABLE_TITLE_ICON_SPACE,
                                     false,
                                     align,
                                     (&row.row_id, CellSlot::Title),
@@ -1119,6 +1163,82 @@ mod tests {
                 }
             })
             .expect("update window");
+        });
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::read::{DatabaseData, DatabaseViewColumn, RichText};
+    use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+    use super::*;
+    use crate::{
+        block_flow::FormFactor,
+        database::{DatabaseUiState, layout_database_block, view_tabs::default_table_view},
+        i18n::Locale,
+        theme::PlaygroundTheme,
+    };
+
+    #[test]
+    fn database_table_fills_viewport_and_paints_empty_title_icon() {
+        let app = Application::with_platform(HeadlessPlatform::new(900, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                for (column_w, expected_w) in [(260.0, 516.0), (466.0, 516.0), (600.0, 650.0)] {
+                    let mut view = default_table_view(Locale::En);
+                    view.columns = vec![DatabaseViewColumn {
+                        id: "title".into(),
+                        width: Some(column_w),
+                        hide: None,
+                        stat_calc_type: None,
+                    }];
+                    let data = DatabaseData {
+                        title: RichText::default(),
+                        columns: Vec::new(),
+                        views: vec![view],
+                        cells: BTreeMap::new(),
+                        rows: vec![DatabaseRow {
+                            row_id: "empty".into(),
+                            ..Default::default()
+                        }],
+                    };
+                    let out = layout_database_block(
+                        &data, &DatabaseUiState::default(), 516.0, PlaygroundTheme::Light,
+                        Direction::Ltr, Locale::En, FormFactor::Desktop, false, 0, &|_| 0,
+                        &BTreeMap::new(), window,
+                    );
+                    let add = out.hits.iter().find(|hit| matches!(hit.kind, DatabaseHitKind::AddRow)).unwrap();
+                    let cell = out.authoring_hits.iter().find(|hit| matches!(
+                        &hit.kind, DatabaseAuthoringHitKind::EditCell { row_id, col_type, .. }
+                            if row_id == "empty" && col_type == "title"
+                    )).unwrap().rect;
+                    assert_eq!(add.rect.w, expected_w);
+                    assert_eq!(out.code_scroll.map_or(0.0, |s| s.max_x), expected_w - 516.0);
+                    for y in [cell.y - 1.0, cell.bottom() - 1.0, add.rect.bottom() - 1.0] {
+                        assert!(out.prims.iter().any(|p| matches!(
+                            p, DatabasePrim::Quad { rect, .. } if rect.y == y && rect.h == 1.0 && rect.w == expected_w
+                        )), "missing {expected_w}-px rule at {y}");
+                    }
+                    assert!(out.prims.iter().any(|p| matches!(
+                        p, DatabasePrim::Icon { rect, icon, .. }
+                            if cell.contains(rect.x, rect.y)
+                                && icon.svg_str() == ui_tokens::icons::TEXT.svg
+                    )));
+                    assert!(!out.prims.iter().any(|p| matches!(
+                        p, DatabasePrim::Text { x, y, .. } | DatabasePrim::Rich { x, y, .. }
+                            if cell.contains(*x, *y) && *y < cell.bottom()
+                    )));
+                }
+            }).unwrap();
         });
     }
 }

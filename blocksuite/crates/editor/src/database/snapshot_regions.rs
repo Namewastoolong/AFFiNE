@@ -12,9 +12,9 @@ use ui::harness::SnapshotStorage;
 
 use super::{
     DatabaseAccessibility, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseHitKind,
-    DatabaseHitTarget, DatabaseTableCell, DatabaseViewAction,
+    DatabaseHitTarget, DatabaseTableCell,
     accessibility::TableAccessibility,
-    days_from_civil, local_day_index,
+    days_from_civil, desktop_view_tools_hover_only, local_day_index,
     render_kanban::{KanbanLaneLayout, LANE_GAP, LANE_HEADER_HEIGHT, LANE_WIDTH},
     render_types::DbRenderCtx,
     resolve_rich_text_display, view_tabs,
@@ -237,25 +237,24 @@ impl DatabaseSnapshotLayout {
                 scrolls_x: false,
             });
         }
+        let tools_need_hover = !ctx.form_factor.is_touch_form_factor()
+            && desktop_view_tools_hover_only(&ctx.view.mode, Some(ctx.ui_state));
         for hit in geometry.authoring_hits {
             use DatabaseAuthoringHitKind as Hit;
-            let (id, label) = match &hit.kind {
-                Hit::AddView => ("views.add".into(), Key::EditorDatabaseNewView),
-                Hit::ToolbarToggleFilter => ("toolbar.filter".into(), Key::EditorCommonFilter),
-                Hit::ToolbarToggleSort => ("toolbar.sort".into(), Key::EditorCommonSort),
-                Hit::View(DatabaseViewAction::ToggleSearch) => (
-                    "toolbar.search".into(),
-                    Key::EditorDatabaseSearchPlaceholder,
-                ),
-                Hit::View(DatabaseViewAction::ToggleViewOptions) => (
-                    "toolbar.view_settings".into(),
-                    Key::EditorDatabaseViewSettingsTitle,
-                ),
-                Hit::CalendarAddRowOnDay { day_index } => (
-                    format!("calendar.day.{}.new_record", date_id(*day_index)),
-                    Key::EditorDatabaseCalendarNewRow,
-                ),
-                _ => continue,
+            let (id, label) = if let Some((_, suffix, label)) = hit.kind.view_tool_icon() {
+                if tools_need_hover {
+                    continue;
+                }
+                (suffix.into(), label)
+            } else {
+                match &hit.kind {
+                    Hit::AddView => ("views.add".into(), Key::EditorDatabaseNewView),
+                    Hit::CalendarAddRowOnDay { day_index } => (
+                        format!("calendar.day.{}.new_record", date_id(*day_index)),
+                        Key::EditorDatabaseCalendarNewRow,
+                    ),
+                    _ => continue,
+                }
             };
             regions.push(DatabaseSnapshotRegion {
                 suffix: id,

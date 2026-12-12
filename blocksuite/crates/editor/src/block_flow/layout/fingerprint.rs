@@ -143,6 +143,12 @@ impl FlowPass<'_> {
                 .saturating_add(off * 60_000)
                 .div_euclid(86_400_000);
             (1u8, self.database_state.mobile_readonly, day).hash(&mut h);
+            for row in &node.children {
+                let icon = crate::database::row_type_icon(row);
+                if icon.name != ui_tokens::icons::TEXT.name {
+                    (&row.id, icon.name).hash(&mut h);
+                }
+            }
             self.database_state
                 .ui_state(&node.id)
                 .filter(|s| **s != DatabaseUiState::default())
@@ -820,6 +826,133 @@ mod tests {
             props: BTreeMap::new(),
             children: Vec::new(),
         }
+    }
+
+    #[test]
+    fn database_row_type_and_edits_replace_only_its_cached_body() {
+        use crate::{block_flow::Prim, theme::IconPaint};
+
+        let app = Application::with_platform(HeadlessPlatform::new(800, 600, 1.0))
+            .run_embedded(|cx| register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let paragraph = |kind| BlockContent::Paragraph {
+                    kind,
+                    text: RichText::default(),
+                    collapsed: false,
+                    text_align: None,
+                };
+                let row = || DatabaseRow {
+                    row_id: "r1".into(),
+                    ..Default::default()
+                };
+                let mut db = make_node(
+                    "db",
+                    "affine:database",
+                    BlockContent::Database(DatabaseData {
+                        rows: vec![row()],
+                        ..Default::default()
+                    }),
+                );
+                db.children.push(make_node(
+                    "r1",
+                    "affine:paragraph",
+                    paragraph(ParagraphType::Text),
+                ));
+                let mut nodes = [
+                    db,
+                    make_node("p", "affine:paragraph", paragraph(ParagraphType::Text)),
+                ];
+                let snapshot = PageSnapshot {
+                    doc_id: "doc:cache".into(),
+                    root: None,
+                    detached: Vec::new(),
+                    surface_ref_registration: Default::default(),
+                };
+                let input = FlowInput {
+                    typography: None,
+                    snapshot: &snapshot,
+                    width: 600.0,
+                    theme: PlaygroundTheme::Light,
+                    page_titles: &BTreeMap::new(),
+                    images: &HashMap::new(),
+                    pdf_previews: None,
+                    doc_directory: None,
+                    equation_draft: None,
+                    env_rev: 1,
+                    direction: Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    default_code_line_numbers: None,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                };
+                let has_icon = |layout: &crate::block_flow::FlowLayout, name| {
+                    let icon = IconPaint::named(name);
+                    let svg = icon.svg_str();
+                    layout.block("db").unwrap().body.prims.iter().any(
+                        |prim| matches!(prim, Prim::Icon { icon, .. } if icon.svg_str() == svg),
+                    )
+                };
+                let mut flow = BlockFlow::new();
+                let before = flow.layout_nodes(&nodes, &input, window);
+                assert!(has_icon(&before, "TextIcon"));
+
+                let original_db_content = nodes[0].content.clone();
+                nodes[0].children[0].content = paragraph(ParagraphType::H1);
+                assert_eq!(nodes[0].content, original_db_content);
+                let after = flow.layout_nodes(&nodes, &input, window);
+                assert!(has_icon(&after, "Heading1Icon"));
+                assert_eq!((after.stats.laid_out, after.stats.reused), (1, 1));
+
+                nodes[0].children[0].content = paragraph(ParagraphType::Text);
+                let reverted = flow.layout_nodes(&nodes, &input, window);
+                assert!(has_icon(&reverted, "TextIcon"));
+                assert!(!has_icon(&reverted, "Heading1Icon"));
+                assert_eq!((reverted.stats.laid_out, reverted.stats.reused), (1, 1));
+
+                let BlockContent::Database(db) = &mut nodes[0].content else {
+                    unreachable!()
+                };
+                db.cells.insert(
+                    ("r1".into(), "status".into()),
+                    DatabaseCellValue::Text("Done".into()),
+                );
+                let edited = flow.layout_nodes(&nodes, &input, window);
+                assert_eq!((edited.stats.laid_out, edited.stats.reused), (1, 1));
+
+                let BlockContent::Database(db) = &mut nodes[0].content else {
+                    unreachable!()
+                };
+                db.rows.push(DatabaseRow {
+                    row_id: "r2".into(),
+                    ..Default::default()
+                });
+                nodes[0].children.push(make_node(
+                    "r2",
+                    "affine:paragraph",
+                    paragraph(ParagraphType::Text),
+                ));
+                let added = flow.layout_nodes(&nodes, &input, window);
+                assert_eq!((added.stats.laid_out, added.stats.reused), (1, 1));
+                let BlockContent::Database(db) = &mut nodes[0].content else {
+                    unreachable!()
+                };
+                db.rows.pop();
+                nodes[0].children.pop();
+                let removed = flow.layout_nodes(&nodes, &input, window);
+                assert_eq!((removed.stats.laid_out, removed.stats.reused), (1, 1));
+                let steady = flow.layout_nodes(&nodes, &input, window);
+                assert_eq!((steady.stats.laid_out, steady.stats.reused), (0, 2));
+            })
+            .unwrap();
+        });
     }
 
     fn hash_content_once(content: &BlockContent) -> u64 {

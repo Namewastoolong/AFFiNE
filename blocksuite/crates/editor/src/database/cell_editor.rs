@@ -368,6 +368,8 @@ impl TableRichStyles {
     }
 }
 
+pub(super) const TABLE_TITLE_ICON_SPACE: f32 = 28.0;
+
 /// Pre-lay out rich-text and title cells for one Table row into `layouts`, one slot for each
 /// ordered column. Gives the expanded row height (clamped to `[min_row_h, 600.0]`).
 pub(super) fn prelayout_table_row_rich_cells(
@@ -384,7 +386,12 @@ pub(super) fn prelayout_table_row_rich_cells(
     let empty_rt = blocksuite_playground_doc::read::RichText::default();
     for &c_idx in ordered_col_indices {
         let col = &cols[c_idx];
-        let inner_w = (col.width - 16.0).max(1.0);
+        let title_icon_space = if col.col_type == "title" {
+            TABLE_TITLE_ICON_SPACE
+        } else {
+            0.0
+        };
+        let inner_w = (col.width - 16.0 - title_icon_space).max(1.0);
         let is_active = ctx
             .ui_state
             .authoring
@@ -475,25 +482,38 @@ pub(super) fn rich_cell_prim_with_hit(
     (prim, hit)
 }
 
-/// Build `(DatabasePrim::Rich, DatabaseActiveCellLayout)` from an already laid-out Kanban card
-/// title or `rich-text` property paragraph so card height and edit bounds share one layout pass.
+pub(super) fn kanban_rich_cell_prim(
+    laid: std::sync::Arc<crate::rich_text::LaidOutRichParagraph>,
+    content: FlowRect,
+) -> DatabasePrim {
+    DatabasePrim::Rich {
+        x: content.x,
+        y: content.y,
+        layout: laid,
+        clip: Some(content),
+    }
+}
+
+/// Use the card's content bounds for paint and edit geometry.
 pub(super) fn kanban_active_rich_cell_from_laid(
     row_id: &str,
     column_id: &str,
     laid: std::sync::Arc<crate::rich_text::LaidOutRichParagraph>,
-    inner_x: f32,
-    inner_w: f32,
     cell_rect: FlowRect,
-    min_h: f32,
+    content: FlowRect,
 ) -> (DatabasePrim, super::DatabaseActiveCellLayout) {
-    let (prim, hit) =
-        rich_cell_prim_with_hit(row_id, column_id, laid, inner_x, inner_w, cell_rect, min_h);
     (
-        prim,
+        kanban_rich_cell_prim(laid.clone(), content),
         super::DatabaseActiveCellLayout {
             rect: cell_rect,
             scrolls_x: true,
-            rich_hit: Some(hit),
+            rich_hit: Some(crate::block_flow::TableCellHit {
+                row_id: row_id.into(),
+                column_id: column_id.into(),
+                rect: content,
+                text_origin: (content.x, content.y),
+                text: crate::block_flow::FlowTextLayout::Rich(laid),
+            }),
         },
     )
 }

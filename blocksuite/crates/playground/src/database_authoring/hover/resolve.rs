@@ -58,7 +58,7 @@ impl PlaygroundView {
             return;
         }
 
-        let Some((_, layout, _)) = self.active_overlay_target() else {
+        let Some((_, layout, transform)) = self.active_overlay_target() else {
             self.clear_database_hover(cx);
             return;
         };
@@ -100,14 +100,16 @@ impl PlaygroundView {
             return;
         }
 
-        if self.mode != PlaygroundMode::Page {
-            self.clear_database_hover(cx);
-            return;
-        }
-        // 2. Locate the database block under `(world_x, world_y)`.
-        let geom = self.current_page_geometry(f32::from(canvas_size.width));
-        let world_x = pos_x - f32::from(origin.x) - geom.column_x;
-        let world_y = pos_y - f32::from(origin.y) + self.scroll_y;
+        // 2. Locate the database block under the pointer in Page or the active canvas Note.
+        let (world_x, world_y) = if let Some(transform) = transform {
+            transform.screen_to_local(pos_x, pos_y)
+        } else {
+            let geom = self.current_page_geometry(f32::from(canvas_size.width));
+            (
+                pos_x - f32::from(origin.x) - geom.column_x,
+                pos_y - f32::from(origin.y) + self.scroll_y,
+            )
+        };
         let Some(block) = layout.blocks.iter().find(|b| {
             let r = b.rect();
             b.body.kind == crate::block_flow::FlowKind::Database
@@ -121,6 +123,15 @@ impl PlaygroundView {
         };
 
         let block_id = block.block_id.as_str();
+        if self.mode != PlaygroundMode::Page {
+            if self
+                .database_hover
+                .store(Some(block_id), None, None, self.doc_rev)
+            {
+                cx.notify();
+            }
+            return;
+        }
         let lx = world_x - block.x;
         let ly = world_y - block.y;
         let code_scroll = block.body.code_scroll;

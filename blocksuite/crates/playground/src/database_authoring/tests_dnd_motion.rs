@@ -270,27 +270,43 @@ pub(super) fn trigger_undo(app: &ui::ApplicationHandle, win: &ui::WindowHandle<P
 #[test]
 fn kanban_same_lane_and_cross_lane_drag_settle_and_single_undo() {
     let (doc, db_id) = build_db_doc("kanban", false);
-    let (platform, app, win, hw) = spawn_view(1280, 800, PlaygroundMode::Page, doc);
+    let (platform, app, win, hw) = spawn_view(1280, 1100, PlaygroundMode::Page, doc);
 
-    let hit_center = |pred: &dyn Fn(&DatabaseAuthoringHitKind) -> bool| -> (f32, f32) {
+    let card_point = |id: &str, height_fraction: f32| {
         app.update(|cx| {
             win.update(cx, |v, w, _| {
-                v.database_authoring_hit_screen_center(&db_id, w, pred)
+                let hit = v
+                    .flow
+                    .database_authoring_hits(&db_id)
+                    .iter()
+                    .find(|hit| match &hit.kind {
+                        DatabaseAuthoringHitKind::KanbanCardDragRegion { row_id, .. } => {
+                            row_id == id
+                        }
+                        _ => false,
+                    })
+                    .expect("card drag region");
+                let rect = v
+                    .database_local_rect_to_screen(&db_id, hit.rect, hit.scrolls_x, w)
+                    .expect("card screen bounds");
+                let x = rect.x + rect.w * 0.5;
+                let y = rect.y + rect.h * height_fraction;
+                let (origin, size) = v.canvas_rect(w);
+                assert!(
+                    ui::Bounds::new(origin, size).contains(&point(px(x), px(y))),
+                    "card {id} pointer at ({x}, {y}) must be visible"
+                );
+                (x, y)
             })
         })
         .unwrap()
-        .expect("hit center")
     };
 
     // 1. Same-lane drag: r1 -> below r3.
-    let c1 = hit_center(
-        &|k| matches!(k, DatabaseAuthoringHitKind::KanbanCardDragRegion { row_id, .. } if row_id == "r1"),
-    );
-    let c3 = hit_center(
-        &|k| matches!(k, DatabaseAuthoringHitKind::KanbanCardDragRegion { row_id, .. } if row_id == "r3"),
-    );
+    let c1 = card_point("r1", 0.5);
+    let after_c3 = card_point("r3", 0.75);
     mouse_down(&hw, c1.0, c1.1);
-    mouse_move(&hw, c3.0 + 10.0, c3.1 + 36.0, true);
+    mouse_move(&hw, after_c3.0, after_c3.1, true);
     hw.request_frame();
     let mid_snap = app
         .update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
@@ -328,7 +344,7 @@ fn kanban_same_lane_and_cross_lane_drag_settle_and_single_undo() {
         })
     };
 
-    mouse_up(&hw, c3.0 + 10.0, c3.1 + 36.0);
+    mouse_up(&hw, after_c3.0, after_c3.1);
     hw.request_frame();
     assert_eq!(lane_cards("opt-todo"), vec!["r2", "r3", "r1"]);
     assert_eq!(
@@ -380,16 +396,12 @@ fn kanban_same_lane_and_cross_lane_drag_settle_and_single_undo() {
     assert_eq!(lane_cards("opt-todo"), vec!["r1", "r2", "r3"]);
 
     // 2. Cross-lane drag: r2 (Todo) -> before r5 (Doing).
-    let c2 = hit_center(
-        &|k| matches!(k, DatabaseAuthoringHitKind::KanbanCardDragRegion { row_id, .. } if row_id == "r2"),
-    );
-    let c5 = hit_center(
-        &|k| matches!(k, DatabaseAuthoringHitKind::KanbanCardDragRegion { row_id, .. } if row_id == "r5"),
-    );
+    let c2 = card_point("r2", 0.5);
+    let before_c5 = card_point("r5", 0.25);
     mouse_down(&hw, c2.0, c2.1);
-    mouse_move(&hw, c5.0, c5.1 - 24.0, true);
+    mouse_move(&hw, before_c5.0, before_c5.1, true);
     hw.request_frame();
-    mouse_up(&hw, c5.0, c5.1 - 24.0);
+    mouse_up(&hw, before_c5.0, before_c5.1);
     hw.request_frame();
     assert_eq!(lane_cards("opt-todo"), vec!["r1", "r3"]);
     assert_eq!(lane_cards("opt-doing"), vec!["r4", "r2", "r5"]);
@@ -430,15 +442,9 @@ fn kanban_same_lane_and_cross_lane_drag_settle_and_single_undo() {
         })
     };
     let sv0 = sv_fn(&app);
-    let card_pt = |rid: &str| {
-        hit_center(
-            &|k| matches!(k, DatabaseAuthoringHitKind::KanbanCardDragRegion { row_id, .. } if row_id == rid),
-        )
-    };
-    let (c1_i, c2_i, c3_i) = (card_pt("r1"), card_pt("r2"), card_pt("r3"));
     for (from, to) in [
-        (c1_i, (c2_i.0, c2_i.1 - 16.0)),
-        (c3_i, (c3_i.0, c3_i.1 + 48.0)),
+        (card_point("r1", 0.5), card_point("r2", 0.25)),
+        (card_point("r3", 0.5), card_point("r3", 0.75)),
     ] {
         mouse_down(&hw, from.0, from.1);
         mouse_move(&hw, to.0, to.1, true);

@@ -290,6 +290,10 @@ impl PlaygroundView {
         {
             return Some(active);
         }
+        let ui_state = self.flow.database_state.ui_state(block_id);
+        if ui_state.is_some_and(|state| state.authoring.kanban_cell_origin.is_some()) {
+            return self.flow.database_active_cell_rect(block_id);
+        }
         let active_cal_day = self
             .flow
             .database_state

@@ -44,6 +44,8 @@ mod tests_inline_and_popovers;
 #[cfg(test)]
 mod tests_kanban_and_richtext;
 #[cfg(test)]
+mod tests_kanban_picker;
+#[cfg(test)]
 mod tests_keyboard_reveal;
 #[cfg(test)]
 mod tests_record_peek_edit;
@@ -665,6 +667,35 @@ impl PlaygroundView {
         };
         match outcome {
             Ok(res) if res.handled => {
+                if let DatabaseAuthoringHitKind::EditCell {
+                    row_id, col_type, ..
+                } = &hit.kind
+                    && col_type != "checkbox"
+                    && self.database_record_sheet.is_none()
+                {
+                    let origin =
+                        self.flow
+                            .database_authoring_hits(block_id)
+                            .iter()
+                            .find_map(|card| match &card.kind {
+                                DatabaseAuthoringHitKind::KanbanCardDragRegion {
+                                    row_id: card_row,
+                                    origin_bucket_key,
+                                    ..
+                                } if card_row == row_id
+                                    && card.rect.contains(click_x, hit.rect.y + 1.0) =>
+                                {
+                                    Some(origin_bucket_key.clone())
+                                }
+                                _ => None,
+                            });
+                    if origin.is_some() {
+                        self.flow
+                            .database_state
+                            .authoring_mut(block_id)
+                            .kanban_cell_origin = origin;
+                    }
+                }
                 let group = self.table_group_at(block_id, hit.rect.y + 1.0);
                 self.flow
                     .database_state

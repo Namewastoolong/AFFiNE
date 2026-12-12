@@ -1,6 +1,6 @@
 //! Real-pointer regression tests for grouped Kanban/Table `manuallyCardSort`, left-gutter Table
 //! row handle hit-testing (never intercepting Title cell clicks), zero-frame popover flash on
-//! drag start (`ColumnMenu` / `SelectPicker`), and desktop Calendar click-to-rename.
+//! drag start (`ColumnMenu` / `SelectPicker`), and Calendar click-to-rename.
 
 use blocksuite_editor::database::DatabaseAuthoringHitKind;
 use blocksuite_playground_doc::read::{BlockContent, DatabaseGroupBy};

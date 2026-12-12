@@ -438,7 +438,6 @@ mod tests {
                     ("cell.r1.c-status", "Todo"),
                     ("cell.r2.c-link", ""),
                     ("new_record", "New record"),
-                    ("toolbar.filter", "Filter"),
                 ],
             ),
             (
@@ -558,12 +557,13 @@ mod tests {
     }
 
     #[test]
-    fn frozen_new_record_spans_both_paint_regions_at_each_scroll_offset() {
+    fn frozen_table_rules_and_new_record_span_both_regions_at_each_scroll_offset() {
         with_database_snapshots(|| {
             let (doc, db) = build_regression_doc();
             let (platform, app, win, input) =
                 open_authoring_window(620, 900, PlaygroundOptions::default(), doc);
-            let id = format!("page.block.{db}.new_record");
+            let root = format!("page.block.{db}");
+            let id = format!("{root}.new_record");
             let (max, left, right) = app.update(|cx| {
                 win.update(cx, |editor, window, _| {
                     let (layout, transform) = editor.database_flow_transform(window).unwrap();
@@ -572,7 +572,7 @@ mod tests {
                     assert!(scroll.area.x > 8.0, "first column must be frozen");
                     (
                         scroll.max_x,
-                        transform.origin.0 + block.x + 8.0,
+                        transform.origin.0 + block.x,
                         transform.origin.0 + block.x + scroll.area.right(),
                     )
                 })
@@ -594,6 +594,21 @@ mod tests {
                         assert_eq!(frame.record_count(&id), 1);
                         assert!((bounds.x - left).abs() < 1.0, "{scroll}: {bounds:?}");
                         assert!((bounds.right() - right).abs() < 1.0, "{scroll}: {bounds:?}");
+                        let header = frame.elements[&format!("{root}.header.title")].bounds;
+                        let row = frame.elements[&format!("{root}.cell.r1.title")].bounds;
+                        let image = window.render_to_image().expect("wide table pixels");
+                        for line in [
+                            header.y,
+                            header.bottom() - 1.0,
+                            row.bottom() - 1.0,
+                            bounds.bottom() - 1.0,
+                        ] {
+                            let y = line.round() as u32;
+                            let left_ink = image.get_pixel((left + 2.0).round() as u32, y);
+                            let inner_ink = image.get_pixel((left + 16.0).round() as u32, y);
+                            assert_eq!(left_ink, inner_ink, "rule at {y}, scroll {scroll}");
+                            assert!(left_ink[0] < 245, "missing rule at {y}, scroll {scroll}");
+                        }
                     })
                     .unwrap();
                 });

@@ -268,7 +268,7 @@ pub fn handle_authoring_hit(
                 };
                 let commit =
                     page.set_database_cell_value(block_id, row_id, column_id, next_spec, now_ms)?;
-                flow_state.authoring_mut(block_id).active_cell = None;
+                flow_state.authoring_mut(block_id).clear_active_cell();
                 commit
             };
             Ok(AuthoringActionResult {
@@ -311,7 +311,7 @@ pub fn handle_authoring_hit(
                     auth.select_scroll_y = 0.0;
                 }
             } else {
-                auth.active_cell = None;
+                auth.clear_active_cell();
                 auth.select_scroll_y = 0.0;
             }
             Ok(AuthoringActionResult {

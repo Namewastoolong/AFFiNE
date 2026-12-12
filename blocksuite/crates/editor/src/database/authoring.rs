@@ -121,6 +121,8 @@ pub struct DatabaseAuthoringState {
     pub column_resize: Option<ColumnResizePreview>,
     pub progress_preview: Option<ProgressScrubPreview>,
     pub active_cell: Option<ActiveCellEditor>,
+    /// Lane where the active cell was clicked when a row has multiple Kanban cards.
+    pub kanban_cell_origin: Option<String>,
     pub option_menu: Option<String>,
     /// Name of the option when its menu opened: a typed name differs from it.
     pub option_menu_name: String,
@@ -143,6 +145,11 @@ pub struct DatabaseAuthoringState {
 }
 
 impl DatabaseAuthoringState {
+    pub fn clear_active_cell(&mut self) {
+        self.active_cell = None;
+        self.kanban_cell_origin = None;
+    }
+
     pub fn dismiss_popovers(&mut self) {
         self.number_format_open = false;
         self.title_editing = false;
@@ -150,7 +157,7 @@ impl DatabaseAuthoringState {
         self.column_menu = None;
         self.row_menu = None;
         self.lane_menu = None;
-        self.active_cell = None;
+        self.clear_active_cell();
         self.option_menu = None;
         self.select_scroll_y = 0.0;
         self.toolbar_scroll_y = 0.0;
@@ -287,7 +294,7 @@ pub fn handle_authoring_key(
         let is_select = matches!(editor.col_type.as_str(), "select" | "multi-select");
         match key {
             DatabaseAuthoringKey::Escape => {
-                flow_state.authoring_mut(block_id).active_cell = None;
+                flow_state.authoring_mut(block_id).clear_active_cell();
                 return Ok(AuthoringActionResult {
                     handled: true,
                     doc_mutated: false,
@@ -441,17 +448,9 @@ pub fn handle_authoring_key(
                     let cols: Vec<(String, String)> = match view {
                         Some(v) => match v.mode {
                             DatabaseViewMode::Kanban => {
-                                let title_id = data
-                                    .columns
-                                    .iter()
-                                    .find(|c| c.column_type == "title")
-                                    .map_or("title", |c| c.id.as_str());
-                                let group_col =
-                                    v.group_by.as_ref().map_or("", |g| g.column_id.as_str());
+                                let title_id = super::render_kanban::kanban_title_column_id(data);
                                 let mut out = vec![(title_id.to_string(), "title".to_string())];
-                                for c in
-                                    super::render_kanban::kanban_visible_columns(v, data, group_col)
-                                {
+                                for c in super::render_kanban::kanban_visible_columns(v, data) {
                                     out.push((c.id.clone(), c.column_type.clone()));
                                 }
                                 out
@@ -495,7 +494,11 @@ pub fn handle_authoring_key(
                                 )
                             })
                             .unwrap_or_default();
-                        flow_state.authoring_mut(block_id).active_cell = Some(ActiveCellEditor {
+                        let auth = flow_state.authoring_mut(block_id);
+                        if nr != editor.row_id {
+                            auth.kanban_cell_origin = None;
+                        }
+                        auth.active_cell = Some(ActiveCellEditor {
                             row_id: nr,
                             column_id: nc,
                             col_type: nty,
@@ -511,7 +514,7 @@ pub fn handle_authoring_key(
                     }
                 }
 
-                flow_state.authoring_mut(block_id).active_cell = None;
+                flow_state.authoring_mut(block_id).clear_active_cell();
                 return Ok(AuthoringActionResult {
                     handled: true,
                     doc_mutated: mutated,

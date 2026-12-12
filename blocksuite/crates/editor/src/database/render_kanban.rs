@@ -1,6 +1,9 @@
 //! Kanban view renderer for `affine:database` (`0.27.5` `kanban/kanban-view-manager.ts`).
 
+use std::collections::HashMap;
+
 use blocksuite_playground_doc::read::{DatabaseColumn, DatabaseGroupBy};
+use ui_tokens::icons::{self, IconDef};
 
 use crate::{
     block_flow::{FlowRect, InlineAlign, InlineStyle},
@@ -87,6 +90,7 @@ impl DatabaseAuthoringHit {
 #[allow(clippy::type_complexity)]
 pub(super) fn render_kanban_view<'a>(
     ctx: &DbRenderCtx<'a>,
+    row_icons: &HashMap<&str, &'static IconDef>,
     top_y: f32,
     layout: Option<&KanbanLaneLayout>,
 ) -> (
@@ -142,8 +146,9 @@ pub(super) fn render_kanban_view<'a>(
     let add_group = layout.add_group_w > 0.0;
 
     // Visible card properties ordered by `view.columns` first, then remaining schema columns
-    // (mirroring `0.27.5` `kanban-view-manager.ts` `propertiesRaw$`), excluding title & groupBy.
-    let visible_prop_ids = kanban_visible_columns(ctx.view, ctx.data, &group_by.column_id);
+    // (mirroring `0.27.5` `kanban-view-manager.ts` `propertiesRaw$`).
+    let visible_prop_ids = kanban_visible_columns(ctx.view, ctx.data);
+    let mut prop_lines = Vec::with_capacity(visible_prop_ids.len());
     let mut select_caches: Vec<Option<SelectColumnStyleCache<'a>>> = visible_prop_ids
         .iter()
         .map(|col| {
@@ -289,10 +294,15 @@ pub(super) fn render_kanban_view<'a>(
             let card_h = render_kanban_card(
                 ctx,
                 row,
+                row_icons
+                    .get(row.row_id.as_str())
+                    .copied()
+                    .unwrap_or(&icons::TEXT),
                 &group_by.column_id,
                 &bucket.key,
                 &visible_prop_ids,
                 &mut select_caches,
+                &mut prop_lines,
                 lane_x + LANE_PAD,
                 cy,
                 card_w,
@@ -416,27 +426,36 @@ pub(super) fn render_kanban_view<'a>(
     )
 }
 
+pub(super) fn kanban_title_column_id(data: &blocksuite_playground_doc::read::DatabaseData) -> &str {
+    data.columns
+        .iter()
+        .find(|col| col.column_type == "title")
+        .map_or("title", |col| col.id.as_str())
+}
+
 pub(crate) fn kanban_visible_columns<'a>(
     view: &blocksuite_playground_doc::read::DatabaseView,
     data: &'a blocksuite_playground_doc::read::DatabaseData,
-    group_by_col_id: &str,
 ) -> Vec<&'a DatabaseColumn> {
+    // The native header renders the row title and type icon. Configured columns
+    // that the header does not render still belong in the property rows.
+    let title_id = kanban_title_column_id(data);
+    let in_header = |col: &DatabaseColumn| col.id == title_id && col.column_type == "title";
     let mut visible: Vec<&DatabaseColumn> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for vc in &view.columns {
         seen.insert(vc.id.as_str());
-        if vc.hide == Some(true) || vc.id == group_by_col_id {
+        if vc.hide == Some(true) {
             continue;
         }
         if let Some(col) = data.columns.iter().find(|c| c.id == vc.id)
-            && col.column_type != "title"
+            && !in_header(col)
         {
             visible.push(col);
         }
     }
     for col in &data.columns {
-        if seen.contains(col.id.as_str()) || col.column_type == "title" || col.id == group_by_col_id
-        {
+        if seen.contains(col.id.as_str()) || in_header(col) {
             continue;
         }
         visible.push(col);
@@ -516,7 +535,7 @@ mod tests {
             ui: None,
             extra: BTreeMap::new(),
         };
-        let ids: Vec<&str> = kanban_visible_columns(&view, &data, "col-status")
+        let ids: Vec<&str> = kanban_visible_columns(&view, &data)
             .into_iter()
             .map(|c| c.id.as_str())
             .collect();
@@ -526,6 +545,7 @@ mod tests {
                 "col-tags",
                 "col-progress",
                 "col-budget",
+                "col-status",
                 "col-start",
                 "col-end"
             ]
@@ -553,13 +573,123 @@ mod tests {
                 stat_calc_type: None,
             },
         ];
-        let reordered: Vec<&str> = kanban_visible_columns(&view, &data, "col-status")
+        let reordered: Vec<&str> = kanban_visible_columns(&view, &data)
             .into_iter()
             .map(|c| c.id.as_str())
             .collect();
         assert_eq!(
             reordered,
-            vec!["col-budget", "col-start", "col-tags", "col-end"]
+            vec![
+                "col-budget",
+                "col-start",
+                "col-status",
+                "col-tags",
+                "col-end"
+            ]
         );
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use std::collections::BTreeMap;
+
+    use blocksuite_playground_doc::read::{
+        DatabaseColumn, DatabaseData, DatabaseRow, DatabaseViewMode, RichText,
+    };
+    use serde_json::json;
+    use ui::{AppContext, Application, Direction, HeadlessPlatform, WindowOptions};
+
+    use super::*;
+    use crate::{
+        block_flow::FormFactor,
+        database::{DatabaseUiState, layout_database_block, view_tabs::default_table_view},
+        i18n::Locale,
+        theme::PlaygroundTheme,
+    };
+
+    #[test]
+    fn database_kanban_renders_empty_grouping_property_and_grows_for_each_visible_field() {
+        let mut view = default_table_view(Locale::En);
+        view.mode = DatabaseViewMode::Kanban;
+        let column = |id: &str, column_type: &str| DatabaseColumn {
+            id: id.into(),
+            column_type: column_type.into(),
+            name: id.into(),
+            data: json!({}),
+        };
+        let mut data = DatabaseData {
+            title: RichText::default(),
+            columns: vec![column("Status", "select")],
+            views: vec![view],
+            cells: BTreeMap::new(),
+            rows: vec![DatabaseRow {
+                row_id: "empty".into(),
+                ..Default::default()
+            }],
+        };
+        let app = Application::with_platform(HeadlessPlatform::new(900, 600, 1.0))
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+            })
+            .unwrap();
+        app.update(|cx| {
+            win.update(cx, |_, window, _| {
+                let layout = |data: &DatabaseData| {
+                    layout_database_block(
+                        data,
+                        &DatabaseUiState::default(),
+                        860.0,
+                        PlaygroundTheme::Light,
+                        Direction::Ltr,
+                        Locale::En,
+                        FormFactor::Desktop,
+                        false,
+                        0,
+                        &|_| 0,
+                        &BTreeMap::new(),
+                        window,
+                    )
+                };
+                let card = |out: &crate::database::DatabaseLayoutOutput| {
+                    out.authoring_hits.iter().find(|hit| matches!(
+                        &hit.kind, DatabaseAuthoringHitKind::KanbanCardDragRegion { row_id, .. }
+                            if row_id == "empty"
+                    )).unwrap().rect
+                };
+                let out = layout(&data);
+                let rect = card(&out);
+                let divider_ink = PlaygroundTheme::Light
+                    .css_var("--affine-v2-layer-insideBorder-border")
+                    .unwrap();
+                let property_icon =
+                    crate::theme::IconPaint::named(crate::database::column_icon_name("select"));
+                assert!(out.prims.iter().any(|p| matches!(
+                    p, DatabasePrim::Icon { rect: icon_rect, icon, .. }
+                        if rect.contains(icon_rect.x, icon_rect.y)
+                            && icon.svg_str() == property_icon.svg_str()
+                )));
+                assert!(out.authoring_hits.iter().any(|hit| matches!(
+                    &hit.kind, DatabaseAuthoringHitKind::EditCell { column_id, .. }
+                        if column_id == "Status" && rect.contains(hit.rect.x, hit.rect.y)
+                )));
+                assert!(out.prims.iter().any(|prim| matches!(
+                    prim,
+                    DatabasePrim::Quad { rect: line, fill: Some(ink), border: None, .. }
+                        if line.x == rect.x + 1.0
+                            && line.w == rect.w - 2.0
+                            && line.h == 1.0
+                            && line.y == line.y.round()
+                            && rect.contains(line.x, line.y)
+                            && *ink == divider_ink
+                )));
+                data.columns.push(column("Notes", "rich-text"));
+                let more = layout(&data);
+                assert!(card(&more).h > rect.h);
+            })
+            .unwrap();
+        });
     }
 }

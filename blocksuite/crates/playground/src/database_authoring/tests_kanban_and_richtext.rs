@@ -156,6 +156,15 @@ fn kanban_rich_text_property_active_edit_paints_live_text_and_rich_hit() {
             let sx1 = (sx0 + active_rect.w.round() as u32).min(1279);
             let sy1 = (sy0 + active_rect.h.round() as u32).min(759);
             let img = w.render_to_image().expect("headless image");
+            // The property icon occupies the 16px box before the text and inside the edit border.
+            assert!(
+                (sy0 + 6..sy0 + 22).any(|y| (sx0 + 3..sx0 + 19).any(|x| {
+                    img.get_pixel(x, y).0[..3]
+                        .iter()
+                        .all(|&channel| channel < 210)
+                })),
+                "editing must leave the property icon visible"
+            );
             if let Ok(dir) = std::env::var("AFFINE_DB_EVIDENCE_DIR") {
                 let p = std::path::Path::new(&dir);
                 let _ = std::fs::create_dir_all(p);

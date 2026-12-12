@@ -520,7 +520,7 @@ impl FlowPass<'_> {
                 )
             }
             BlockContent::Database(db) => {
-                self.database_body(&node.id, db, width, phone_calendar_can_add)
+                self.database_body(&node.id, db, &node.children, width, phone_calendar_can_add)
             }
             _ => self.unknown_body(&node.flavour, &node.id, width),
         }

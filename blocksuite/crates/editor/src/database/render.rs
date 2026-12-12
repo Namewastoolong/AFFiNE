@@ -1,8 +1,12 @@
 //! Shared database block header (title, view tabs, mobile read-only notice) and view dispatcher.
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
-use blocksuite_playground_doc::read::{DatabaseData, DatabaseView, DatabaseViewMode};
+use blocksuite_playground_doc::read::{BlockNode, DatabaseData, DatabaseView, DatabaseViewMode};
 use ui::Window;
 
 use crate::{
@@ -41,6 +45,7 @@ pub fn layout_database_block(
 ) -> DatabaseLayoutOutput {
     layout_database_block_cached(
         data,
+        &[],
         ui_state,
         width,
         theme,
@@ -60,6 +65,7 @@ pub fn layout_database_block(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_database_block_cached(
     data: &DatabaseData,
+    row_blocks: &[BlockNode],
     ui_state: &DatabaseUiState,
     width: f32,
     theme: PlaygroundTheme,
@@ -389,6 +395,13 @@ pub(crate) fn layout_database_block_cached(
 
     // 6. Render active view content starting at `y`.
     let content_top = y;
+    let row_icons: HashMap<_, _> = row_blocks
+        .iter()
+        .filter_map(|row| {
+            let icon = super::row_type_icon(row);
+            (icon.name != ui_tokens::icons::TEXT.name).then_some((row.id.as_str(), icon))
+        })
+        .collect();
     let mut frozen = 0.0;
     let kanban = if active_view.mode == DatabaseViewMode::Kanban {
         render_kanban::layout_kanban_lanes(&ctx)
@@ -406,6 +419,7 @@ pub(crate) fn layout_database_block_cached(
     ) = match active_view.mode {
         DatabaseViewMode::Table | DatabaseViewMode::Unknown(_) => render_table::render_table_view(
             &ctx,
+            &row_icons,
             table_groups,
             content_top,
             &mut frozen,
@@ -415,7 +429,7 @@ pub(crate) fn layout_database_block_cached(
                 .or_else(|| snapshots.table_geometry()),
         ),
         DatabaseViewMode::Kanban => {
-            render_kanban::render_kanban_view(&ctx, content_top, kanban.as_ref())
+            render_kanban::render_kanban_view(&ctx, &row_icons, content_top, kanban.as_ref())
         }
         DatabaseViewMode::Calendar => {
             let (h, mx, vp, vh, vah, pa) =
@@ -601,11 +615,21 @@ pub(crate) fn layout_database_block_cached(
         }
         a
     });
+    let table = matches!(
+        active_view.mode,
+        DatabaseViewMode::Table | DatabaseViewMode::Unknown(_)
+    );
+    let scroll_left = if table && frozen == 0.0 {
+        0.0
+    } else {
+        8.0 + frozen
+    };
+    let scroll_right = if table { width } else { width - 8.0 };
     let code_scroll = (content_max_x > 0.0).then(|| CodeScroll {
         area: FlowRect::new(
-            8.0 + frozen,
+            scroll_left,
             content_top,
-            (width - 16.0 - frozen).max(1.0),
+            (scroll_right - scroll_left).max(1.0),
             content_h,
         ),
         max_x: content_max_x,

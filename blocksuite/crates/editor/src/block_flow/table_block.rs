@@ -402,6 +402,7 @@ impl FlowPass<'_> {
         &mut self,
         block_id: &str,
         data: &blocksuite_playground_doc::read::DatabaseData,
+        row_blocks: &[blocksuite_playground_doc::read::BlockNode],
         width: f32,
         phone_calendar_can_add: bool,
     ) -> BlockBody {
@@ -410,6 +411,7 @@ impl FlowPass<'_> {
         let cache = self.database_state.cell_cache(block_id);
         let output = crate::database::layout_database_block_cached(
             data,
+            row_blocks,
             &ui_state,
             width,
             self.input.theme,

@@ -36,6 +36,7 @@ mod render_table;
 mod render_table_parts;
 mod render_types;
 mod rich_cell_cache;
+mod row_icon;
 mod row_ops;
 mod search;
 mod select_popover;
@@ -101,6 +102,7 @@ pub use filter_sort_bar::{
     panel_row_count, parse_sort_rules, remove_filter_condition_json, remove_sort_rule_json,
     rule_to_condition_json, toggle_sort_rule_dir_json, upsert_sort_rule_json,
 };
+pub use filter_sort_bar::{desktop_view_tools_hover_only, view_toolbar_active_rules};
 pub use format::{
     BidiIsolation, column_icon_name, format_database_created_time, format_database_date,
     format_database_number, format_database_progress, format_number_cell, isolate_bidi,
@@ -118,6 +120,7 @@ pub(crate) use render::layout_database_block_cached;
 pub use render::{DatabaseLayoutOutput, DatabasePrim, layout_database_block};
 pub use render_calendar::resolve_calendar_display_month;
 pub use render_types::DatabaseActiveCellLayout;
+pub(crate) use row_icon::row_type_icon;
 pub use row_ops::{LaneMenuState, RowMenuState, resize_calendar_event_day};
 pub use search::row_matches_search;
 pub use select_popover::{SELECT_POPOVER_MAX_HEIGHT, select_popover_max_scroll};
@@ -1192,7 +1195,6 @@ mod tests {
 pub(crate) fn frozen_table_area(
     scroll_area: crate::block_flow::FlowRect,
 ) -> Option<crate::block_flow::FlowRect> {
-    let width = scroll_area.x - 8.0;
-    (width > 0.0)
-        .then(|| crate::block_flow::FlowRect::new(8.0, scroll_area.y, width, scroll_area.h))
+    (scroll_area.x > 8.0)
+        .then(|| crate::block_flow::FlowRect::new(0.0, scroll_area.y, scroll_area.x, scroll_area.h))
 }

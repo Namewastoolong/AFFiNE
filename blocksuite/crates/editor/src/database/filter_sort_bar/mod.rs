@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    COLUMN_TYPES, DatabaseViewAction, InlineAxis,
+    COLUMN_TYPES, DatabaseUiState, DatabaseViewAction, InlineAxis,
     authoring::{ActiveToolbarPanel, DatabaseAuthoringHit, DatabaseAuthoringHitKind},
     calendar_edit::resolve_calendar_date_columns,
     cell_editor::parse_date_input_ms,
@@ -35,6 +35,7 @@ pub use json_ops::{
     remove_filter_condition_json, remove_sort_rule_json, rule_to_condition_json,
     toggle_sort_rule_dir_json, upsert_sort_rule_json,
 };
+pub use toolbar::{desktop_view_tools_hover_only, view_toolbar_active_rules};
 pub(super) use toolbar::{
     render_active_rule_chips, render_inline_toolbar_triggers, render_view_toolbar,
 };

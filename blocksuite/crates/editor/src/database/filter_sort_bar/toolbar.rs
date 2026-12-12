@@ -11,10 +11,14 @@ use crate::{
     theme::{FONT_SANS, IconPaint, TYPOGRAPHY},
 };
 
-use super::panels::column_name_for;
 use super::{
     ActiveToolbarPanel, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabasePrim,
-    DatabaseViewAction, DbRenderCtx, InlineAxis, parse_filter_chips, parse_sort_rules,
+    DatabaseUiState, DatabaseViewAction, DbRenderCtx, InlineAxis, parse_filter_chips,
+    parse_sort_rules,
+};
+use super::{
+    json_ops::{filter_conditions, sort_rule_entries},
+    panels::column_name_for,
 };
 
 fn toolbar_buttons(
@@ -22,6 +26,7 @@ fn toolbar_buttons(
     view: &DatabaseView,
     filter_count: usize,
     sort_count: usize,
+    show_rule_counts: bool,
 ) -> impl Iterator<
     Item = (
         ActiveToolbarPanel,
@@ -38,14 +43,15 @@ fn toolbar_buttons(
     [
         (
             Panel::Filter,
-            (filter_count > 0)
+            (show_rule_counts && filter_count > 0)
                 .then(|| i18n::editor_database_toolbar_filter_count(locale, &filter_count)),
             filter_count > 0,
             Hit::ToolbarToggleFilter,
         ),
         (
             Panel::Sort,
-            (sort_count > 0).then(|| i18n::editor_database_toolbar_sort_count(locale, &sort_count)),
+            (show_rule_counts && sort_count > 0)
+                .then(|| i18n::editor_database_toolbar_sort_count(locale, &sort_count)),
             sort_count > 0,
             Hit::ToolbarToggleSort,
         ),
@@ -72,6 +78,59 @@ fn toolbar_icon(panel: ActiveToolbarPanel) -> &'static icons::IconDef {
         ActiveToolbarPanel::Sort => &icons::SORT,
         ActiveToolbarPanel::Search => &icons::SEARCH,
         _ => &icons::MORE_HORIZONTAL,
+    }
+}
+
+/// Whether the desktop view tools need hover to show. Once a native tool opens, its
+/// anchor remains available for the panel, including when the pointer is over the panel.
+pub fn desktop_view_tools_hover_only(
+    mode: &DatabaseViewMode,
+    state: Option<&DatabaseUiState>,
+) -> bool {
+    matches!(mode, DatabaseViewMode::Table | DatabaseViewMode::Kanban)
+        && state.is_none_or(|s| {
+            s.search_query.is_empty()
+                && s.authoring.toolbar_panel.is_none()
+                && !s.authoring.toolbar_from_settings
+                && !s.authoring.view_menu.as_ref().is_some_and(|m| m.settings)
+        })
+}
+
+pub fn view_toolbar_active_rules(view: &DatabaseView) -> (bool, bool) {
+    (
+        !filter_conditions(view.filter.as_ref()).is_empty(),
+        sort_rule_entries(view.sort.as_ref()).next().is_some(),
+    )
+}
+
+impl DatabaseAuthoringHitKind {
+    /// The icon, snapshot suffix and label of a view toolbar button.
+    pub fn view_tool_icon(&self) -> Option<(&'static icons::IconDef, &'static str, i18n::Key)> {
+        use i18n::Key;
+        let (panel, suffix, label) = match self {
+            Self::ToolbarToggleFilter => (
+                ActiveToolbarPanel::Filter,
+                "toolbar.filter",
+                Key::EditorCommonFilter,
+            ),
+            Self::ToolbarToggleSort => (
+                ActiveToolbarPanel::Sort,
+                "toolbar.sort",
+                Key::EditorCommonSort,
+            ),
+            Self::View(DatabaseViewAction::ToggleSearch) => (
+                ActiveToolbarPanel::Search,
+                "toolbar.search",
+                Key::EditorDatabaseSearchPlaceholder,
+            ),
+            Self::View(DatabaseViewAction::ToggleViewOptions) => (
+                ActiveToolbarPanel::ViewOptions,
+                "toolbar.view_settings",
+                Key::EditorDatabaseViewSettingsTitle,
+            ),
+            _ => return None,
+        };
+        Some((toolbar_icon(panel), suffix, label))
     }
 }
 
@@ -111,7 +170,14 @@ pub(in crate::database) fn render_inline_toolbar_triggers(
     let btn_y = row_y + (row_h - btn_h) * 0.5;
     let gap = 4.0_f32;
 
-    let buttons = toolbar_buttons(ctx, view, filter_chips.len(), sort_rules.len());
+    let hover_only = desktop_view_tools_hover_only(&view.mode, Some(ctx.ui_state));
+    let buttons = toolbar_buttons(
+        ctx,
+        view,
+        filter_chips.len(),
+        sort_rules.len(),
+        view.mode == DatabaseViewMode::Calendar,
+    );
     let mut measured = Vec::with_capacity(4);
     let mut total_w = 0.0_f32;
     for (idx, (panel_kind, label, is_active_rule, hit_kind)) in buttons.into_iter().enumerate() {
@@ -148,16 +214,18 @@ pub(in crate::database) fn render_inline_toolbar_triggers(
         } else {
             None
         };
-        if fill.is_some() {
-            prims.push(DatabasePrim::Quad {
-                rect,
-                fill,
-                border: None,
-                radius: 4.0,
-                dashed: false,
-            });
+        if !hover_only {
+            if fill.is_some() {
+                prims.push(DatabasePrim::Quad {
+                    rect,
+                    fill,
+                    border: None,
+                    radius: 4.0,
+                    dashed: false,
+                });
+            }
+            tool.paint(rect, ink, prims);
         }
-        tool.paint(rect, ink, prims);
         authoring_hits.push(DatabaseAuthoringHit {
             rect,
             kind: hit_kind,
@@ -426,7 +494,15 @@ pub(in crate::database) fn render_view_toolbar(
     let mut y = start_y;
     let mut panel_anchor = None;
 
-    let buttons = toolbar_buttons(ctx, view, filter_chips.len(), sort_rules.len());
+    let hover_only = !ctx.form_factor.is_touch_form_factor()
+        && desktop_view_tools_hover_only(&view.mode, Some(ctx.ui_state));
+    let buttons = toolbar_buttons(
+        ctx,
+        view,
+        filter_chips.len(),
+        sort_rules.len(),
+        ctx.form_factor.is_touch_form_factor() || view.mode == DatabaseViewMode::Calendar,
+    );
     for (panel_kind, label, is_active_rule, hit_kind) in buttons {
         let is_open = active_panel == Some(panel_kind);
         let ink = if is_open || is_active_rule {
@@ -455,16 +531,18 @@ pub(in crate::database) fn render_view_toolbar(
         } else {
             None
         };
-        if fill.is_some() {
-            prims.push(DatabasePrim::Quad {
-                rect,
-                fill,
-                border: None,
-                radius: 4.0,
-                dashed: false,
-            });
+        if !hover_only {
+            if fill.is_some() {
+                prims.push(DatabasePrim::Quad {
+                    rect,
+                    fill,
+                    border: None,
+                    radius: 4.0,
+                    dashed: false,
+                });
+            }
+            tool.paint(rect, ink, prims);
         }
-        tool.paint(rect, ink, prims);
         authoring_hits.push(DatabaseAuthoringHit {
             rect,
             kind: hit_kind,

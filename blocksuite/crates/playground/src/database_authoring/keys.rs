@@ -2,7 +2,9 @@
 //! [`PlaygroundView`]'s database authoring controller.
 
 use blocksuite_editor::database::{self, DatabaseAuthoringKey, DatabaseNavKey};
-use blocksuite_playground_doc::read::{BlockContent, DatabaseCellValue};
+use blocksuite_playground_doc::read::{
+    BlockContent, DatabaseCellValue, DatabaseData, DatabaseViewMode,
+};
 use ui::{Context, KeyDownEvent, Window};
 
 use crate::PlaygroundView;
@@ -397,6 +399,7 @@ impl PlaygroundView {
             self.flow
                 .database_state
                 .prune_row_selection(&bid, &db, &self.page_titles, &offset_at);
+            let source_card_exists = self.kanban_edit_source_exists(&bid, &db, &offset_at);
             let a = self.flow.database_state.authoring_mut(&bid);
             if a.view_menu
                 .as_ref()
@@ -410,7 +413,9 @@ impl PlaygroundView {
             {
                 a.column_menu = None;
             }
-            if let Some(ed) = &a.active_cell {
+            if !source_card_exists {
+                a.dismiss_popovers();
+            } else if let Some(ed) = &a.active_cell {
                 let row_ok = db.rows.iter().any(|r| r.row_id == ed.row_id);
                 let col_ok = ed.col_type == "title"
                     || db
@@ -418,7 +423,7 @@ impl PlaygroundView {
                         .iter()
                         .any(|c| c.id == ed.column_id && c.column_type == ed.col_type);
                 if !row_ok || !col_ok {
-                    a.active_cell = None;
+                    a.clear_active_cell();
                 }
             }
         }
@@ -476,6 +481,54 @@ impl PlaygroundView {
             }
         }
         self.database_input = Some(session);
+    }
+
+    /// Recheck the source card with the same grouping and visibility rules as the board.
+    fn kanban_edit_source_exists(
+        &self,
+        block_id: &str,
+        data: &DatabaseData,
+        offset_at: &dyn Fn(i64) -> i32,
+    ) -> bool {
+        let Some(state) = self.flow.database_state.ui_state(block_id) else {
+            return true;
+        };
+        let (Some(origin), Some(editor)) = (
+            state.authoring.kanban_cell_origin.as_deref(),
+            state.authoring.active_cell.as_ref(),
+        ) else {
+            return true;
+        };
+        let view = state
+            .active_view_id
+            .as_deref()
+            .and_then(|id| data.views.iter().find(|view| view.id == id))
+            .or_else(|| data.views.first())
+            .filter(|view| view.mode == DatabaseViewMode::Kanban);
+        let Some((view, row)) = view.zip(data.rows.iter().find(|row| row.row_id == editor.row_id))
+        else {
+            return false;
+        };
+        let Some(group_by) = database::resolve_effective_group_by(view, data) else {
+            return false;
+        };
+        if view.filter.as_ref().is_some_and(|filter| {
+            !database::eval_database_filter_with_titles(filter, data, row, &self.page_titles)
+        }) || !database::row_matches_search(data, row, &state.search_query, &self.page_titles)
+        {
+            return false;
+        }
+        database::group_view_rows_with_titles(
+            std::slice::from_ref(row),
+            view,
+            &group_by,
+            data,
+            self.flow.database_state.clock_ms,
+            offset_at,
+            &self.page_titles,
+        )
+        .iter()
+        .any(|bucket| bucket.key == origin && !bucket.rows.is_empty())
     }
 }
 

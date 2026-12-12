@@ -827,6 +827,7 @@ mod tests {
                         );
                         let cached = layout_database_block_cached(
                             data,
+                            &[],
                             ui,
                             800.0,
                             theme,
@@ -931,6 +932,7 @@ mod tests {
             let layout = || {
                 layout_database_block_cached(
                     &data,
+                    &[],
                     &DatabaseUiState::default(),
                     800.0,
                     PlaygroundTheme::Light,

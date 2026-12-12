@@ -214,13 +214,7 @@ pub(super) fn parse_filter_chips(
     offset_at_ms: &dyn Fn(i64) -> i32,
     locale: Locale,
 ) -> Vec<FilterChipItem> {
-    let Some(conditions) = filter
-        .and_then(|f| f.get("conditions"))
-        .and_then(JsonValue::as_array)
-    else {
-        return Vec::new();
-    };
-    conditions
+    filter_conditions(filter)
         .iter()
         .enumerate()
         .map(|(idx, cond)| {
@@ -273,6 +267,14 @@ pub(super) fn parse_filter_chips(
             }
         })
         .collect()
+}
+
+pub(super) fn filter_conditions(filter: Option<&JsonValue>) -> &[JsonValue] {
+    filter
+        .and_then(|value| value.get("conditions"))
+        .and_then(JsonValue::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
 }
 
 /// Serialize one `FilterRuleItem` into a Web `0.27.5` `SingleFilter` JSON node with
@@ -427,22 +429,24 @@ pub fn remove_filter_condition_json(
 
 /// Parse sort rules from `view.sort` (`{ sortBy: [{ ref: { name }, desc }] }`).
 pub fn parse_sort_rules(sort: Option<&JsonValue>) -> Vec<SortRuleItem> {
-    let Some(list) = sort
-        .and_then(|s| s.get("sortBy"))
-        .and_then(JsonValue::as_array)
-    else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|r| {
-            let col_id = r.get("ref")?.get("name")?.as_str()?.to_string();
-            let desc = r.get("desc").and_then(JsonValue::as_bool).unwrap_or(false);
-            Some(SortRuleItem {
-                column_id: col_id,
-                desc,
-            })
+    sort_rule_entries(sort)
+        .map(|(column_id, desc)| SortRuleItem {
+            column_id: column_id.into(),
+            desc,
         })
         .collect()
+}
+
+pub(super) fn sort_rule_entries(sort: Option<&JsonValue>) -> impl Iterator<Item = (&str, bool)> {
+    sort.and_then(|s| s.get("sortBy"))
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let col_id = r.get("ref")?.get("name")?.as_str()?;
+            let desc = r.get("desc").and_then(JsonValue::as_bool).unwrap_or(false);
+            Some((col_id, desc))
+        })
 }
 
 fn clone_sort_map_and_array(

@@ -220,3 +220,65 @@ fn touch_row_ops_target_the_visible_record_and_leave_cell_editing_and_scroll_ava
         assert!(action(&is_peek).is_none());
     }
 }
+
+#[test]
+fn database_view_tools_open_on_phone_without_pointer_hover() {
+    use blocksuite_editor::database::{ActiveToolbarPanel, DatabaseViewAction};
+
+    let (doc, db) = build_regression_doc();
+    let (platform, app, win, input) = open_authoring_window(
+        390,
+        844,
+        PlaygroundOptions {
+            form_factor: FormFactor::Phone,
+            pointer_kind: PointerKind::Touch,
+            ..Default::default()
+        },
+        doc,
+    );
+    app.update(|cx| {
+        win.update(cx, |view, _, cx| {
+            view.set_readonly_immediate(false, cx);
+            view.set_database_active_view(&db, "v-table", cx);
+        })
+        .unwrap();
+    });
+    input.request_frame();
+    platform.run_until_parked();
+    let (filter_x, filter_y) = app.update(|cx| {
+        win.update(cx, |view, window, _| {
+            let filter = view.database_authoring_hit_screen_center(&db, window, |kind| {
+                matches!(kind, Hit::ToolbarToggleFilter)
+            });
+            for pred in [
+                Hit::ToolbarToggleSort,
+                Hit::View(DatabaseViewAction::ToggleSearch),
+                Hit::View(DatabaseViewAction::ToggleViewOptions),
+            ] {
+                assert!(
+                    view.database_authoring_hit_screen_center(&db, window, |hit| hit == &pred)
+                        .is_some()
+                );
+            }
+            filter.expect("Filter trigger is tappable without hover")
+        })
+        .unwrap()
+    });
+    let position = point(px(filter_x), px(filter_y));
+    touch(&input, TouchPhase::Started, position);
+    touch(&input, TouchPhase::Ended, position);
+    input.request_frame();
+    platform.run_until_parked();
+    app.update(|cx| {
+        assert_eq!(
+            win.read(cx)
+                .unwrap()
+                .flow
+                .database_state
+                .state_for(&db)
+                .authoring
+                .toolbar_panel,
+            Some(ActiveToolbarPanel::Filter)
+        );
+    });
+}

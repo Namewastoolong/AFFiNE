@@ -325,21 +325,6 @@ pub(super) fn render_table_cell_value<'a>(
                     cell_rect,
                     min_row_h,
                 ));
-            } else {
-                prims.push(ctx.single_line_clipped(
-                    Key::EditorCommonUntitled.t(ctx.locale),
-                    InlineStyle::new(
-                        FONT_SANS,
-                        TYPOGRAPHY.font_sm_px,
-                        500.0,
-                        ctx.palette.placeholder,
-                    ),
-                    inner_x,
-                    cell_rect.y,
-                    inner_w,
-                    min_row_h,
-                    align,
-                ));
             }
         }
         "select" | "multi-select" => {

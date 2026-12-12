@@ -354,3 +354,49 @@ fn database_hover_cursors_popover_isolation_and_desktop_peek_and_row_ops() {
         "Calendar Today nav button must be hidden when already viewing current month"
     );
 }
+
+#[test]
+fn database_view_tools_are_visible_on_desktop_hover() {
+    blocksuite_editor::database::with_database_snapshots(|| {
+        let (state, db_id) = build_roadmap_doc();
+        let (platform, app, win, headless) =
+            open_authoring_window(1280, 800, PlaygroundOptions::default(), state);
+        let frame = || {
+            platform.run_until_parked();
+            headless.request_frame();
+            platform.run_until_parked();
+            app.update(|cx| {
+                win.update(cx, |_, window, _| window.frame_snapshot().clone())
+                    .unwrap()
+            })
+        };
+        let tools = ["filter", "sort", "search", "view_settings"]
+            .map(|name| format!("page.block.{db_id}.toolbar.{name}"));
+        let assert_tools = |snapshot: &ui::harness::FrameSnapshot, visible| {
+            for id in &tools {
+                assert_eq!(snapshot.elements.contains_key(id), visible, "{id}");
+            }
+        };
+
+        assert_tools(&frame(), false);
+        let pos = app.update(|cx| {
+            win.update(cx, |v, window, _| {
+                let filter = v
+                    .flow
+                    .database_authoring_hits(&db_id)
+                    .iter()
+                    .find(|h| matches!(h.kind, DatabaseAuthoringHitKind::ToolbarToggleFilter))
+                    .unwrap();
+                let screen = v
+                    .database_local_rect_to_screen(&db_id, filter.rect, false, window)
+                    .unwrap();
+                (screen.x + screen.w * 0.5, screen.y + screen.h * 0.5)
+            })
+            .unwrap()
+        });
+        mouse_move(&headless, pos.0, pos.1, false);
+        assert_tools(&frame(), true);
+        mouse_move(&headless, 2.0, 2.0, false);
+        assert_tools(&frame(), false);
+    });
+}
