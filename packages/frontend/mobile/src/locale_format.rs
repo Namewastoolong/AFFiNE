@@ -7,16 +7,26 @@ use affine_i18n::Key;
 use ui::Direction;
 use ui_i18n::Locale;
 
-/// Short weekday names from Monday to Sunday.
+/// Short weekday names from the first day of the week ([`WEEK_START_DAY`], Sunday) to Saturday.
 pub const WEEKDAY_SHORT: [Key; 7] = [
+    Key::MobileShellWeekdayShortSun,
     Key::MobileShellWeekdayShortMon,
     Key::MobileShellWeekdayShortTue,
     Key::MobileShellWeekdayShortWed,
     Key::MobileShellWeekdayShortThu,
     Key::MobileShellWeekdayShortFri,
     Key::MobileShellWeekdayShortSat,
-    Key::MobileShellWeekdayShortSun,
 ];
+
+/// First day of a calendar week, counted from Sunday (`0`) to Saturday (`6`). `0.27.5` loads
+/// no dayjs locale, so `dayjs().startOf('week')` starts each week on Sunday in every language.
+pub const WEEK_START_DAY: i64 = 0;
+
+/// Weekday labels of the journal date picker from [`WEEK_START_DAY`] on, as `0.27.5`
+/// `WeekHeader` splits `com.affine.calendar-date-picker.week-days` at each `,`.
+pub fn journal_week_days(locale: Locale) -> impl Iterator<Item = &'static str> {
+    Key::MobileJournalWeekDays.t(locale).split(',')
+}
 
 /// Inline direction of the shell layout for `locale`.
 pub const fn direction(locale: Locale) -> Direction {

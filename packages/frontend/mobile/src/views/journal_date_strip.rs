@@ -11,7 +11,7 @@ use ui_i18n::Locale;
 use ui_kit::LogicalStyled;
 use ui_tokens::{IconDef, icons};
 
-use crate::locale_format::{self, WEEKDAY_SHORT};
+use crate::locale_format;
 use crate::state::MobileAppState;
 
 use super::{
@@ -48,7 +48,7 @@ pub(super) fn render_journal_date_strip(
     let date = state.journal_strip_date(doc_id)?;
     let week = week_days_for_date(&date);
     let expanded = state.page_session.journal_month_expanded;
-    let month = super::shift_iso_month(if expanded { &date } else { &week[3].2 }, 0);
+    let month = super::shift_iso_month(if expanded { &date } else { &week[3].1 }, 0);
     let month_label = locale_format::journal_month_title(state.locale(), &month);
     let weeks = if expanded {
         super::month_weeks(&date)
@@ -56,6 +56,7 @@ pub(super) fn render_journal_date_strip(
         vec![week]
     };
     let today = state.today_date.as_str();
+    let week_day_labels: Vec<&str> = locale_format::journal_week_days(locale).collect();
 
     let week_button = |(id, icon, step): (&'static str, IconDef, i64),
                        cx: &mut Context<MobileShellView>| {
@@ -155,8 +156,7 @@ pub(super) fn render_journal_date_strip(
     let mut grid = div().w_full().flex().flex_col();
     if expanded {
         grid = grid.child(row_dir(dir).w_full().h(px(20.0)).gap(px(0.5)).children(
-            WEEKDAY_SHORT.iter().map(|key| {
-                let label = key.t(locale);
+            week_day_labels.iter().map(|label| {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
@@ -164,7 +164,7 @@ pub(super) fn render_journal_date_strip(
                     .justify_center()
                     .text_size(px(11.0))
                     .text_color(palette.text_secondary)
-                    .child(label)
+                    .child(*label)
             }),
         ));
     }
@@ -184,7 +184,7 @@ pub(super) fn render_journal_date_strip(
         let top = row as f32 * 48.0 - scroll_y;
         let visible = !expanded || (top >= -0.5 && top + 48.0 <= visible_height + 0.5);
         let mut days = row_dir(dir).w_full().h(px(48.0)).gap(px(0.5));
-        for (idx, (_, day_num, date)) in week.into_iter().enumerate() {
+        for (idx, (day_num, date)) in week.into_iter().enumerate() {
             if expanded && !date.starts_with(month.get(..7).unwrap_or_default()) {
                 days = days.child(div().flex_1().min_w(px(0.0)));
                 continue;
@@ -222,7 +222,7 @@ pub(super) fn render_journal_date_strip(
                         } else {
                             palette.text_secondary
                         })
-                        .child(WEEKDAY_SHORT[idx].t(locale))
+                        .children(week_day_labels.get(idx).copied())
                 }))
                 .child(
                     div()

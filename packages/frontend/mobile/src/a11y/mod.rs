@@ -557,7 +557,7 @@ fn insert_journal_strip_nodes(
         if expanded && (row_top < -0.5 || row_top + 48.0 > visible_height + 0.5) {
             continue;
         }
-        for (idx, (_, day, date)) in week.into_iter().enumerate() {
+        for (idx, (day, date)) in week.into_iter().enumerate() {
             if expanded && date.get(..7) != week_date.get(..7) {
                 continue;
             }

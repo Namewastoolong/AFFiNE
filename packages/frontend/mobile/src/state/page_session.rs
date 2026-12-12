@@ -558,7 +558,7 @@ impl MobileAppState {
             .is_some_and(|d| d.journal_date.as_deref() != Some(today))
             || !crate::views::week_days_for_date(&week_date)
                 .iter()
-                .any(|(_, _, date)| date == today)
+                .any(|(_, date)| date == today)
     }
 
     /// Move the journal strip of the open journal by `weeks` weeks without opening a journal.

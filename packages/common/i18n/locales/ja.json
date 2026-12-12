@@ -616,6 +616,7 @@
   "mobile.home.quick_search": "クイック検索",
   "mobile.home.recent": "最近",
   "mobile.journal.title": "日記 {date}",
+  "mobile.journal.week_days": "日,月,火,水,木,金,土",
   "mobile.settings.flags_enabled": "{total} 件中 {enabled} 件がオン",
   "mobile.shell.about_version_label": "バージョン 0.27.5",
   "mobile.shell.account_signed_out": "ログアウト中",

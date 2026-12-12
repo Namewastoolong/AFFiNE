@@ -595,7 +595,7 @@ pub(super) fn render_date_picker(
     let shown_month = month.get(..7);
     for week in super::month_weeks(month) {
         let mut line = row_dir(dir).w_full().h(px(ROW_H)).flex_shrink(0.0);
-        for (_, day, date) in week {
+        for (day, date) in week {
             let selected = date == value;
             let in_month = date.get(..7) == shown_month;
             let today = date == state.today_date;

@@ -391,8 +391,8 @@ fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
         ("next", icons::TOMORROW),
     ];
 
-    let render = |state: MobileAppState| {
-        let platform = HeadlessPlatform::new(390, 960, 1.0);
+    let render = |state: MobileAppState, scale: f32| {
+        let platform = HeadlessPlatform::new(390, 960, scale);
         let handle = Rc::new(Cell::new(None));
         let app = Application::with_platform(platform.clone()).run_embedded({
             let handle = handle.clone();
@@ -439,66 +439,77 @@ fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
         icons::TOMORROW,
     ];
     let svg = SvgRenderer::new(Arc::new(()));
-    let expected_masks: Vec<(&'static str, Vec<bool>)> = all_candidates
-        .into_iter()
-        .map(|candidate| {
-            let parsed = svg.parse_svg(candidate.svg.as_bytes()).unwrap();
-            let rendered = svg
-                .render_parsed(&parsed, SvgSize::ExactSize(size(16.into(), 16.into())))
-                .unwrap();
-            let alpha = rendered.as_bytes(0).unwrap();
-            let mask = (0..256)
-                .map(|idx| alpha[idx * 4 + 3] > 75)
-                .collect::<Vec<_>>();
-            (candidate.name, mask)
-        })
-        .collect();
+    let expected_masks = |side: u32| -> Vec<(&'static str, Vec<bool>)> {
+        all_candidates
+            .into_iter()
+            .map(|candidate| {
+                let parsed = svg.parse_svg(candidate.svg.as_bytes()).unwrap();
+                let rendered = svg
+                    .render_parsed(&parsed, SvgSize::ExactSize(size(side.into(), side.into())))
+                    .unwrap();
+                let alpha = rendered.as_bytes(0).unwrap();
+                let mask = (0..(side * side) as usize)
+                    .map(|idx| alpha[idx * 4 + 3] > 75)
+                    .collect::<Vec<_>>();
+                (candidate.name, mask)
+            })
+            .collect()
+    };
     let assert_row_icon = |route: &str,
                            snap: &ui::FrameSnapshot,
                            pixels: &ui::RgbaImage,
+                           scale: f32,
                            row_id: &str,
                            x_inset: f32,
                            y_offset: f32,
+                           side: i32,
                            icon: IconDef| {
         let rect = snap
             .elements
             .get(row_id)
             .unwrap_or_else(|| panic!("{route}: missing `{row_id}`"))
             .bounds;
-        let x = (rect.x + x_inset).round() as i32;
-        let y = (rect.y + y_offset).round() as i32;
+        let x = ((rect.x + x_inset) * scale).round() as i32;
+        let y = ((rect.y + y_offset) * scale).round() as i32;
+        let side = side * scale as i32;
         let bg = pixels
-            .get_pixel((rect.x + 4.0) as u32, (rect.y + 4.0) as u32)
+            .get_pixel(
+                ((rect.x + 4.0) * scale) as u32,
+                ((rect.y + 4.0) * scale) as u32,
+            )
             .0;
-        let score_mask = |expected_mask: &[bool]| -> (usize, usize) {
-            let mut best = (0usize, 1usize);
-            for y_shift in -1..=1 {
-                for x_shift in -1..=1 {
+        let ink = |dx: i32, dy: i32| {
+            let px = pixels.get_pixel((x + dx) as u32, (y + dy) as u32).0;
+            px[..3].iter().zip(bg).any(|(a, b)| a.abs_diff(b) > 36)
+        };
+        // The IoU of a mask with the ink of the icon box, at the best shift of at most `1pt`.
+        let max_shift = scale.round() as i32;
+        let score_mask = |expected_mask: &[bool]| -> (usize, usize, i32, i32) {
+            let mut best = (0usize, 1usize, 0, 0);
+            for y_shift in -max_shift..=max_shift {
+                for x_shift in -max_shift..=max_shift {
                     let mut shared = 0usize;
                     let mut union = 0usize;
-                    for dy in 0..16_i32 {
-                        for dx in 0..16_i32 {
-                            let expected_ink = expected_mask[(dy * 16 + dx) as usize];
-                            let px = pixels
-                                .get_pixel((x + x_shift + dx) as u32, (y + y_shift + dy) as u32)
-                                .0;
-                            let actual_ink =
-                                px[..3].iter().zip(bg).any(|(a, b)| a.abs_diff(b) > 36);
+                    for dy in 0..side {
+                        for dx in 0..side {
+                            let expected_ink = expected_mask[(dy * side + dx) as usize];
+                            let actual_ink = ink(x_shift + dx, y_shift + dy);
                             shared += usize::from(expected_ink && actual_ink);
                             union += usize::from(expected_ink || actual_ink);
                         }
                     }
                     if union > 0 && shared * best.1 > best.0 * union {
-                        best = (shared, union);
+                        best = (shared, union, x_shift, y_shift);
                     }
                 }
             }
             best
         };
-        let mut scores: Vec<(&'static str, f32, usize, usize)> = expected_masks
+        let masks = expected_masks(side as u32);
+        let mut scores: Vec<(&'static str, f32, usize, usize)> = masks
             .iter()
             .map(|(name, mask)| {
-                let (s, u) = score_mask(mask);
+                let (s, u, _, _) = score_mask(mask);
                 (*name, s as f32 / u as f32, s, u)
             })
             .collect();
@@ -513,11 +524,33 @@ fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
             "{route} `{row_id}` low IoU for {}: {scores:?}",
             icon.name
         );
-        assert!(
-            scores[0].1 >= scores[1].1 + 0.02,
-            "{route} `{row_id}` ambiguous icon match for {}: {scores:?}",
-            icon.name
-        );
+        // Icons that share most of their strokes (`YesterdayIcon` and `TomorrowIcon` differ only
+        // in the direction of their arrows) can have close whole-icon IoU; when the margin over
+        // the runner-up is under `0.02`, most of the pixels where their masks differ must follow
+        // the expected icon.
+        if scores[0].1 < scores[1].1 + 0.02 {
+            let expected = &masks.iter().find(|(name, _)| *name == icon.name).unwrap().1;
+            let (_, _, x_shift, y_shift) = score_mask(expected);
+            for (name, other) in masks.iter().filter(|(name, _)| *name != icon.name) {
+                let (mut follows, mut differ) = (0usize, 0usize);
+                for dy in 0..side {
+                    for dx in 0..side {
+                        let idx = (dy * side + dx) as usize;
+                        if expected[idx] != other[idx] {
+                            differ += 1;
+                            follows +=
+                                usize::from(ink(x_shift + dx, y_shift + dy) == expected[idx]);
+                        }
+                    }
+                }
+                assert!(
+                    follows * 4 >= differ * 3,
+                    "{route} `{row_id}` ambiguous icon match for {} against {name}: \
+                     {follows}/{differ} differing pixels follow it; {scores:?}",
+                    icon.name
+                );
+            }
+        }
     };
 
     let save_evidence = |name: &str, img: &ui::RgbaImage| {
@@ -528,16 +561,27 @@ fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
         }
     };
 
-    // 1. Home favorites tree
-    let mut home_state = make_state();
-    home_state.switch_tab(MobileTab::Home, 0.0);
-    home_state.home_scroll_y = 260.0;
-    let (home_snap, home_img) = render(home_state);
-    assert!(audit_frame_snapshot(&home_snap).is_empty());
+    // 1. Home favorites tree (2x scale so the `YesterdayIcon`/`TomorrowIcon` arrows cover enough pixels)
+    let home_state = || {
+        let mut s = make_state();
+        s.switch_tab(MobileTab::Home, 0.0);
+        s.home_scroll_y = 260.0;
+        s
+    };
+    let (home_snap_1x, _) = render(home_state(), 1.0);
+    let violations = audit_frame_snapshot(&home_snap_1x);
+    assert!(
+        violations.is_empty(),
+        "home_snap violations: {violations:?}"
+    );
+    let (home_snap, home_img) = render(home_state(), 2.0);
     save_evidence("home-journals-light.png", &home_img);
     for (doc_id, icon) in expected_icons {
         let row_id = format!("mobile.home.fav.{doc_id}");
-        assert_row_icon("home", &home_snap, &home_img, &row_id, 36.0, 14.0, icon);
+        // A `24px` icon in the `32px` `iconContainer`, after the `8px` list and row paddings.
+        assert_row_icon(
+            "home", &home_snap, &home_img, 2.0, &row_id, 20.0, 10.0, 24, icon,
+        );
     }
 
     // 2. Explorer collection drilldown
@@ -547,20 +591,27 @@ fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
         NavTarget::Collection("col-core".into()),
         Origin::Direct(DirectKind::AllDocs),
     );
-    let (exp_snap, exp_img) = render(exp_state);
-    assert!(audit_frame_snapshot(&exp_snap).is_empty());
+    let (exp_snap, exp_img) = render(exp_state, 1.0);
+    let violations = audit_frame_snapshot(&exp_snap);
+    assert!(violations.is_empty(), "exp_snap violations: {violations:?}");
     save_evidence("explorer-journals-light.png", &exp_img);
     for (doc_id, icon) in expected_icons {
         let row_id = format!("mobile.explorer.doc.14:ws-mobile-rust{doc_id}");
-        assert_row_icon("explorer", &exp_snap, &exp_img, &row_id, 14.0, 14.0, icon);
+        assert_row_icon(
+            "explorer", &exp_snap, &exp_img, 1.0, &row_id, 14.0, 14.0, 16, icon,
+        );
     }
 
     // 3. Search results
     let mut search_state = make_state();
     search_state.switch_tab(MobileTab::Search, 0.0);
     search_state.search_query = "JournalCheck".into();
-    let (search_snap, search_img) = render(search_state);
-    assert!(audit_frame_snapshot(&search_snap).is_empty());
+    let (search_snap, search_img) = render(search_state, 1.0);
+    let violations = audit_frame_snapshot(&search_snap);
+    assert!(
+        violations.is_empty(),
+        "search_snap violations: {violations:?}"
+    );
     save_evidence("search-journals-light.png", &search_img);
     for (doc_id, icon) in expected_icons {
         let row_id = format!("mobile.search.hit.{doc_id}");
@@ -568,9 +619,11 @@ fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
             "search",
             &search_snap,
             &search_img,
+            1.0,
             &row_id,
             12.0,
             13.5,
+            16,
             icon,
         );
     }

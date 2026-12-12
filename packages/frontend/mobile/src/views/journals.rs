@@ -13,8 +13,7 @@ use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
-    Locale,
-    locale_format::{self, WEEKDAY_SHORT},
+    Locale, locale_format,
     state::{MobileAppState, MobileDocRecord, MobileSheet},
 };
 
@@ -156,7 +155,7 @@ pub(super) fn render_journals(
     // which a horizontal swipe moves by one week.
     let compact = viewport_h < 460.0;
     let mut weekdays = row_dir(dir).w_full().px(px(16.0)).gap(px(4.0));
-    for label in WEEKDAY_SHORT.map(|key| key.t(locale)) {
+    for label in locale_format::journal_week_days(locale) {
         weekdays = weekdays.child(
             div()
                 .flex_1()
@@ -175,7 +174,7 @@ pub(super) fn render_journals(
     let target_inset = day_target_inset(viewport_w);
     let cell_w = (viewport_w - 56.0) / 7.0;
     let mut days = row_dir(dir).w_full().px(px(target_inset));
-    for (_, day_num, iso_date) in week_days_for_date(&selected_date) {
+    for (day_num, iso_date) in week_days_for_date(&selected_date) {
         let is_selected = iso_date == selected_date;
         let day_id = format!("mobile.journals.day.{iso_date}");
         let mut cell = div()
@@ -556,31 +555,23 @@ pub(crate) fn journal_month_viewport_height(viewport_h: f32) -> f32 {
     (((viewport_h - chrome) / 48.0).floor().max(1.0)) * 48.0
 }
 
-pub(crate) type JournalDay = (&'static str, String, String);
+/// A day of a calendar week: its day of the month and its ISO date.
+pub(crate) type JournalDay = (String, String);
 
-/// Pure calendar week derivation (Monday to Sunday) from an ISO date string.
+/// The calendar week of an ISO date, from [`locale_format::WEEK_START_DAY`] on.
 pub(crate) fn week_days_for_date(iso_date: &str) -> Vec<JournalDay> {
-    const LABELS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
     let Some((y, m, d)) = parse_iso_date(iso_date) else {
-        return LABELS
-            .iter()
-            .enumerate()
-            .map(|(i, lbl)| (*lbl, (i + 1).to_string(), format!("2026-01-{:02}", i + 1)))
+        return (1..=7)
+            .map(|day| (day.to_string(), format!("2026-01-{day:02}")))
             .collect();
     };
     let z = days_from_civil(y, m, d);
-    // 1970-01-01 was Thursday (index 3 in Mon=0..Sun=6).
-    let weekday = (z + 3).rem_euclid(7);
-    let monday = z - weekday;
-    (0..7)
-        .map(|offset| {
-            let day_z = monday + offset;
+    // 1970-01-01 was a Thursday (4 counted from Sunday).
+    let first = z - (z + 4 - locale_format::WEEK_START_DAY).rem_euclid(7);
+    (first..first + 7)
+        .map(|day_z| {
             let (dy, dm, dd) = civil_from_days(day_z);
-            (
-                LABELS[offset as usize],
-                dd.to_string(),
-                format!("{dy:04}-{dm:02}-{dd:02}"),
-            )
+            (dd.to_string(), format!("{dy:04}-{dm:02}-{dd:02}"))
         })
         .collect()
 }
@@ -602,8 +593,8 @@ pub(crate) fn month_weeks(date: &str) -> Vec<Vec<JournalDay>> {
     let month = first.get(..7);
     let mut week = week_days_for_date(&first);
     let mut weeks = Vec::new();
-    while week.iter().any(|(_, _, day)| day.get(..7) == month) {
-        let Some((_, _, end)) = week.last() else {
+    while week.iter().any(|(_, day)| day.get(..7) == month) {
+        let Some((_, end)) = week.last() else {
             break;
         };
         let next = week_days_for_date(&shift_iso_date(end, 1));
@@ -680,19 +671,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn week_days_derivation_handles_regular_and_month_boundary_dates() {
-        let week = week_days_for_date("2026-11-25");
-        assert_eq!(week.len(), 7);
-        assert_eq!(week[0], ("M", "23".to_string(), "2026-11-23".to_string()));
-        assert_eq!(week[2], ("W", "25".to_string(), "2026-11-25".to_string()));
-        assert_eq!(week[6], ("S", "29".to_string(), "2026-11-29".to_string()));
-
+    fn weeks_start_on_sunday_across_month_and_year_boundaries() {
+        for (date, first, last) in [
+            ("2026-11-25", "2026-11-22", "2026-11-28"),
+            ("2026-11-22", "2026-11-22", "2026-11-28"),
+            ("2026-11-28", "2026-11-22", "2026-11-28"),
+            ("2024-02-29", "2024-02-25", "2024-03-02"),
+            ("2026-12-31", "2026-12-27", "2027-01-02"),
+            ("2027-01-01", "2026-12-27", "2027-01-02"),
+        ] {
+            let week = week_days_for_date(date);
+            assert_eq!(week.len(), 7, "{date}");
+            assert_eq!(week[0].1, first, "{date}");
+            assert_eq!(week[6].1, last, "{date}");
+            assert!(week.iter().any(|(_, day)| day == date), "{date}");
+        }
         let leap = week_days_for_date("2024-02-29");
-        assert_eq!(leap[0], ("M", "26".to_string(), "2024-02-26".to_string()));
-        assert_eq!(leap[3], ("T", "29".to_string(), "2024-02-29".to_string()));
-        assert_eq!(leap[4], ("F", "1".to_string(), "2024-03-01".to_string()));
+        assert_eq!(leap[4], ("29".to_string(), "2024-02-29".to_string()));
+        assert_eq!(leap[5], ("1".to_string(), "2024-03-01".to_string()));
+        // The month grid starts with the week of the first day and ends with the week of the
+        // last day, each from Sunday to Saturday.
+        let november = month_weeks("2026-11-25");
+        assert_eq!(november.len(), 5);
+        assert_eq!(november[0][0].1, "2026-11-01");
+        assert_eq!(november[4][6].1, "2026-12-05");
         assert_eq!(shift_iso_date("2024-02-29", 7), "2024-03-07");
         assert_eq!(shift_iso_date("2024-03-01", -7), "2024-02-23");
+    }
+
+    #[test]
+    fn journal_week_day_labels_follow_the_week_start_in_each_locale() {
+        use affine_i18n::Key;
+        for (locale, labels, short_first) in [
+            (Locale::En, ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"], "S"),
+            (
+                Locale::ZhHans,
+                ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+                "日",
+            ),
+            (Locale::Ja, ["日", "月", "火", "水", "木", "金", "土"], "日"),
+            (Locale::De, ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"], "S"),
+            (Locale::Fr, ["Di", "Lu", "Ma", "Me", "Je", "Ve", "Sa"], "D"),
+            // `ar` has no text of its own and falls back to `en`.
+            (Locale::Ar, ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"], "ح"),
+        ] {
+            let got: Vec<_> = locale_format::journal_week_days(locale).collect();
+            assert_eq!(got, labels, "{locale:?}");
+            assert_eq!(
+                locale_format::WEEKDAY_SHORT[0].t(locale),
+                short_first,
+                "{locale:?}"
+            );
+        }
+        assert_eq!(
+            locale_format::WEEKDAY_SHORT[0],
+            Key::MobileShellWeekdayShortSun
+        );
+        assert_eq!(
+            locale_format::WEEKDAY_SHORT[6],
+            Key::MobileShellWeekdayShortSat
+        );
     }
 
     #[test]

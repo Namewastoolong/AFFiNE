@@ -88,7 +88,7 @@ pub(super) fn insert_journals_a11y_nodes(
     let strip_w = (content_w - 32.0).max(44.0);
     let inset = day_target_inset(content_w);
     let day_w = (content_w - 2.0 * inset) / 7.0;
-    for (idx, (_, _, iso_date)) in week.iter().enumerate() {
+    for (idx, (_, iso_date)) in week.iter().enumerate() {
         let day_id = format!("mobile.journals.day.{iso_date}");
         let column = if is_rtl { 6 - idx } else { idx };
         nodes.insert(

@@ -8,6 +8,8 @@ use ui_tokens::{DARK_THEME, LIGHT_THEME, Rgba, ThemeMode};
 pub(crate) struct MobilePalette {
     pub mode: ThemeMode,
     pub bg_canvas: Hsla,
+    /// `layer/background/primary`, the color of the document page and its header.
+    pub bg_primary: Hsla,
     pub bg_surface: Hsla,
     pub bg_elevated: Hsla,
     pub bg_pill: Hsla,
@@ -18,6 +20,7 @@ pub(crate) struct MobilePalette {
     pub border: Hsla,
     pub mobile_border: Hsla,
     pub icon_primary: Hsla,
+    pub icon_tertiary: Hsla,
     pub tab_active: Hsla,
     pub tab_default: Hsla,
     pub tab_indicator: Hsla,
@@ -49,6 +52,10 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
         "--affine-v2-layer-background-mobile-primary",
         tokens.background_primary,
     );
+    let bg_primary = color(
+        "--affine-v2-layer-background-primary",
+        tokens.background_primary,
+    );
     let bg_surface = color(
         "--affine-v2-layer-background-mobile-secondary",
         tokens.background_secondary,
@@ -70,12 +77,14 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
     let border = rgba_to_hsla(tokens.border);
     let mobile_border = color("--affine-v2-layer-insideBorder-border", tokens.border);
     let icon_primary = color("--affine-v2-icon-primary", tokens.text_primary);
+    let icon_tertiary = color("--affine-v2-icon-tertiary", tokens.text_primary);
     let tab_active = color("--affine-v2-tab-fontColor-active", tokens.text_primary);
     let tab_default = color("--affine-v2-tab-fontColor-default", tokens.text_primary);
     let tab_indicator = color("--affine-v2-tab-divider-indicator", tokens.link);
     MobilePalette {
         mode,
         bg_canvas,
+        bg_primary,
         bg_surface,
         bg_elevated: bg_surface,
         bg_pill,
@@ -86,6 +95,7 @@ pub(crate) fn palette_for(mode: ThemeMode) -> MobilePalette {
         border,
         mobile_border,
         icon_primary,
+        icon_tertiary,
         tab_active,
         tab_default,
         tab_indicator,

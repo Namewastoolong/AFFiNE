@@ -2438,6 +2438,19 @@ fn journal_strip_returns_to_today_and_opens_existing_journals_or_placeholders() 
     let can_back = |t: &TestApp| t.read(|v, _| v.state.active_workspace().history.can_back());
     let back_before = can_back(&t);
     assert!(!t.has_element("mobile.page.journal_strip.today_btn"));
+    // The week of the strip runs from Sunday to Saturday, and its first cell reads `S`.
+    assert!(t.has_element("mobile.page.journal_strip.day.2026-11-22"));
+    assert!(t.has_element("mobile.page.journal_strip.day.2026-11-28"));
+    assert!(!t.has_element("mobile.page.journal_strip.day.2026-11-29"));
+    let first = element_bounds(&t, "mobile.page.journal_strip.day.2026-11-22").unwrap();
+    let last = element_bounds(&t, "mobile.page.journal_strip.day.2026-11-28").unwrap();
+    assert!(first.0 < last.0);
+    let first_name = t.read(|v, _| {
+        v.published_a11y_tree().nodes["mobile.page.journal_strip.day.2026-11-22"]
+            .name
+            .clone()
+    });
+    assert_eq!(first_name, "S 22, 2026-11-22");
 
     // Two weeks back from today's journal, `Today` returns the strip without navigating.
     t.click_id("mobile.page.journal_strip.prev_btn");
@@ -4593,6 +4606,17 @@ fn journals_week_strip_pointer_drag_switches_week_without_selecting_day() {
     let t = TestApp::launch_with_state(1024, 768, state);
     t.headless_win.request_frame();
     let day = t.read(|v, _| v.published_a11y_tree().nodes["mobile.journals.day.2026-11-25"].bounds);
+    // The week runs from Sunday to Saturday, in the reading order of the accessibility tree.
+    let week_x = t.read(|v, _| {
+        let nodes = &v.published_a11y_tree().nodes;
+        (
+            nodes["mobile.journals.day.2026-11-22"].bounds.x,
+            nodes["mobile.journals.day.2026-11-28"].bounds.x,
+            nodes.contains_key("mobile.journals.day.2026-11-29"),
+        )
+    });
+    assert!(week_x.0 < week_x.1);
+    assert!(!week_x.2);
     let down_x = day.x + day.width * 0.85;
     let up_x = down_x - 90.0;
     let y = day.y + day.height * 0.5;
@@ -4984,4 +5008,187 @@ fn explorer_scoped_star_activation_ignores_stale_node_from_other_workspace() {
         !t.read(|v, _| v.published_a11y_tree().nodes[&star_a].state.selected),
         "workspace A tag must remain unstarred after stale activation while B was active"
     );
+}
+
+#[test]
+fn home_tree_rows_end_with_folder_arrows_and_divider_lines() {
+    let t = TestApp::launch(390, 844, Locale::En);
+    // Collapse `Recent` so that the folders of `Organize` show above the tab bar.
+    t.click_id("mobile.home.section.recent");
+    let bounds = |id: &str| element_bounds(&t, id).unwrap_or_else(|| panic!("{id} missing"));
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+
+    // A section title comes first and its toggle follows it.
+    let section = bounds("mobile.home.section.favorites");
+    let toggle = bounds("mobile.home.section.favorites.toggle");
+    assert!(toggle.0 > section.0 + 24.0 + 20.0, "{toggle:?}");
+    assert!(
+        toggle.0 + toggle.2 < section.0 + section.2 / 2.0,
+        "{toggle:?}"
+    );
+    assert!(!t.has_element("mobile.home.section.favorites.divider"));
+
+    // A folder row ends with its arrow.
+    for (row, depth) in [
+        ("mobile.home.folder.f-eng", 0.0),
+        ("mobile.home.folder.f-mobile", 1.0),
+    ] {
+        let r = bounds(row);
+        let arrow = bounds(&format!("{row}.toggle"));
+        assert!(near(arrow.0 + arrow.2, r.0 + r.2 - 16.0), "{row} {arrow:?}");
+        assert!(near(arrow.2, 16.0), "{row} {arrow:?}");
+        let line = bounds(&format!("{row}.divider"));
+        assert!(near(line.0, r.0 + 8.0 + 20.0 * depth), "{row} {line:?}");
+        assert!(near(line.0 + line.2, r.0 + r.2 - 8.0), "{row} {line:?}");
+        // The `0.5px` line rounds to the pixel grid of this `1x` window.
+        assert!(
+            (line.1 + line.3 - (r.1 + r.3)).abs() <= 0.5,
+            "{row} {line:?}"
+        );
+        assert!(line.3 <= 0.5, "{row} {line:?}");
+    }
+    assert!(t.has_element("mobile.home.fav.doc-arch.divider"));
+    // `0.27.5` `NavigationPanelTreeNode` puts the arrow on every row, documents included.
+    // Here a document row has no arrow yet: it comes with the expansion of its linked
+    // documents, and the shell shows no arrow that does nothing.
+    assert!(!t.has_element("mobile.home.fav.doc-arch.toggle"));
+
+    // The accessibility tree keeps the order and the bounds of the rows.
+    let order = [
+        "mobile.home.section.favorites",
+        "mobile.home.fav.doc-arch",
+        "mobile.home.fav.doc-sync",
+        "mobile.home.section.organize",
+        "mobile.home.folder.f-eng",
+        "mobile.home.folder.f-mobile",
+    ];
+    let (positions, folder) = t.read(|v, _| {
+        let tree = v.published_a11y_tree();
+        let parent = tree
+            .nodes
+            .values()
+            .find(|node| node.children.iter().any(|id| id == order[0]))
+            .expect("parent of the navigation tree");
+        let positions: Vec<_> = order
+            .iter()
+            .map(|id| parent.children.iter().position(|child| child == id))
+            .collect();
+        (positions, tree.nodes["mobile.home.folder.f-eng"].bounds)
+    });
+    assert!(positions.iter().all(Option::is_some), "{positions:?}");
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
+    let row = bounds("mobile.home.folder.f-eng");
+    assert_eq!((folder.x, folder.y, folder.width, folder.height), row);
+
+    // A folder still opens and closes from its row.
+    t.click_id("mobile.home.folder.f-eng");
+    assert!(!t.has_element("mobile.home.folder.f-mobile"));
+    assert!(t.has_element("mobile.home.folder.f-eng.toggle"));
+    t.click_id("mobile.home.folder.f-eng");
+    assert!(t.has_element("mobile.home.folder.f-mobile"));
+}
+
+#[test]
+fn page_header_and_status_bar_share_the_page_color_without_a_line() {
+    let t = TestApp::launch(390, 844, Locale::En);
+    t.app
+        .update(|cx| {
+            t.window_handle.update(cx, |v, _, cx| {
+                v.set_insets_override(Some(WindowInsets {
+                    safe_area: Edges {
+                        top: px(47.0),
+                        bottom: px(34.0),
+                        ..Edges::default()
+                    },
+                    ..WindowInsets::default()
+                }));
+                v.state
+                    .open_doc("doc-arch", Origin::Direct(DirectKind::Home));
+                cx.notify();
+            })
+        })
+        .unwrap();
+    for _ in 0..3 {
+        t.headless_win.request_frame();
+        t.platform.run_until_parked();
+    }
+    let (_, y, _, h) = element_bounds(&t, "mobile.page.header").unwrap();
+    let tab = element_bounds(&t, "mobile.tab.home").unwrap();
+    let image = t
+        .app
+        .update(|cx| {
+            t.window_handle
+                .update(cx, |_, window, _| window.render_to_image().unwrap())
+        })
+        .unwrap();
+    let at = |y: f32| image.get_pixel(200, y as u32).0;
+    let header = at(y + h / 2.0);
+    // The status bar, the last row of the header, and the page below it have one color.
+    for probe in [10.0, y + h - 1.0, y + h, y + h + 1.0] {
+        assert_eq!(at(probe), header, "y = {probe}");
+    }
+    // The home indicator area keeps the color of the tab bar.
+    assert_ne!(at(843.0), header);
+    assert_eq!(at(843.0), at(tab.1 + tab.3 + 2.0));
+}
+
+#[test]
+fn collapsed_home_toggles_mirror_in_right_to_left_layouts() {
+    let ids = [
+        "mobile.home.section.recent.toggle",
+        "mobile.home.folder.f-eng.toggle",
+    ];
+    // The ink of each collapsed toggle as a grid of its icon box.
+    let masks = |locale: Locale| {
+        let t = TestApp::launch(390, 844, locale);
+        t.click_id("mobile.home.section.recent");
+        t.click_id("mobile.home.folder.f-eng");
+        for _ in 0..3 {
+            t.headless_win.request_frame();
+            t.platform.run_until_parked();
+        }
+        let image = t
+            .app
+            .update(|cx| {
+                t.window_handle
+                    .update(cx, |_, window, _| window.render_to_image().unwrap())
+            })
+            .unwrap();
+        ids.map(|id| {
+            let (x, y, w, h) = element_bounds(&t, id).unwrap_or_else(|| panic!("{id}"));
+            let (x, y) = (x.round() as u32, y.round() as u32);
+            let bg = image.get_pixel(x, y).0;
+            (0..h as u32)
+                .map(|dy| {
+                    (0..w as u32)
+                        .map(|dx| {
+                            let px = image.get_pixel(x + dx, y + dy).0;
+                            px[..3].iter().zip(bg).any(|(a, b)| a.abs_diff(b) > 36)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let overlap = |a: &[Vec<bool>], b: &[Vec<bool>], mirror: bool| {
+        let (mut shared, mut union) = (0usize, 0usize);
+        for (row_a, row_b) in a.iter().zip(b) {
+            let w = row_b.len();
+            for (x, ink_a) in row_a.iter().enumerate() {
+                let ink_b = row_b[if mirror { w - 1 - x } else { x }];
+                shared += usize::from(*ink_a && ink_b);
+                union += usize::from(*ink_a || ink_b);
+            }
+        }
+        shared as f32 / union.max(1) as f32
+    };
+    let (ltr, rtl) = (masks(Locale::En), masks(Locale::Ar));
+    for (id, (ltr, rtl)) in ids.iter().zip(ltr.iter().zip(&rtl)) {
+        let mirrored = overlap(rtl, ltr, true);
+        let same = overlap(rtl, ltr, false);
+        assert!(mirrored > 0.6 && mirrored > same, "{id} {mirrored} {same}");
+    }
 }

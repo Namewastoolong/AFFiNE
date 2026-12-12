@@ -616,6 +616,7 @@
   "mobile.home.quick_search": "快速搜索",
   "mobile.home.recent": "最近",
   "mobile.journal.title": "日记 {date}",
+  "mobile.journal.week_days": "周日,周一,周二,周三,周四,周五,周六",
   "mobile.settings.flags_enabled": "已开启 {enabled}/{total}",
   "mobile.shell.about_version_label": "版本 0.27.5",
   "mobile.shell.account_signed_out": "未登录",

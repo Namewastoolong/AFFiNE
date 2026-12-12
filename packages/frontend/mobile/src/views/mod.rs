@@ -700,6 +700,11 @@ impl Render for MobileShellView {
         } else {
             root.dir_ltr()
         };
+        if matches!(self.state.route, MobileRoute::Page(_)) {
+            // `mobile-detail-page` themes the status bar `layer/background/primary`.
+            let status_bar = div().absolute().top_0().w_full().h(safe.top);
+            root = root.child(status_bar.bg(palette.bg_primary));
+        }
         if let Some(info) = reauth_account {
             root = root.child(cloud_sheets::render_reauth_banner(
                 &info.email,

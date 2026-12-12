@@ -67,9 +67,9 @@ pub(super) fn render_page(
         .w_full()
         .h(px(PAGE_HEADER_H))
         .flex_shrink(0.0)
-        .bg(palette.bg_surface)
-        .border_b_1()
-        .border_color(palette.border)
+        // `mobile-detail-page` `header`: `layer/background/primary`, as the page below it, and
+        // no line between them (`mainContainer` never sets the attributes that show its top border).
+        .bg(palette.bg_primary)
         .ps(px(8.0), dir)
         .pe(px(8.0), dir)
         .justify_between()

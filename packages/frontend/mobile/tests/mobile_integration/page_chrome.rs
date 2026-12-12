@@ -992,6 +992,14 @@ fn doc_info_adds_properties_edits_values_and_opens_database_rows() {
         tree.nodes["mobile.sheet.doc_info.date.month"].name,
         "Dec 2026"
     );
+    // The weeks of the calendar start on Sunday, as the `0.27.5` `DatePicker` does.
+    let day_x = |date: &str| {
+        tree.nodes[&format!("mobile.sheet.doc_info.date.day.{date}")]
+            .bounds
+            .x
+    };
+    assert!(day_x("2026-11-29") < day_x("2026-11-30"));
+    assert!(day_x("2026-12-05") > day_x("2026-12-06"));
     assert!(shell.activate("mobile.sheet.doc_info.date.next_btn"));
     assert_eq!(
         shell.tree().nodes["mobile.sheet.doc_info.date.month"].name,

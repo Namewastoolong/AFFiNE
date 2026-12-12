@@ -386,7 +386,7 @@ fn date_picker_rows(rows: &mut ScrollRows, state: &MobileAppState, month: &str, 
     );
     rows.skip(ROW_H + WEEKDAY_H);
     for week in crate::views::month_weeks(month) {
-        for (start, (_, _, date)) in week.into_iter().enumerate() {
+        for (start, (_, date)) in week.into_iter().enumerate() {
             let name = locale_format::journal_day_title(locale, &date);
             let state = button(date == value);
             rows.push_inline(doc_info_day_id(&date), role, name, state, column(start, 1));

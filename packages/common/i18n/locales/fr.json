@@ -623,6 +623,7 @@
   "mobile.home.quick_search": "Recherche rapide",
   "mobile.home.recent": "Récents",
   "mobile.journal.title": "Journal {date}",
+  "mobile.journal.week_days": "Di,Lu,Ma,Me,Je,Ve,Sa",
   "mobile.settings.flags_enabled": "{enabled} sur {total} activées",
   "mobile.shell.about_version_label": "Version 0.27.5",
   "mobile.shell.account_signed_out": "Déconnecté",

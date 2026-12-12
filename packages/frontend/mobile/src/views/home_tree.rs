@@ -135,6 +135,11 @@ fn spacer(height: f32) -> ui::Div {
     div().h(px(height)).flex_shrink(0.0)
 }
 
+/// Inline padding of the navigation list (`0.27.5` mobile navigation `list`, `padding: 0 8px`).
+const LIST_PAD: f32 = 8.0;
+/// Width of a nesting level (`rowIndent`, `20px` per level below the first).
+const LEVEL_INDENT: f32 = 20.0;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn section_header(
     section: HomeSection,
@@ -147,6 +152,10 @@ pub(super) fn section_header(
     cx: &mut Context<MobileShellView>,
 ) -> ui::Stateful<ui::Div> {
     let id = section.id();
+    let toggle_id = format!("{id}.toggle");
+    // `CollapsibleSectionTrigger`: the `headlineRegular` title and, `2px` after it, the
+    // `16px` `ToggleRightIcon` in `icon/tertiary`, turned `90deg` while the section is open.
+    // A closed section points its toggle to the inline end, also in a right-to-left layout.
     row_dir(dir)
         .id(id)
         .when(visible, |el| el.snapshot(id, Some("mobile.home.scroll")))
@@ -154,21 +163,44 @@ pub(super) fn section_header(
         .w_full()
         .h(px(ROW_H))
         .flex_shrink(0.0)
-        .px(px(16.0))
-        .gap(px(8.0))
+        .ps(px(LIST_PAD + 16.0), dir)
+        .pe(px(LIST_PAD + 16.0), dir)
+        .gap(px(2.0))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.state.toggle_home_section(section);
             cx.notify();
         }))
         .child(a11y_bounds_probe(id, bounds.clone()))
-        .child(chevron(expanded, palette))
         .child(
             div()
                 .min_w(px(0.0))
                 .truncate()
-                .text_size(px(15.0))
+                .text_size(px(17.0))
+                .line_height(px(22.0))
                 .font_weight(ui::FontWeight::SEMIBOLD)
+                .text_color(palette.text_primary)
                 .child(title.to_owned()),
+        )
+        .child(
+            div()
+                .id(toggle_id.clone())
+                .when(visible, |el| {
+                    el.snapshot(toggle_id, Some("mobile.home.scroll"))
+                })
+                .size(px(16.0))
+                .flex_shrink(0.0)
+                .mt(px(1.0))
+                .child(
+                    svg()
+                        .data(if expanded {
+                            icons::TOGGLE_DOWN.svg.as_bytes()
+                        } else {
+                            icons::TOGGLE_RIGHT.svg.as_bytes()
+                        })
+                        .size(px(16.0))
+                        .mirror_in_rtl(!expanded)
+                        .text_color(palette.icon_tertiary),
+                ),
         )
 }
 
@@ -189,20 +221,13 @@ fn render_row(
     }
     let id = &row.id;
     let can_activate = !matches!(row.action, HomeRowAction::None);
-    let indent = (row.depth as f32 * 20.0).min((width - 120.0).max(0.0));
+    let indent = (row.depth as f32 * LEVEL_INDENT).min((width - 120.0).max(0.0));
     let icon = match &row.action {
-        HomeRowAction::Folder(_, expanded) => Some(
-            row_dir(dir)
-                .flex_shrink(0.0)
-                .gap(px(6.0))
-                .child(chevron(*expanded, palette))
-                .child(tree_icon(icons::FOLDER, palette))
-                .into_any_element(),
-        ),
-        HomeRowAction::OpenDoc(_, _, doc_icon) => Some(tree_icon(doc_icon.icon_def(), palette)),
-        HomeRowAction::Navigate(affine_client::NavTarget::Folder(_)) => {
+        HomeRowAction::Folder(..)
+        | HomeRowAction::Navigate(affine_client::NavTarget::Folder(_)) => {
             Some(tree_icon(icons::FOLDER, palette))
         }
+        HomeRowAction::OpenDoc(_, _, doc_icon) => Some(tree_icon(doc_icon.icon_def(), palette)),
         HomeRowAction::Tag(_, color) => Some(tag_dot_icon(palette.tag_dot_color(color.as_deref()))),
         HomeRowAction::Navigate(affine_client::NavTarget::Tag(_)) => {
             Some(tag_dot_icon(palette.tag_dot_color(None)))
@@ -210,7 +235,74 @@ fn render_row(
         HomeRowAction::Navigate(_) => Some(tree_icon(icons::VIEW_LAYERS, palette)),
         _ => None,
     };
-    let mut el = row_dir(dir)
+    // The collapse arrow of `NavigationPanelTreeNode` at the end of the row: a `16px`
+    // `ArrowDownSmallIcon`, turned `-90deg` while the node is collapsed. A collapsed arrow
+    // points to the inline end, as the mirrored right-to-left layout of this shell needs.
+    let arrow = match row.action {
+        HomeRowAction::Folder(_, expanded) => {
+            let arrow_id = format!("{id}.toggle");
+            Some(
+                div()
+                    .id(arrow_id.clone())
+                    .when(visible, |el| {
+                        el.snapshot(arrow_id, Some("mobile.home.scroll"))
+                    })
+                    .size(px(16.0))
+                    .flex_shrink(0.0)
+                    .child(
+                        svg()
+                            .data(if expanded {
+                                icons::ARROW_DOWN_SMALL.svg.as_bytes()
+                            } else {
+                                icons::ARROW_RIGHT_SMALL.svg.as_bytes()
+                            })
+                            .size(px(16.0))
+                            .mirror_in_rtl(!expanded)
+                            .text_color(palette.icon_primary),
+                    ),
+            )
+        }
+        _ => None,
+    };
+    let divider_id = format!("{id}.divider");
+    // `itemRoot`: `8px` padding, `12px` gaps, and a `0.5px` `borderColor` line along its
+    // bottom edge from the start of the indented node to the end of the list.
+    let item = row_dir(dir)
+        .relative()
+        .size_full()
+        .px(px(8.0))
+        .gap(px(12.0))
+        .children(icon)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .align_start_for(dir)
+                .text_size(px(17.0))
+                .line_height(px(22.0))
+                .text_color(if can_activate {
+                    palette.text_primary
+                } else {
+                    palette.text_secondary
+                })
+                .child(row.title.clone()),
+        )
+        .children(arrow)
+        .child(
+            div()
+                .id(divider_id.clone())
+                .when(visible, |el| {
+                    el.snapshot(divider_id, Some("mobile.home.scroll"))
+                })
+                .absolute()
+                .bottom(px(0.0))
+                .inset_s(px(0.0), dir)
+                .inset_e(px(0.0), dir)
+                .h(px(0.5))
+                .bg(palette.border),
+        );
+    let mut el = div()
         .id(id.clone())
         .when(visible, |el| {
             el.snapshot(id.clone(), Some("mobile.home.scroll"))
@@ -219,9 +311,8 @@ fn render_row(
         .w_full()
         .h(px(ROW_H))
         .flex_shrink(0.0)
-        .ps(px(36.0 + indent), dir)
-        .pe(px(16.0), dir)
-        .gap(px(8.0));
+        .ps(px(LIST_PAD + indent), dir)
+        .pe(px(LIST_PAD), dir);
     if can_activate {
         let action = row.action.clone();
         el = el
@@ -231,53 +322,38 @@ fn render_row(
             }))
             .child(a11y_bounds_probe(id.clone(), bounds.clone()));
     }
-    el.children(icon)
-        .child(
-            div()
-                .min_w(px(0.0))
-                .truncate()
-                .align_start_for(dir)
-                .text_size(px(14.0))
-                .text_color(if can_activate {
-                    palette.text_primary
-                } else {
-                    palette.text_secondary
-                })
-                .child(row.title.clone()),
-        )
-        .into_any_element()
+    el.child(item).into_any_element()
 }
 
-fn chevron(expanded: bool, palette: MobilePalette) -> ui::Svg {
-    let icon = if expanded {
-        icons::ARROW_DOWN_SMALL
-    } else {
-        icons::ARROW_RIGHT_SMALL
-    };
-    svg()
-        .data(icon.svg.as_bytes())
-        .size(px(14.0))
-        .flex_shrink(0.0)
-        .mirror_in_rtl(!expanded)
-        .text_color(palette.icon_primary)
-}
-
+/// A `24px` icon in the `32px` `iconContainer` of a node.
 fn tree_icon(icon: icons::IconDef, palette: MobilePalette) -> ui::AnyElement {
-    svg()
-        .data(icon.svg.as_bytes())
-        .size(px(16.0))
-        .flex_shrink(0.0)
-        .text_color(palette.icon_primary)
-        .into_any_element()
+    icon_container(
+        svg()
+            .data(icon.svg.as_bytes())
+            .size(px(24.0))
+            .text_color(palette.icon_primary)
+            .into_any_element(),
+    )
 }
 
+/// The `14px` round color dot of a tag (`tagIcon`) in the `32px` `iconContainer`.
 fn tag_dot_icon(color: ui::Hsla) -> ui::AnyElement {
+    icon_container(
+        div()
+            .size(px(14.0))
+            .rounded(px(7.0))
+            .bg(color)
+            .into_any_element(),
+    )
+}
+
+fn icon_container(child: ui::AnyElement) -> ui::AnyElement {
     div()
-        .size(px(16.0))
+        .size(px(32.0))
         .flex_shrink(0.0)
         .flex()
         .items_center()
         .justify_center()
-        .child(div().size(px(8.0)).rounded(px(4.0)).bg(color))
+        .child(child)
         .into_any_element()
 }
