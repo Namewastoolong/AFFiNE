@@ -255,7 +255,7 @@ impl RowPresentation<'_, '_> {
             palette,
         ));
         let row = self.bind_route_open(row, DesktopRoute::Doc(doc.id.clone()), true);
-        let row = self.finish_node_actions(row, &key, target, true);
+        let row = self.actions(row, &key, target);
         self.hover_row(row, key).into_any_element()
     }
 
@@ -282,7 +282,6 @@ impl RowPresentation<'_, '_> {
                 cx.stop_propagation();
                 cx.notify();
             }));
-        let add_child = matches!(route, DesktopRoute::Tag(_));
         let target = TreeTarget::Group(route.clone());
         let row = row_shell(
             key.element_id(),
@@ -297,7 +296,7 @@ impl RowPresentation<'_, '_> {
             palette,
         ));
         let row = self.bind_route_open(row, route, false);
-        let row = self.finish_node_actions(row, &key, target, add_child);
+        let row = self.actions(row, &key, target);
         self.hover_row(row, key).into_any_element()
     }
 
@@ -330,30 +329,8 @@ impl RowPresentation<'_, '_> {
                 this.state.sidebar.dismiss_popups();
                 cx.notify();
             }));
-        self.finish_node_actions(row, &key, TreeTarget::Folder(id.to_owned()), true)
+        self.actions(row, &key, TreeTarget::Folder(id.to_owned()))
             .into_any_element()
-    }
-
-    fn finish_node_actions(
-        &self,
-        mut row: ui::Stateful<ui::Div>,
-        key: &SidebarRowKey,
-        target: TreeTarget,
-        allow_add: bool,
-    ) -> ui::Stateful<ui::Div> {
-        if allow_add && self.show_actions(key) {
-            let button = add_button_el(24.0, icons::PLUS, self.palette).snapshot(
-                ui::snap_id!("desktop.sidebar.node.add"),
-                Some("desktop.sidebar.scroll"),
-            );
-            row = row.child(add_target_action(
-                self.cx.entity(),
-                button,
-                target.clone(),
-                self.palette.hover_overlay,
-            ));
-        }
-        self.actions(row, key, target, false)
     }
 
     pub(super) fn bind_route_open(

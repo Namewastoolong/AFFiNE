@@ -11,7 +11,7 @@ use super::{
     begin_rename, close_drawer, create_linked_page, create_tagged_page,
 };
 use crate::{
-    COLLECTION_ICON_SVG, DOC_ICON_SVG, FOLDER_ICON_SVG, INFO_ICON_SVG, TRASH_ICON_SVG,
+    COLLECTION_ICON_SVG, FOLDER_ICON_SVG, INFO_ICON_SVG, TRASH_ICON_SVG,
     sidebar_tree::TreeGroup,
     split_view::{DesktopRoute, DocViewMode},
     workbench::DesktopShellView,
@@ -74,7 +74,11 @@ pub(crate) fn add_doc_or_folder(
                 close_drawer(&mut shell.state.sidebar, window);
             }
         }
-        TreeTarget::Group(DesktopRoute::Tag(tag)) => {
+        TreeTarget::Group(DesktopRoute::Tag(tag))
+        | TreeTarget::FolderLink {
+            route: DesktopRoute::Tag(tag),
+            ..
+        } => {
             if create_tagged_page(&mut shell.state, tag) {
                 shell
                     .state
@@ -83,6 +87,15 @@ pub(crate) fn add_doc_or_folder(
                     .insert(TreeGroup::Tag(tag.clone()));
                 close_drawer(&mut shell.state.sidebar, window);
             }
+        }
+        TreeTarget::Group(DesktopRoute::Collection(id))
+        | TreeTarget::FolderLink {
+            route: DesktopRoute::Collection(id),
+            ..
+        } => {
+            let mut tree = TreeMenu::new(target.clone(), position, &shell.state);
+            tree.confirm = Some(CollectionConfirm::open(id, shell, window, cx));
+            shell.state.sidebar.popup = Some(Popup::Tree(tree));
         }
         _ => {}
     }
@@ -105,7 +118,6 @@ fn open_name_input(
 
 #[derive(Clone, Copy)]
 pub(super) enum Command {
-    OpenGroup,
     EditCollection,
     AddDocs,
     ViewInfo,
@@ -119,7 +131,6 @@ pub(super) enum Command {
     Rename,
     RemovePlacement,
     Trash,
-    ChildDoc,
     ChildFolder,
     /// Link tags or collections from a folder (`Add others` of `0.27.5`).
     AddTags,
@@ -132,7 +143,6 @@ impl Command {
     /// The element ID of the row, the same in every display language.
     pub(super) fn id(self) -> &'static str {
         match self {
-            Self::OpenGroup => "desktop.sidebar.tree_menu.open",
             Self::EditCollection => "desktop.sidebar.tree_menu.edit_collection",
             Self::AddDocs => "desktop.sidebar.tree_menu.add_docs",
             Self::ViewInfo => "desktop.sidebar.tree_menu.view_info",
@@ -144,7 +154,6 @@ impl Command {
             Self::Rename => "desktop.sidebar.tree_menu.rename",
             Self::RemovePlacement => "desktop.sidebar.tree_menu.remove_from_folder",
             Self::Trash => "desktop.sidebar.tree_menu.trash",
-            Self::ChildDoc => "desktop.sidebar.tree_menu.new_doc",
             Self::ChildFolder => "desktop.sidebar.tree_menu.create_subfolder",
             Self::AddTags => "desktop.sidebar.tree_menu.add_tags",
             Self::AddCollections => "desktop.sidebar.tree_menu.add_collections",
@@ -156,23 +165,25 @@ impl Command {
     /// The catalog text and the icon of the row.
     pub(super) fn presentation(self, favorite: bool) -> (Key, &'static [u8]) {
         match self {
-            Self::OpenGroup => (Key::ShellWorkbenchOpen, DOC_ICON_SVG),
             Self::EditCollection => (
                 Key::ShellWorkbenchEditCollection,
                 icons::FILTER.svg.as_bytes(),
             ),
-            Self::AddDocs => (Key::ShellWorkbenchNewDoc, icons::PLUS.svg.as_bytes()),
+            Self::AddDocs => (
+                Key::DesktopSidebarNewCollectionDoc,
+                icons::PLUS.svg.as_bytes(),
+            ),
             Self::ViewInfo => (Key::ShellWorkbenchViewInfo, INFO_ICON_SVG),
             Self::OpenTab => (
                 Key::ShellWorkbenchOpenInNewTab,
                 icons::OPEN_IN_NEW.svg.as_bytes(),
             ),
             Self::OpenSplit => (
-                Key::ShellWorkbenchOpenInSplitView,
+                Key::DesktopSidebarOpenInSplitView,
                 icons::SPLIT_VIEW.svg.as_bytes(),
             ),
             Self::ToggleFavorite if favorite => (
-                Key::ShellWorkbenchRemoveFromFavourites,
+                Key::DesktopSidebarRemoveFromFavourites,
                 icons::FAVORITED.svg.as_bytes(),
             ),
             Self::FavoriteFolder if favorite => (
@@ -180,7 +191,7 @@ impl Command {
                 icons::FAVORITED.svg.as_bytes(),
             ),
             Self::ToggleFavorite => (
-                Key::ShellWorkbenchAddToFavourites,
+                Key::DesktopSidebarAddToFavourites,
                 icons::FAVORITE.svg.as_bytes(),
             ),
             Self::FavoriteFolder => (
@@ -200,9 +211,8 @@ impl Command {
                 Key::ShellWorkbenchRemoveFromFolder,
                 icons::REMOVE_FOLDER.svg.as_bytes(),
             ),
-            Self::Trash => (Key::ShellWorkbenchMoveToTrash, TRASH_ICON_SVG),
-            Self::ChildDoc => (Key::ShellWorkbenchNewDoc, icons::PAGE.svg.as_bytes()),
-            Self::ChildFolder => (Key::ShellWorkbenchCreateSubfolder, FOLDER_ICON_SVG),
+            Self::Trash => (Key::DesktopSidebarMoveToTrash, TRASH_ICON_SVG),
+            Self::ChildFolder => (Key::DesktopSidebarCreateSubfolder, FOLDER_ICON_SVG),
             Self::AddTags => (Key::ShellWorkbenchAddTags, icons::TAGS.svg.as_bytes()),
             Self::AddCollections => (Key::ShellWorkbenchAddCollections, COLLECTION_ICON_SVG),
             Self::DeleteFolder | Self::DeleteGroup => (Key::ShellWorkbenchDelete, TRASH_ICON_SVG),
@@ -215,14 +225,14 @@ impl Command {
     }
 
     pub(super) fn writes(self) -> bool {
-        !matches!(
-            self,
-            Self::OpenGroup | Self::ViewInfo | Self::OpenTab | Self::OpenSplit
-        )
+        !matches!(self, Self::ViewInfo | Self::OpenTab | Self::OpenSplit)
     }
 
     pub(super) fn dangerous(self) -> bool {
-        matches!(self, Self::Trash | Self::DeleteFolder | Self::DeleteGroup)
+        matches!(
+            self,
+            Self::Trash | Self::DeleteFolder | Self::DeleteGroup | Self::RemovePlacement
+        )
     }
 
     pub(super) fn run(
@@ -271,17 +281,15 @@ impl Command {
             return;
         }
         match (self, target) {
-            (Self::EditCollection, TreeTarget::Group(DesktopRoute::Collection(id))) => {
+            (
+                Self::EditCollection,
+                TreeTarget::Group(DesktopRoute::Collection(id))
+                | TreeTarget::FolderLink {
+                    route: DesktopRoute::Collection(id),
+                    ..
+                },
+            ) => {
                 shell.state.open_collection_editor(id, None);
-                close_drawer(&mut shell.state.sidebar, window);
-            }
-            (Self::AddDocs, TreeTarget::Group(DesktopRoute::Collection(id))) => {
-                let mut tree = TreeMenu::new(target.clone(), position, &shell.state);
-                tree.confirm = Some(CollectionConfirm::open(id, shell, window, cx));
-                shell.state.sidebar.popup = Some(Popup::Tree(tree));
-            }
-            (Self::OpenGroup, TreeTarget::Group(route) | TreeTarget::FolderLink { route, .. }) => {
-                shell.state.navigate_active_pane(route.clone());
                 close_drawer(&mut shell.state.sidebar, window);
             }
             (Self::OpenTab, TreeTarget::Doc { id, .. }) => {
@@ -354,10 +362,13 @@ impl Command {
                 close_drawer(&mut shell.state.sidebar, window);
                 shell.show_sidebar_doc_dialog(id, matches!(self, Self::Trash), window, cx);
             }
-            (Self::ChildDoc | Self::AddLinkedPage, _) => {
+            (Self::AddDocs | Self::AddLinkedPage, _) => {
                 add_doc_or_folder(shell, target, position, window, cx);
             }
-            (Self::DeleteGroup, TreeTarget::Group(route)) => {
+            (
+                Self::DeleteGroup,
+                TreeTarget::Group(route) | TreeTarget::FolderLink { route, .. },
+            ) => {
                 match route {
                     DesktopRoute::Tag(id) => {
                         shell.state.store.delete_tag(id);
@@ -403,14 +414,14 @@ mod tests {
             (
                 Command::ToggleFavorite,
                 true,
-                "Remove from favorites",
+                "Remove from favourites",
                 icons::FAVORITED,
                 true,
             ),
             (
                 Command::ToggleFavorite,
                 false,
-                "Add to favorites",
+                "Add to favourites",
                 icons::FAVORITE,
                 false,
             ),

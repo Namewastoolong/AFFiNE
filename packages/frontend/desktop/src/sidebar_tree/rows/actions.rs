@@ -4,11 +4,11 @@ use ui::{
     InteractiveElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder as _, px,
 };
+use ui_tokens::icons;
 
-use super::{RowPresentation, SidebarRowKey};
+use super::{RowPresentation, SidebarRowKey, add_button_el, add_target_action};
 use crate::{
-    PLUS_ICON_SVG,
-    sidebar::{Popup, TreeMenu, TreeTarget, add_doc_or_folder},
+    sidebar::{Popup, TreeMenu, TreeTarget},
     sidebar_tree::row_shell::icon_view,
 };
 
@@ -18,7 +18,6 @@ impl RowPresentation<'_, '_> {
         row: ui::Stateful<ui::Div>,
         key: &SidebarRowKey,
         target: TreeTarget,
-        add_child: bool,
     ) -> ui::Stateful<ui::Div> {
         let menu = target.clone();
         row.on_mouse_down(
@@ -36,35 +35,33 @@ impl RowPresentation<'_, '_> {
                 }),
         )
         .when(self.show_actions(key), |el| {
+            let add_child = !matches!(target, TreeTarget::Doc { .. })
+                || self.sidebar.show_linked_doc_in_sidebar();
             el.when(add_child, |el| {
-                el.child(
-                    self.action_button("add", target.clone(), true)
-                        .size(px(24.0))
-                        .snapshot("desktop.sidebar.node.add", Some("desktop.sidebar.scroll")),
-                )
+                let button = add_button_el(24.0, icons::PLUS, self.palette).snapshot(
+                    ui::snap_id!("desktop.sidebar.node.add"),
+                    Some("desktop.sidebar.scroll"),
+                );
+                el.child(add_target_action(
+                    self.cx.entity(),
+                    button,
+                    target.clone(),
+                    self.palette.hover_overlay,
+                ))
             })
             .child(
-                self.action_button("more", target, false)
+                self.more_button(target)
                     .size(px(24.0))
                     .snapshot("desktop.sidebar.node.more", Some("desktop.sidebar.scroll")),
             )
         })
     }
 
-    pub(super) fn action_button(
-        &self,
-        id: &'static str,
-        target: TreeTarget,
-        add: bool,
-    ) -> ui::Stateful<ui::Div> {
+    fn more_button(&self, target: TreeTarget) -> ui::Stateful<ui::Div> {
         let palette = self.palette;
-        let icon = if add {
-            PLUS_ICON_SVG
-        } else {
-            ui_tokens::icons::MORE_HORIZONTAL.svg.as_bytes()
-        };
+        let icon = icons::MORE_HORIZONTAL.svg.as_bytes();
         div()
-            .id(id)
+            .id("more")
             .flex_shrink(0.0)
             .flex()
             .items_center()
@@ -76,17 +73,13 @@ impl RowPresentation<'_, '_> {
             .hover(move |s| s.bg(palette.hover_overlay))
             .on_click(
                 self.cx
-                    .listener(move |this, event: &ui::ClickEvent, window, cx| {
+                    .listener(move |this, event: &ui::ClickEvent, _, cx| {
                         this.state.sidebar.dismiss_popups();
-                        if add {
-                            add_doc_or_folder(this, &target, event.position(), window, cx);
-                        } else {
-                            this.state.sidebar.popup = Some(Popup::Tree(TreeMenu::new(
-                                target.clone(),
-                                event.position(),
-                                &this.state,
-                            )));
-                        }
+                        this.state.sidebar.popup = Some(Popup::Tree(TreeMenu::new(
+                            target.clone(),
+                            event.position(),
+                            &this.state,
+                        )));
                         cx.stop_propagation();
                         cx.notify();
                     }),

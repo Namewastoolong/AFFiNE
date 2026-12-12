@@ -14,6 +14,7 @@ use crate::{
 };
 
 pub(super) struct NameInput {
+    initial_text: String,
     field: SingleLineInput,
     focus: FocusHandle,
     palette: DesktopPalette,
@@ -27,12 +28,13 @@ impl NameInput {
         language: &str,
     ) -> Self {
         let mut field = SingleLineInput::new(
-            text,
+            text.clone(),
             Key::ShellWorkbenchNameLabel.t(Locale::parse(language)),
         );
         field.consume_commands = true;
         field.core.buffer.select_all();
         Self {
+            initial_text: text,
             field,
             focus,
             palette,
@@ -42,6 +44,11 @@ impl NameInput {
     pub(super) fn text(&self) -> &str {
         self.field.core.buffer.text()
     }
+
+    pub(super) fn changes_name_to(&self, name: &str) -> bool {
+        self.text() != self.initial_text && name != self.initial_text
+    }
+
     pub(super) fn composing(&self) -> bool {
         self.field.core.composing()
     }

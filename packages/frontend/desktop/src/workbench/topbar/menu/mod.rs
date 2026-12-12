@@ -173,7 +173,7 @@ impl DesktopShellView {
             doc: doc.to_owned(),
         };
         let overlay = if trash {
-            HeaderOverlay::trash(target, cx)
+            HeaderOverlay::trash_with_copy(target, trash_confirm::TrashCopy::Sidebar, cx)
         } else {
             HeaderOverlay::info(target)
         };

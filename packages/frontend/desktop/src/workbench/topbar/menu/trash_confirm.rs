@@ -1,4 +1,4 @@
-//! The header `Delete doc?` confirmation.
+//! Document trash confirmations opened from the header and the sidebar.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -19,16 +19,32 @@ use crate::{
 };
 
 pub(super) struct TrashConfirm {
+    copy: TrashCopy,
     focus: ConfirmFocus,
     focus_on_open: Cell<bool>,
     scroll: OverlayScroll,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum TrashCopy {
+    Header,
+    Sidebar,
+}
+
 impl HeaderOverlay {
     pub(super) fn trash(target: DocTarget, cx: &Context<DesktopShellView>) -> Self {
+        Self::trash_with_copy(target, TrashCopy::Header, cx)
+    }
+
+    pub(super) fn trash_with_copy(
+        target: DocTarget,
+        copy: TrashCopy,
+        cx: &Context<DesktopShellView>,
+    ) -> Self {
         Self {
             target,
             kind: OverlayKind::Trash(TrashConfirm {
+                copy,
                 focus: ConfirmFocus::new(cx),
                 focus_on_open: Cell::new(true),
                 scroll: OverlayScroll::default(),
@@ -137,6 +153,16 @@ impl TrashConfirm {
         } else {
             &name
         };
+        let (heading, description) = match self.copy {
+            TrashCopy::Header => (
+                Key::ShellWorkbenchDeleteDocTitle,
+                affine_i18n::shell_delete_doc_description(locale, &title),
+            ),
+            TrashCopy::Sidebar => (
+                Key::DesktopSidebarMoveToTrash,
+                affine_i18n::desktop_sidebar_trash_description(locale, &title),
+            ),
+        };
         ConfirmModal {
             ids: ConfirmIds {
                 dialog: "desktop.header.dialog",
@@ -148,8 +174,8 @@ impl TrashConfirm {
                 body: ui::snap_id!("desktop.header.trash.body"),
                 description: ui::snap_id!("desktop.header.trash.description"),
             },
-            title: Key::ShellWorkbenchDeleteDocTitle.t(locale).into(),
-            description: affine_i18n::shell_delete_doc_description(locale, &title).into(),
+            title: heading.t(locale).into(),
+            description: description.into(),
             confirm_label: Key::ShellWorkbenchDelete.t(locale),
             language,
             writable,

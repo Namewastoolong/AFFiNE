@@ -309,7 +309,7 @@ fn new_doc_menu(
             .relative()
             .child(trigger_hit_area(panel_bounds.clone()))
     } else {
-        command_popup_panel(id, palette, trigger_bounds.clone(), cx)
+        command_popup_panel(id, palette, trigger_bounds.clone(), None, cx)
     };
     panel
         .children(
@@ -476,7 +476,7 @@ pub(super) fn popup_panel(
     trigger: Option<PopupTriggerBounds>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
-    dismiss_outside(popup_surface(id, width, palette), trigger, cx)
+    dismiss_outside(popup_surface(id, width, palette), trigger, None, cx)
 }
 
 /// A popup panel of commands for [`command_root`] that closes the popups of the sidebar on a
@@ -485,14 +485,16 @@ pub(super) fn command_popup_panel(
     id: &'static str,
     palette: DesktopPalette,
     trigger: Option<PopupTriggerBounds>,
+    before_dismiss: Option<fn(&mut DesktopShellView, &ui::App)>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
-    dismiss_outside(surface(id, palette), trigger, cx)
+    dismiss_outside(surface(id, palette), trigger, before_dismiss, cx)
 }
 
 fn dismiss_outside(
     panel: Stateful<ui::Div>,
     trigger: Option<PopupTriggerBounds>,
+    before_dismiss: Option<fn(&mut DesktopShellView, &ui::App)>,
     cx: &Context<DesktopShellView>,
 ) -> Stateful<ui::Div> {
     panel.on_mouse_down_out(cx.listener(move |this, event: &ui::MouseDownEvent, _, cx| {
@@ -501,6 +503,9 @@ fn dismiss_outside(
             .and_then(|bounds| bounds.get())
             .is_some_and(|bounds| bounds.contains(&event.position))
         {
+            if let Some(before_dismiss) = before_dismiss {
+                before_dismiss(this, cx);
+            }
             this.state.sidebar.dismiss_popups();
             cx.notify();
         }

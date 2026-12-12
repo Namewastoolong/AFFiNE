@@ -8,17 +8,21 @@ use ui::{
 };
 use ui_tokens::ThemeMode;
 
+use super::{Popup, SidebarSection, TreeMenu, TreeTarget};
 use crate::{
     DesktopAppState, DesktopShellView, LocalDocStore, doc_store::LocalUpdates,
     register_desktop_fonts,
 };
+
+mod name_input;
+mod tree_menu;
+
 use ids::*;
 #[cfg(test)]
 mod ids {
     //! The element IDs of the tree menu rows, the same in every display language.
     pub(super) const OPEN_TAB: &str = "desktop.sidebar.tree_menu.open_tab";
     pub(super) const OPEN_SPLIT: &str = "desktop.sidebar.tree_menu.open_split";
-    pub(super) const NEW_DOC: &str = "desktop.sidebar.tree_menu.new_doc";
     pub(super) const ADD_LINKED_DOC: &str = "desktop.sidebar.tree_menu.add_linked_doc";
     pub(super) const FAVORITE: &str = "desktop.sidebar.tree_menu.favorite";
     pub(super) const DUPLICATE: &str = "desktop.sidebar.tree_menu.duplicate";
@@ -823,59 +827,54 @@ fn sidebar_tree_menu_flips_up_and_scrolls_in_a_short_viewport() {
 }
 
 #[test]
-fn sidebar_tag_actions_create_open_and_persist_tagged_pages() {
+fn sidebar_tag_add_button_creates_opens_and_persists_the_tagged_page() {
     use super::SidebarSection;
     use crate::sidebar_tree::TreeGroup;
 
-    for action in ["desktop.sidebar.node.add", NEW_DOC] {
-        let app = TestShell::new();
-        let tag = app.shell(|view, _, cx| {
-            view.state.sidebar.expanded_sections = [SidebarSection::Tags].into();
-            assert!(view.state.store.create_tag("Sidebar test"));
-            cx.notify();
+    let app = TestShell::new();
+    let tag = app.shell(|view, _, cx| {
+        view.state.sidebar.expanded_sections = [SidebarSection::Tags].into();
+        assert!(view.state.store.create_tag("Sidebar test"));
+        cx.notify();
+        view.state
+            .store
+            .views()
+            .tags
+            .iter()
+            .find(|tag| tag.definition.name == "Sidebar test")
+            .expect("new tag")
+            .definition
+            .id
+            .clone()
+    });
+    app.frame();
+    let row = format!("desktop.sidebar.tag.{tag}");
+    app.hover(&row);
+    app.click("desktop.sidebar.node.add");
+    let id = app.shell(|view, _, _| {
+        assert!(
             view.state
-                .store
-                .views()
-                .tags
-                .iter()
-                .find(|tag| tag.definition.name == "Sidebar test")
-                .expect("new tag")
-                .definition
-                .id
-                .clone()
-        });
-        app.frame();
-        let row = format!("desktop.sidebar.tag.{tag}");
-        app.hover(&row);
-        if action == NEW_DOC {
-            app.click("desktop.sidebar.node.more");
-        }
-        app.click(action);
-        let id = app.shell(|view, _, _| {
-            assert!(
-                view.state
-                    .sidebar
-                    .expanded_groups
-                    .contains(&TreeGroup::Tag(tag.clone()))
-            );
-            view.state
-                .split
-                .active()
-                .active_route()
-                .doc_id()
-                .expect("open page")
-                .to_owned()
-        });
-        assert_eq!(
-            app.reopen()
-                .store
-                .get_doc(&id)
-                .expect("saved page")
-                .meta
-                .tags,
-            [tag]
+                .sidebar
+                .expanded_groups
+                .contains(&TreeGroup::Tag(tag.clone()))
         );
-    }
+        view.state
+            .split
+            .active()
+            .active_route()
+            .doc_id()
+            .expect("open page")
+            .to_owned()
+    });
+    assert_eq!(
+        app.reopen()
+            .store
+            .get_doc(&id)
+            .expect("saved page")
+            .meta
+            .tags,
+        [tag]
+    );
 }
 
 #[test]

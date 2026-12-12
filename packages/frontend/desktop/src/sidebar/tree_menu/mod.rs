@@ -1,5 +1,6 @@
 //! Sidebar tree commands and rename menu.
 
+use affine_i18n::Key;
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use ui::{
     App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -149,36 +150,37 @@ impl TreeMenu {
                 Trash,
             ],
             TreeTarget::Folder(_) => &[
-                ChildDoc,
+                Rename,
                 ChildFolder,
                 AddTags,
                 AddCollections,
-                Rename,
                 FavoriteFolder,
                 DeleteFolder,
             ],
-            TreeTarget::FolderLink { .. } => &[
-                OpenGroup,
+            TreeTarget::Group(DesktopRoute::Tag(_))
+            | TreeTarget::FolderLink {
+                route: DesktopRoute::Tag(_),
+                ..
+            } => &[
+                Rename,
                 OpenTab,
                 OpenSplit,
                 ToggleFavorite,
                 RemovePlacement,
-            ],
-            TreeTarget::Group(DesktopRoute::Tag(_)) => &[
-                ChildDoc,
-                OpenTab,
-                OpenSplit,
-                ToggleFavorite,
-                Rename,
                 DeleteGroup,
             ],
-            TreeTarget::Group(DesktopRoute::Collection(_)) => &[
+            TreeTarget::Group(DesktopRoute::Collection(_))
+            | TreeTarget::FolderLink {
+                route: DesktopRoute::Collection(_),
+                ..
+            } => &[
                 Rename,
                 OpenSplit,
                 OpenTab,
                 ToggleFavorite,
                 AddDocs,
                 EditCollection,
+                RemovePlacement,
                 DeleteGroup,
             ],
             _ => &[],
@@ -198,7 +200,13 @@ pub(super) fn tree_popup(
     let Some(Popup::Tree(tree)) = &sidebar.popup else {
         return None;
     };
-    let mut panel = command_popup_panel("desktop.sidebar.tree_menu", palette, None, cx);
+    let mut panel = command_popup_panel(
+        "desktop.sidebar.tree_menu",
+        palette,
+        None,
+        Some(submit_name_on_outside_press),
+        cx,
+    );
     let mut commands = Vec::new();
     if let Some(rename) = &tree.rename {
         let mut row = div()
@@ -255,7 +263,7 @@ impl RenderOnce for TreePopup {
             if matches!(command, Command::OpenSplit) && viewport.width < SPLIT_BREAKPOINT {
                 continue;
             }
-            if command.dangerous() {
+            if command.dangerous() && !matches!(command, Command::RemovePlacement) {
                 height += MENU_SEPARATOR_MARGIN * 2.0 + px(1.0);
                 content = content.child(menu_divider(self.palette));
             }
@@ -353,12 +361,23 @@ fn begin_rename(
             .iter()
             .find(|r| &r.id == id)
             .map(|r| r.data.clone()),
-        TreeTarget::Group(DesktopRoute::Tag(id)) => Some(store.tag_label(id)),
-        TreeTarget::Group(DesktopRoute::Collection(id)) => store
+        TreeTarget::Group(DesktopRoute::Tag(id))
+        | TreeTarget::FolderLink {
+            route: DesktopRoute::Tag(id),
+            ..
+        } => Some(store.tag_label(id)),
+        TreeTarget::Group(DesktopRoute::Collection(id))
+        | TreeTarget::FolderLink {
+            route: DesktopRoute::Collection(id),
+            ..
+        } => store
             .collections
             .iter()
             .find(|c| &c.id == id)
             .map(|c| c.name.clone()),
+        TreeTarget::Section(SidebarSection::Tags) => {
+            Some(Key::ShellWorkbenchNewTag.t(shell.state.locale()).to_owned())
+        }
         TreeTarget::Section(_) => Some(String::new()),
         _ => None,
     };
@@ -379,6 +398,33 @@ fn edit_name(
     window: &mut Window,
     cx: &mut Context<DesktopShellView>,
 ) {
+    let key = &event.keystroke;
+    match key.key.as_str() {
+        "escape" => shell.state.sidebar.dismiss_popups(),
+        "enter" => {
+            submit_name(shell, cx);
+            shell.state.sidebar.dismiss_popups();
+        }
+        _ => return,
+    }
+    window.prevent_default();
+    cx.stop_propagation();
+    cx.notify();
+}
+
+fn submit_name_on_outside_press(shell: &mut DesktopShellView, cx: &App) {
+    if !matches!(
+        &shell.state.sidebar.popup,
+        Some(Popup::Tree(TreeMenu {
+            target: TreeTarget::Section(SidebarSection::Collections),
+            ..
+        }))
+    ) {
+        submit_name(shell, cx);
+    }
+}
+
+fn submit_name(shell: &mut DesktopShellView, cx: &App) {
     let Some(Popup::Tree(TreeMenu {
         target,
         rename: Some(rename),
@@ -387,48 +433,50 @@ fn edit_name(
     else {
         return;
     };
-    let key = &event.keystroke;
-    match key.key.as_str() {
-        "escape" => shell.state.sidebar.dismiss_popups(),
-        "enter" => {
-            let name = rename.read(cx).text().trim().to_owned();
-            let target = target.clone();
-            if !name.is_empty() && !shell.is_workspace_readonly() {
-                match &target {
-                    TreeTarget::Doc { id, .. } => {
-                        shell.state.logical_clock_ms += 10;
-                        let ts = shell.state.logical_clock_ms;
-                        shell.state.store.rename_doc(id, &name, ts);
-                    }
-                    TreeTarget::Folder(id) => {
-                        shell.state.store.rename_folder(id, &name);
-                    }
-                    TreeTarget::Group(DesktopRoute::Tag(id)) => {
-                        shell.state.store.rename_tag(id, &name);
-                    }
-                    TreeTarget::Group(DesktopRoute::Collection(id)) => {
-                        shell.state.store.rename_collection(id, &name);
-                    }
-                    TreeTarget::Section(section) => {
-                        match section {
-                            SidebarSection::Tags => {
-                                shell.state.store.create_tag(&name);
-                            }
-                            SidebarSection::Collections => {
-                                shell.state.store.create_collection(&name);
-                            }
-                            _ => {}
-                        }
-                        shell.state.sidebar.expanded_sections.insert(*section);
-                    }
-                    _ => {}
-                }
+    let input = rename.read(cx);
+    if !shell.is_workspace_readonly() && !input.composing() {
+        let name = input.text().trim();
+        match target {
+            TreeTarget::Section(SidebarSection::Tags) => {
+                shell.state.store.create_tag(input.text());
+                shell
+                    .state
+                    .sidebar
+                    .expanded_sections
+                    .insert(SidebarSection::Tags);
             }
-            shell.state.sidebar.dismiss_popups();
+            _ if name.is_empty() || !input.changes_name_to(name) => {}
+            TreeTarget::Doc { id, .. } => {
+                shell.state.logical_clock_ms += 10;
+                let ts = shell.state.logical_clock_ms;
+                shell.state.store.rename_doc(id, name, ts);
+            }
+            TreeTarget::Folder(id) => {
+                shell.state.store.rename_folder(id, name);
+            }
+            TreeTarget::Group(DesktopRoute::Tag(id))
+            | TreeTarget::FolderLink {
+                route: DesktopRoute::Tag(id),
+                ..
+            } => {
+                shell.state.store.rename_tag(id, name);
+            }
+            TreeTarget::Group(DesktopRoute::Collection(id))
+            | TreeTarget::FolderLink {
+                route: DesktopRoute::Collection(id),
+                ..
+            } => {
+                shell.state.store.rename_collection(id, name);
+            }
+            TreeTarget::Section(SidebarSection::Collections) => {
+                shell.state.store.create_collection(name);
+                shell
+                    .state
+                    .sidebar
+                    .expanded_sections
+                    .insert(SidebarSection::Collections);
+            }
+            _ => {}
         }
-        _ => return,
     }
-    window.prevent_default();
-    cx.stop_propagation();
-    cx.notify();
 }

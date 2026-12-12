@@ -74,6 +74,6 @@ impl RowPresentation<'_, '_> {
             link_id: link_id.to_owned(),
             route,
         };
-        self.actions(row, &key, target, false).into_any_element()
+        self.actions(row, &key, target).into_any_element()
     }
 }

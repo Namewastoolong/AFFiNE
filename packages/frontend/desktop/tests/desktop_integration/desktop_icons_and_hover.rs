@@ -54,7 +54,7 @@ fn sidebar_tree_menu_hover_uses_menu_color_only_when_enabled() -> Result<()> {
                 ),
                 (
                     "desktop.sidebar.folder.f-eng",
-                    "desktop.sidebar.tree_menu.new_doc",
+                    "desktop.sidebar.tree_menu.create_subfolder",
                 ),
             ] {
                 shell.right_click(trigger)?;
