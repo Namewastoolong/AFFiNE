@@ -2,7 +2,7 @@
 //! accessibility tree so both mount the same visible window of the same sequence.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     sync::{Arc, OnceLock},
 };
 
@@ -40,7 +40,6 @@ pub(crate) enum RowAction {
 pub(crate) struct ExplorerRow {
     pub id: SharedString,
     pub label: SharedString,
-    pub depth: usize,
     pub count: usize,
     pub action: RowAction,
 }
@@ -48,16 +47,13 @@ pub(crate) struct ExplorerRow {
 /// Ordered rows of the current Explorer target.
 #[derive(Debug, Default)]
 pub(crate) struct ExplorerModel {
-    /// `true` for the `All Docs` root (folders card, organize card, and documents card).
+    /// `true` for the `Docs` tab: the document cards of the workspace.
     pub is_root: bool,
     pub title: String,
     pub parent_target: Option<NavTarget>,
     pub back_label: String,
-    /// Root folder tree rows in pre-order with collapsed subtrees skipped.
-    pub folders: Vec<ExplorerRow>,
     /// Root documents, or the rows of a drill-down list.
     pub rows: Vec<ExplorerRow>,
-    pub trash_count: usize,
     pub tabs: bool,
     pub cards: [Vec<CardPlacement>; 2],
     pub tag_order: WorkspaceTagOrder,
@@ -79,6 +75,34 @@ pub(crate) const CARD_TAG_GAP: f32 = 4.0;
 pub(crate) const EXPLORER_TABS_H: f32 = 44.0;
 /// Gap between two tabs of the `AllDocsHeader`.
 pub(crate) const EXPLORER_TAB_GAP: f32 = 20.0;
+/// Tabs whose label is at most this wide keep their width in a narrow `AllDocsHeader`.
+const TAB_KEEP_W: f32 = 60.0;
+
+/// Estimated width of a 17 px tab label: the view replaces it with the laid-out bounds.
+pub(crate) fn tab_label_w(label: &str, selected: bool) -> f32 {
+    let narrow = if selected { 9.0 } else { 8.5 };
+    label
+        .chars()
+        .map(|ch| {
+            if u32::from(ch) >= 0x2E80 {
+                17.0
+            } else {
+                narrow
+            }
+        })
+        .sum()
+}
+
+/// Whether the tab of `label` shrinks, with an ellipsis, when the tabs are wider than the bar.
+/// A short label (`Tags`, `タグ`) keeps its width, so it never shrinks to the ellipsis alone.
+pub(crate) fn tab_shrinks(label: &str) -> bool {
+    tab_label_w(label, true) > TAB_KEEP_W
+}
+
+/// Inline padding of the `Docs` masonry (`paddingX` of the mobile `DocsExplorer`).
+pub(crate) const DOCS_PAD_X: f32 = 16.0;
+/// Block padding of the `Docs` masonry (`paddingY` of the mobile `DocsExplorer`).
+pub(crate) const DOCS_PAD_Y: f32 = 12.0;
 
 /// Card-only strings materialized lazily when a card enters the visible window.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,7 +131,6 @@ pub(crate) struct ExplorerKey {
     navigation_rev: u64,
     folders_resolved: bool,
     folder_revision: u64,
-    collapsed: BTreeSet<String>,
     collections: Vec<MobileCollection>,
     tags: Vec<(String, String)>,
 }
@@ -123,7 +146,6 @@ impl ExplorerKey {
             && self.utc_offset_minutes == state.utc_offset_minutes
             && self.target == *target
             && self.workspace_id == ws.scope.workspace_id
-            && self.collapsed == ws.collapsed_folders
             && self.collections == ws.collections
             && self.tags == ws.tags
     }
@@ -169,7 +191,6 @@ pub(crate) fn explorer_model(state: &mut MobileAppState) -> Arc<ExplorerModel> {
                 navigation_rev: ws.navigation_revision,
                 folders_resolved: ws.folders_resolved,
                 folder_revision: ws.folder_revision,
-                collapsed: ws.collapsed_folders.clone(),
                 collections: ws.collections.clone(),
                 tags: ws.tags.clone(),
             };
@@ -196,17 +217,15 @@ fn doc_row(ws: &WorkspaceData, doc: &crate::state::MobileDocRecord, locale: Loca
     ExplorerRow {
         id,
         label: SharedString::from(title),
-        depth: 0,
         count: 0,
         action: RowAction::Doc(SharedString::from(doc.id.as_str())),
     }
 }
 
-fn folder_row(id: &str, name: &str, depth: usize) -> ExplorerRow {
+fn folder_row(id: &str, name: &str) -> ExplorerRow {
     ExplorerRow {
         id: SharedString::from(format!("mobile.explorer.folder.{id}")),
         label: SharedString::from(name),
-        depth,
         count: 0,
         action: RowAction::Folder(SharedString::from(id)),
     }
@@ -254,7 +273,7 @@ fn build_model(
             let mut rows: Vec<ExplorerRow> = forest
                 .child_folders(Some(folder_id))
                 .into_iter()
-                .map(|f| folder_row(&f.id, &f.data, 0))
+                .map(|f| folder_row(&f.id, &f.data))
                 .collect();
             rows.extend(
                 forest
@@ -272,7 +291,6 @@ fn build_model(
                 .map(|col| ExplorerRow {
                     id: SharedString::from(format!("mobile.explorer.collection.{}", col.id)),
                     label: SharedString::from(col.name.as_str()),
-                    depth: 0,
                     count: ws.collection_members(col).count(),
                     action: RowAction::Navigate(NavTarget::Collection(col.id.clone())),
                 })
@@ -316,7 +334,6 @@ fn build_model(
                 .map(|(id, name)| ExplorerRow {
                     id: SharedString::from(format!("mobile.explorer.tag.{id}")),
                     label: SharedString::from(name.as_str()),
-                    depth: 0,
                     count: tag_counts.get(id.as_str()).copied().unwrap_or(0),
                     action: RowAction::Navigate(NavTarget::Tag(id.clone())),
                 })
@@ -349,22 +366,6 @@ fn build_model(
             doc_rows(&|d| d.trashed),
         ),
         _ => {
-            let mut folders = Vec::new();
-            if let FolderForestState::Ready(forest) = forest {
-                let mut skip_above_depth: Option<usize> = None;
-                for (f, depth) in forest.dfs_folders() {
-                    if let Some(d) = skip_above_depth {
-                        if depth > d {
-                            continue;
-                        }
-                        skip_above_depth = None;
-                    }
-                    folders.push(folder_row(&f.id, &f.data, depth));
-                    if ws.collapsed_folders.contains(&f.id) {
-                        skip_above_depth = Some(depth);
-                    }
-                }
-            }
             let mut sorted: Vec<_> = docs
                 .iter()
                 .filter(|doc| doc.appears_in_doc_lists())
@@ -418,9 +419,7 @@ fn build_model(
             }
             ExplorerModel {
                 is_root: true,
-                folders,
                 rows,
-                trash_count: docs.iter().filter(|d| d.trashed).count(),
                 cards,
                 tag_order,
                 ..ExplorerModel::default()
@@ -437,68 +436,6 @@ fn build_model(
 /// Height of the Explorer scroll viewport for the content height `effective_h`.
 pub(crate) fn explorer_avail_h(effective_h: f32) -> f32 {
     (effective_h - APP_TAB_BAR_H).max(44.0)
-}
-
-/// Content geometry of the `All Docs` root for `effective_h` and its row counts.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RootGeometry {
-    pub compact: bool,
-    pub row_h: f32,
-    pub pad: f32,
-    pub gap: f32,
-    pub heading_h: f32,
-    pub folder_top: f32,
-    pub org_top: f32,
-    pub docs_top: f32,
-    pub content_h: f32,
-}
-
-impl RootGeometry {
-    pub(crate) fn new(effective_h: f32, folder_count: usize, docs_h: f32) -> Self {
-        let compact = effective_h < 460.0;
-        let tight_portrait = !compact && effective_h < 620.0;
-        let row_h = if compact || tight_portrait {
-            44.0
-        } else {
-            46.0
-        };
-        let pad = if compact || tight_portrait {
-            10.0
-        } else {
-            16.0
-        };
-        let gap = if tight_portrait { 8.0 } else { 12.0 };
-        let heading_h = 16.0;
-        let folder_h = (folder_count as f32) * row_h + 2.0;
-        let org_h = row_h + 2.0;
-        let (folder_top, org_top, docs_top) = if compact {
-            (pad + 1.0, pad + 1.0, pad)
-        } else {
-            (
-                pad + heading_h + gap + 1.0,
-                pad + heading_h + gap + folder_h + gap + 1.0,
-                pad + heading_h + gap + folder_h + gap + org_h + gap + heading_h + gap,
-            )
-        };
-        let content_h = if compact {
-            pad * 2.0 + folder_h.max(org_h).max(docs_h)
-        } else if docs_h == 0.0 {
-            pad * 2.0 + heading_h + gap + folder_h + gap + org_h
-        } else {
-            pad * 2.0 + heading_h + gap + folder_h + gap + org_h + gap + heading_h + gap + docs_h
-        };
-        Self {
-            compact,
-            row_h,
-            pad,
-            gap,
-            heading_h,
-            folder_top,
-            org_top,
-            docs_top,
-            content_h,
-        }
-    }
 }
 
 impl ExplorerModel {
@@ -539,9 +476,9 @@ impl ExplorerModel {
     }
 
     /// Content height of the current target inside the scroll viewport.
-    pub(crate) fn content_h(&self, effective_h: f32) -> f32 {
+    pub(crate) fn content_h(&self) -> f32 {
         if self.is_root {
-            RootGeometry::new(effective_h, self.folders.len(), self.cards_height()).content_h
+            2.0 * DOCS_PAD_Y + self.cards_height()
         } else {
             32.0 + (self.rows.len() as f32) * LIST_ROW_H + 2.0
         }
@@ -550,7 +487,7 @@ impl ExplorerModel {
     /// `(avail_h, max_scroll)` of the Explorer scroll viewport.
     pub(crate) fn scroll_metrics(&self, effective_h: f32) -> (f32, f32) {
         let avail_h = explorer_avail_h(effective_h - self.header_h());
-        (avail_h, (self.content_h(effective_h) - avail_h).max(0.0))
+        (avail_h, (self.content_h() - avail_h).max(0.0))
     }
 }
 

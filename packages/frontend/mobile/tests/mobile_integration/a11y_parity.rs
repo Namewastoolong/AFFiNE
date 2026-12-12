@@ -630,15 +630,23 @@ fn a11y_actions_match_real_clicks_for_explorer_back_breadcrumb_and_backlink() {
 
 #[test]
 fn explorer_a11y_drilldown_and_origins_match_clicks_across_folder_collection_tag() {
-    // 1. Full All Docs -> Engineering -> Mobile Rust -> doc-arch drilldown via a11y only.
-    let make_root = || {
+    // 1. Engineering -> Mobile Rust -> doc-arch drilldown via a11y only. The `Docs` tab lists
+    //    no folders, so both runs start in the `Engineering` folder list.
+    let make_docs = || {
         let mut s = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
         s.switch_tab(MobileTab::Explorer, 0.0);
         s
     };
+    let make_root = || {
+        let mut s = make_docs();
+        s.navigate_target(
+            NavTarget::Folder("f-eng".into()),
+            Origin::Direct(DirectKind::AllDocs),
+        );
+        s
+    };
     let click_app = ParityApp::launch_with_state(390, 844, make_root());
     for id in [
-        "mobile.explorer.folder.f-eng",
         "mobile.explorer.folder.f-mobile",
         "mobile.explorer.doc.14:ws-mobile-rustdoc-arch",
     ] {
@@ -667,7 +675,6 @@ fn explorer_a11y_drilldown_and_origins_match_clicks_across_folder_collection_tag
 
     let mut a11y_state = make_root();
     for id in [
-        "mobile.explorer.folder.f-eng",
         "mobile.explorer.folder.f-mobile",
         "mobile.explorer.doc.14:ws-mobile-rustdoc-arch",
     ] {
@@ -730,7 +737,7 @@ fn explorer_a11y_drilldown_and_origins_match_clicks_across_folder_collection_tag
     ];
     for (label, target, doc_row_id, expected_origin) in origin_cases {
         let make_ctx = || {
-            let mut s = make_root();
+            let mut s = make_docs();
             s.navigate_target(target.clone(), Origin::Direct(DirectKind::AllDocs));
             s
         };

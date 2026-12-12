@@ -418,6 +418,16 @@ impl MobileShellView {
             }
             return changed;
         }
+        if action == MobileA11yAction::Activate
+            && self.state.active_sheet == MobileSheet::ExplorerMenu
+            && node_id.starts_with("mobile.sheet.explorer_menu.")
+        {
+            let changed = self.perform_docs_menu_action(node_id, now_ms);
+            if changed {
+                cx.notify();
+            }
+            return changed;
+        }
         let doc_write = node_id.starts_with("mobile.sheet.doc_info.tag.")
             || matches!(
                 node_id,

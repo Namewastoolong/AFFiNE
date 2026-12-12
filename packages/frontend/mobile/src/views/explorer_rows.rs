@@ -1,6 +1,6 @@
 //! Reusable row and header builders for the mobile `Explorer` (`All Docs`) route.
 
-use affine_client::{DirectKind, NavTarget, Origin};
+use affine_client::NavTarget;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px, svg,
@@ -349,58 +349,4 @@ mod tests {
             }
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn explorer_meta_row(
-    id: &'static str,
-    label: &'static str,
-    count: usize,
-    target: NavTarget,
-    row_h: f32,
-    publish_visible: bool,
-    env: ExplorerEnv<'_>,
-    top_border: bool,
-    cx: &mut Context<MobileShellView>,
-) -> impl IntoElement {
-    let (palette, dir) = (env.palette, env.dir);
-    let mut row = row_dir(dir)
-        .id(id)
-        .relative()
-        .w_full()
-        .h(px(row_h))
-        .flex_shrink(0.0)
-        .justify_between()
-        .ps(px(14.0), dir)
-        .pe(px(14.0), dir)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.state
-                .navigate_target(target.clone(), Origin::Direct(DirectKind::AllDocs));
-            cx.notify();
-        }))
-        .child(
-            div()
-                .text_size(px(14.0))
-                .text_color(palette.text_primary)
-                .child(label),
-        )
-        .child(
-            div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(8.0))
-                .bg(palette.bg_pill)
-                .text_size(px(12.0))
-                .text_color(palette.text_secondary)
-                .child(count.to_string()),
-        );
-    if publish_visible {
-        row = row
-            .snapshot(ui::snap_id!("{id}"), Some("mobile.shell.root"))
-            .child(a11y_bounds_probe(id, env.a11y_bounds.clone()));
-    }
-    if top_border {
-        row = row.border_t(px(1.0)).border_color(palette.border);
-    }
-    row
 }

@@ -3,13 +3,14 @@
 use affine_client::{DirectKind, NavTarget, Origin};
 use affine_i18n::Key;
 use ui::{
-    Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
-    relative, svg,
+    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    div, px, relative, svg,
 };
 use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
+    Locale,
     a11y::{a11y_bounds_probe_clipped, a11y_bounds_probe_clipped_border},
     explorer_model::{
         CARD_BORDER, CARD_CONTENT_GAP, CARD_DATE_LINE_H, CARD_PADDING, CARD_PREVIEW_LINE_H,
@@ -49,8 +50,23 @@ pub(crate) fn tabs(state: &MobileAppState) -> [(&'static str, &'static str, NavT
     ]
 }
 
+/// Start padding of the `AllDocsHeader`, and its end padding without the `⋯`.
+pub(crate) const EXPLORER_TABS_PAD: f32 = 16.0;
+
+/// End padding of the tabs: the `Docs` tab keeps the `⋯` target and its inset free.
+pub(crate) fn tabs_end_inset(state: &MobileAppState) -> f32 {
+    if crate::explorer_model::current_target(state) == &NavTarget::AllDocs {
+        DOCS_MORE_BTN_INSET_E + 44.0
+    } else {
+        EXPLORER_TABS_PAD
+    }
+}
+
 /// The `AllDocsHeader` of the `Docs`, `Collections`, and `Tags` lists: one 44 px bar with the
-/// tabs at their natural widths from the start edge, `20 px` apart.
+/// tabs at their natural widths from the start edge, `20 px` apart, and the `⋯` of the `Docs`
+/// menu at the end of the `Docs` tab. When the tabs are wider than the bar, the long ones
+/// (`tab_shrinks`) shrink in proportion to their widths and end their labels with an ellipsis,
+/// so no tab runs under the `⋯` and a short last tab keeps its label.
 pub(super) fn render_tabs(
     state: &MobileAppState,
     env: ExplorerEnv<'_>,
@@ -63,13 +79,15 @@ pub(super) fn render_tabs(
             ui::snap_id!("mobile.explorer.header"),
             Some("mobile.shell.root"),
         )
+        .relative()
         .w_full()
         .h(px(crate::explorer_model::EXPLORER_TABS_H))
         .flex_shrink(0.0)
         .bg(palette.bg_canvas)
         .border_b(px(0.5))
         .border_color(palette.mobile_border)
-        .px(px(16.0))
+        .ps(px(EXPLORER_TABS_PAD), env.dir)
+        .pe(px(tabs_end_inset(state)), env.dir)
         .gap(px(EXPLORER_TAB_GAP));
     for (id, title, target) in tabs(state) {
         let selected = &target == crate::explorer_model::current_target(state);
@@ -77,7 +95,7 @@ pub(super) fn render_tabs(
             .id(id)
             .snapshot(ui::snap_id!("{id}"), Some("mobile.shell.root"))
             .relative()
-            .flex_shrink(0.0)
+            .min_w(px(0.0))
             .h(relative(1.0))
             .flex()
             .items_center()
@@ -88,12 +106,15 @@ pub(super) fn render_tabs(
                 palette.tab_default
             })
             .child(a11y_bounds_probe(id, env.a11y_bounds.clone()))
-            .child(title)
+            .child(div().min_w(px(0.0)).truncate().child(title))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.state
                     .navigate_target(target.clone(), Origin::Direct(DirectKind::AllDocs));
                 cx.notify();
             }));
+        if !crate::explorer_model::tab_shrinks(title) {
+            tab = tab.flex_shrink(0.0);
+        }
         if selected {
             tab = tab.font_weight(ui::FontWeight::SEMIBOLD).child(
                 div()
@@ -106,6 +127,9 @@ pub(super) fn render_tabs(
             );
         }
         row = row.child(tab);
+    }
+    if crate::explorer_model::current_target(state) == &NavTarget::AllDocs {
+        row = row.child(docs_more_button(env, cx));
     }
     row
 }
@@ -348,9 +372,7 @@ impl MobileAppState {
     }
 }
 
-pub(crate) fn menu_actions(
-    state: &MobileAppState,
-) -> [(&'static str, &'static str, ui_tokens::IconDef); 3] {
+pub(crate) fn menu_actions(state: &MobileAppState) -> [MenuItem; 3] {
     let locale = state.locale();
     let starred = state
         .home
@@ -385,8 +407,14 @@ pub(crate) fn menu_actions(
     ]
 }
 
+/// Menu item: accessibility ID, label, and icon.
+pub(crate) type MenuItem = (&'static str, &'static str, ui_tokens::IconDef);
+
+/// The rows of a menu sheet: `MENU_TRASH` is a danger row after a group separator, and each
+/// tap calls `perform` with the item ID.
 pub(super) fn render_menu(
-    state: &MobileAppState,
+    items: &[MenuItem],
+    perform: fn(&mut MobileShellView, &str, f64) -> bool,
     env: ExplorerEnv<'_>,
     accepts_input: bool,
     cx: &mut Context<MobileShellView>,
@@ -401,7 +429,7 @@ pub(super) fn render_menu(
         .flex()
         .flex_col()
         .overflow_hidden();
-    for (idx, (id, label, icon)) in menu_actions(state).into_iter().enumerate() {
+    for (idx, &(id, label, icon)) in items.iter().enumerate() {
         if id == MENU_TRASH {
             list = list.child(
                 div()
@@ -465,7 +493,7 @@ pub(super) fn render_menu(
         if accepts_input {
             row = row.on_click(cx.listener(move |this, _, _, cx| {
                 let now = this.now_ms(cx);
-                this.perform_explorer_menu_action(id, now);
+                perform(this, id, now);
                 cx.notify();
             }));
         }
@@ -665,6 +693,67 @@ impl MobileShellView {
                 _ => {}
             }
         }
+    }
+}
+
+/// Accessibility and snapshot ID of the `⋯` of the `Docs` tab.
+pub(crate) const DOCS_MORE_BTN: &str = "mobile.explorer.more_btn";
+/// End inset of the 44 px target, so its 20 px icon sits 18 px from the end edge as the 24 px
+/// `IconButton` at the end of the 16 px padding of the header does.
+pub(crate) const DOCS_MORE_BTN_INSET_E: f32 = 6.0;
+/// Accessibility and snapshot ID of `Trash` in the `Docs` menu.
+pub(crate) const DOCS_MENU_TRASH: &str = "mobile.sheet.explorer_menu.trash";
+
+/// The `⋯` of the `Docs` tab, at the end of the `AllDocsHeader` (a 20 px `IconButton` 16 px
+/// from the end edge, in a 44 px target).
+pub(super) fn docs_more_button(
+    env: ExplorerEnv<'_>,
+    cx: &mut Context<MobileShellView>,
+) -> impl IntoElement {
+    div()
+        .id(DOCS_MORE_BTN)
+        .snapshot(ui::snap_id!("{DOCS_MORE_BTN}"), Some("mobile.shell.root"))
+        .absolute()
+        .top(px(0.0))
+        .inset_e(px(DOCS_MORE_BTN_INSET_E), env.dir)
+        .size(px(44.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(cx.listener(|this, _, _, cx| {
+            let now = this.now_ms(cx);
+            this.state
+                .open_sheet_from(MobileSheet::ExplorerMenu, Some(DOCS_MORE_BTN), now);
+            cx.notify();
+        }))
+        .child(a11y_bounds_probe(DOCS_MORE_BTN, env.a11y_bounds.clone()))
+        .child(
+            svg()
+                .data(icons::MORE_HORIZONTAL.svg.as_bytes())
+                .size(px(20.0))
+                .text_color(env.palette.icon_primary),
+        )
+}
+
+/// The items of the `Docs` menu.
+pub(crate) fn docs_menu_actions(locale: Locale) -> [MenuItem; 1] {
+    [(
+        DOCS_MENU_TRASH,
+        Key::MobileShellTrash.t(locale),
+        icons::DELETE,
+    )]
+}
+
+impl MobileShellView {
+    /// Run the `Docs` menu item `id`: `Trash` closes the menu and opens the trash list.
+    pub(crate) fn perform_docs_menu_action(&mut self, id: &str, now: f64) -> bool {
+        if self.state.active_sheet != MobileSheet::ExplorerMenu || id != DOCS_MENU_TRASH {
+            return false;
+        }
+        self.state.close_sheet(now);
+        self.state
+            .navigate_target(NavTarget::Trash, Origin::Direct(DirectKind::AllDocs));
+        true
     }
 }
 

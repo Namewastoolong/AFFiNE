@@ -154,7 +154,7 @@ pub(super) fn perform_sheet_a11y_action(
             }
             false
         }
-        MobileSheet::ExplorerDocActions | MobileSheet::Export => false,
+        MobileSheet::ExplorerDocActions | MobileSheet::ExplorerMenu | MobileSheet::Export => false,
         MobileSheet::DocActions => {
             let ws_id = state.active_workspace_id().to_string();
             let Some(doc_id) = state.page_doc_id().map(str::to_string) else {

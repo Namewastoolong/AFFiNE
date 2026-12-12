@@ -438,18 +438,31 @@ pub(super) fn render_active_sheet(
                 ),
             );
         }
-        MobileSheet::ExplorerDocActions => {
-            content = content.child(super::explorer_cards::render_menu(
-                state,
-                super::explorer_rows::ExplorerEnv {
-                    palette,
-                    dir,
-                    locale,
-                    a11y_bounds,
-                },
-                accepts_input,
-                cx,
-            ));
+        MobileSheet::ExplorerDocActions | MobileSheet::ExplorerMenu => {
+            use super::explorer_cards::{docs_menu_actions, menu_actions, render_menu};
+            let env = super::explorer_rows::ExplorerEnv {
+                palette,
+                dir,
+                locale,
+                a11y_bounds,
+            };
+            content = content.child(if sheet_kind == MobileSheet::ExplorerMenu {
+                render_menu(
+                    &docs_menu_actions(locale),
+                    MobileShellView::perform_docs_menu_action,
+                    env,
+                    accepts_input,
+                    cx,
+                )
+            } else {
+                render_menu(
+                    &menu_actions(state),
+                    MobileShellView::perform_explorer_menu_action,
+                    env,
+                    accepts_input,
+                    cx,
+                )
+            });
         }
         MobileSheet::DocActions => {
             content = content.child(super::sheet_actions::render_doc_actions_content(

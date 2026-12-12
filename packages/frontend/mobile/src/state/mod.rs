@@ -159,6 +159,8 @@ pub enum MobileSheet {
     WorkspaceSelector,
     DocActions,
     ExplorerDocActions,
+    /// The `⋯` menu of the `Docs` tab.
+    ExplorerMenu,
     LocationAndTrail,
     ConfirmDeleteDoc,
     ConfirmTrashDoc,
@@ -191,6 +193,7 @@ impl MobileSheet {
             Self::ExplorerDocActions | Self::DocActions => {
                 Key::MobileShellDocActionsTitle.t(locale)
             }
+            Self::ExplorerMenu => Key::MobileShellMoreActions.t(locale),
             Self::LocationAndTrail => Key::MobileShellLocationTrailTitle.t(locale),
             Self::ConfirmDeleteDoc => Key::MobileShellConfirmDeleteTitle.t(locale),
             Self::ConfirmTrashDoc => Key::MobileShellConfirmTrashTitle.t(locale),

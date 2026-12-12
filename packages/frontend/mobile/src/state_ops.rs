@@ -412,18 +412,6 @@ impl MobileAppState {
         true
     }
 
-    /// Toggle collapse/expand state for a folder in Explorer.
-    pub fn toggle_folder_collapsed(&mut self, folder_id: &str) -> bool {
-        let ws = self.active_workspace_mut();
-        if ws.collapsed_folders.contains(folder_id) {
-            ws.collapsed_folders.remove(folder_id);
-            false
-        } else {
-            ws.collapsed_folders.insert(folder_id.to_string());
-            true
-        }
-    }
-
     /// Create a new folder under `parent_id` (or root) and bump `folder_revision`.
     pub fn create_folder(&mut self, parent_id: Option<&str>, name: &str) -> String {
         if self.active_workspace_read_only() {
@@ -504,9 +492,6 @@ impl MobileAppState {
                     .is_some_and(|pid| folders.contains(pid))
         });
         if ws.folder_rows.len() != before {
-            for fid in &folders {
-                ws.collapsed_folders.remove(fid);
-            }
             ws.folder_revision += 1;
             true
         } else {

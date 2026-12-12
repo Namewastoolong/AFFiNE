@@ -148,7 +148,7 @@ fn home_explorer_search_workspace_selector_and_page_frames_mount_visible_rows_wi
             (
                 "explorer",
                 Box::new(|s| s.switch_tab(MobileTab::Explorer, 0.0)),
-                RouteKind::Explorer(2),
+                RouteKind::Explorer(1),
                 true,
             ),
             (

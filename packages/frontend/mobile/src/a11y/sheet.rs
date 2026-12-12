@@ -267,6 +267,14 @@ pub(super) fn insert_sheet_a11y_nodes(
                     .collect(),
             );
         }
+        MobileSheet::ExplorerMenu => {
+            cols.push(
+                crate::views::explorer_cards::docs_menu_actions(locale)
+                    .into_iter()
+                    .map(|(id, label, _)| (id.to_string(), label.to_string(), false, 44.0))
+                    .collect(),
+            );
+        }
         MobileSheet::DocActions => {
             let doc_id = state.page_doc_id().unwrap_or_default().to_string();
             let view_mode = state.page_view_mode(&doc_id);

@@ -90,6 +90,24 @@ impl TestApp {
             .expect("read shell")
     }
 
+    /// Open the folder list of `folder_id`, as Home and the `Doc Info` path do: the `Docs` tab
+    /// lists no folders.
+    fn open_folder(&self, folder_id: &str) {
+        self.app
+            .update(|cx| {
+                self.window_handle.update(cx, |v, _, cx| {
+                    v.state.navigate_target(
+                        NavTarget::Folder(folder_id.to_string()),
+                        Origin::Direct(DirectKind::AllDocs),
+                    );
+                    cx.notify();
+                })
+            })
+            .expect("open folder");
+        self.platform.run_until_parked();
+        self.headless_win.request_frame();
+    }
+
     fn has_element(&self, id: &str) -> bool {
         self.headless_win.request_frame();
         self.app
@@ -242,7 +260,7 @@ fn workspace_switch_isolates_docs_backlinks_and_back_stack() {
 fn explorer_drilldown_and_breadcrumb_folder_navigation_roundtrip() {
     let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.tab.explorer");
-    t.click_id("mobile.explorer.folder.f-eng");
+    t.open_folder("f-eng");
     t.click_id("mobile.explorer.folder.f-mobile");
     t.click_id("mobile.explorer.doc.14:ws-mobile-rustdoc-arch");
 
@@ -542,7 +560,7 @@ fn compact_landscape_location_sheet_keeps_owner_locations_and_use_trail_reachabl
 fn explorer_drilldown_back_pops_history_with_dynamic_parent_label() {
     let t = TestApp::launch(390, 844, Locale::En);
     t.click_id("mobile.tab.explorer");
-    t.click_id("mobile.explorer.folder.f-eng");
+    t.open_folder("f-eng");
     t.click_id("mobile.explorer.folder.f-mobile");
 
     let (len_at_mobile, back_name_at_mobile) = t
@@ -948,7 +966,7 @@ fn create_doc_from_home_explorer_root_and_folder_opens_with_expected_origin() {
     );
 
     // 3. Drill into folder `f-eng` and click `+` -> creates doc mounted in `f-eng` with valid fractional index.
-    t.click_id("mobile.explorer.folder.f-eng");
+    t.open_folder("f-eng");
     t.click_id("mobile.explorer.new_doc_btn");
     let (route2, origin2, folder_index) = t
         .app
@@ -1188,7 +1206,8 @@ fn trashed_doc_supports_restore_ready_backlinks_two_step_delete_and_history_purg
     //    and rejects late/stale delete or restore calls on non-trashed or wrong-workspace docs.
     let t1 = TestApp::launch(390, 844, Locale::En);
     t1.click_id("mobile.tab.explorer");
-    t1.click_id("mobile.explorer.trash");
+    t1.click_id("mobile.explorer.more_btn");
+    t1.click_id("mobile.sheet.explorer_menu.trash");
     t1.click_id("mobile.explorer.doc.14:ws-mobile-rustdoc-trash");
     t1.click_id("mobile.page.trash_restore_btn.14:ws-mobile-rustdoc-trash");
     let (route_after_restore, still_trashed, has_banner, arch_bl_ready, arch_bl_len) = t1

@@ -10,28 +10,14 @@ use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 
 use crate::{
     explorer_model::{
-        EXPLORER_CARD_GAP, EXPLORER_TAB_GAP, EXPLORER_TABS_H, ExplorerRow, LIST_ROW_H, LIST_TOP,
-        RootGeometry, RowAction, current_target, explorer_model, row_window,
+        DOCS_PAD_X, DOCS_PAD_Y, EXPLORER_CARD_GAP, EXPLORER_TAB_GAP, EXPLORER_TABS_H, LIST_ROW_H,
+        LIST_TOP, RowAction, current_target, explorer_model, row_window, tab_label_w, tab_shrinks,
     },
-    state::MobileAppState,
+    state::{MobileAppState, MobileSheet},
+    views::explorer_cards::{DOCS_MORE_BTN, DOCS_MORE_BTN_INSET_E, EXPLORER_TABS_PAD},
 };
 
 use super::SafeAreaMetrics;
-
-/// Estimated width of a 17 px tab label: the view replaces it with the laid-out bounds.
-fn tab_label_w(label: &str, selected: bool) -> f32 {
-    let narrow = if selected { 9.0 } else { 8.5 };
-    label
-        .chars()
-        .map(|ch| {
-            if u32::from(ch) >= 0x2E80 {
-                17.0
-            } else {
-                narrow
-            }
-        })
-        .sum()
-}
 
 /// Publish visible Explorer controls (drill-down back button and list rows) into `main_children`.
 pub(super) fn insert_explorer_a11y_nodes(
@@ -53,10 +39,37 @@ pub(super) fn insert_explorer_a11y_nodes(
     let (avail_h, max_scroll) = model.scroll_metrics(effective_h);
     let header_h = model.header_h();
     if model.tabs {
-        let mut offset = 16.0;
-        for (id, label, target) in crate::views::explorer_cards::tabs(state) {
+        let tabs = crate::views::explorer_cards::tabs(state);
+        let widths = tabs
+            .each_ref()
+            .map(|(_, label, target)| tab_label_w(label, current_target(state) == target));
+        // Long tabs share the shortfall of a narrow bar in proportion to their widths, as the
+        // view lays them out; short tabs keep their width.
+        let room = content_w
+            - EXPLORER_TABS_PAD
+            - crate::views::explorer_cards::tabs_end_inset(state)
+            - EXPLORER_TAB_GAP * (tabs.len() - 1) as f32;
+        let (mut kept, mut shrinking) = (0.0_f32, 0.0_f32);
+        for ((_, label, _), width) in tabs.iter().zip(widths) {
+            if tab_shrinks(label) {
+                shrinking += width;
+            } else {
+                kept += width;
+            }
+        }
+        let scale = if kept + shrinking > room && shrinking > 0.0 {
+            ((room - kept) / shrinking).max(0.0)
+        } else {
+            1.0
+        };
+        let mut offset = EXPLORER_TABS_PAD;
+        for ((id, label, target), width) in tabs.into_iter().zip(widths) {
             let selected = current_target(state) == &target;
-            let width = tab_label_w(label, selected);
+            let width = if tab_shrinks(label) {
+                width * scale
+            } else {
+                width
+            };
             nodes.insert(
                 id.to_string(),
                 AccessibilityNode {
@@ -85,6 +98,36 @@ pub(super) fn insert_explorer_a11y_nodes(
             );
             main_children.push(id.to_string());
             offset += width + EXPLORER_TAB_GAP;
+        }
+        if current_target(state) == &NavTarget::AllDocs {
+            let inset = DOCS_MORE_BTN_INSET_E + 44.0;
+            nodes.insert(
+                DOCS_MORE_BTN.to_string(),
+                AccessibilityNode {
+                    id: DOCS_MORE_BTN.to_string(),
+                    role: AccessibilityRole::Button,
+                    name: Key::MobileShellMoreActions.t(locale).to_string(),
+                    value: None,
+                    state: AccessibilityState {
+                        expanded: Some(state.active_sheet == MobileSheet::ExplorerMenu),
+                        ..AccessibilityState::default()
+                    },
+                    focused: false,
+                    bounds: AccessibilityBounds {
+                        x: content_left
+                            + if is_rtl {
+                                DOCS_MORE_BTN_INSET_E
+                            } else {
+                                content_w - inset
+                            },
+                        y: safe_top,
+                        width: 44.0,
+                        height: EXPLORER_TABS_H,
+                    },
+                    children: Vec::new(),
+                },
+            );
+            main_children.push(DOCS_MORE_BTN.to_string());
         }
     }
 
@@ -154,50 +197,14 @@ pub(super) fn insert_explorer_a11y_nodes(
         height: h,
     };
     if model.is_root {
-        let g = RootGeometry::new(effective_h, model.folders.len(), model.cards_height());
         let scroll = clamped_scroll;
-        let mut publish =
-            |id: &str, name: &str, count: Option<usize>, top_in_content: f32, h: f32| {
-                let vis_top = top_in_content - clamped_scroll;
-                if vis_top < -1.0 || vis_top + h > avail_h + 1.0 {
-                    return;
-                }
-                push_explorer_row(
-                    nodes,
-                    &mut viewport_children,
-                    id,
-                    name,
-                    count,
-                    row_bounds(vis_top, h),
-                );
-            };
-        publish_window(
-            &model.folders,
-            g.row_h,
-            g.folder_top,
-            scroll,
-            avail_h,
-            &mut publish,
-        );
-        publish(
-            "mobile.explorer.trash",
-            Key::MobileShellTrash.t(locale),
-            Some(model.trash_count),
-            g.org_top,
-            g.row_h,
-        );
-        let docs_w = if g.compact {
-            (content_w - 2.0 * g.pad - 20.0) / 3.0
-        } else {
-            content_w - 2.0 * g.pad
-        };
-        let width = ((docs_w - EXPLORER_CARD_GAP) / 2.0).max(1.0);
+        let width = ((content_w - 2.0 * DOCS_PAD_X - EXPLORER_CARD_GAP) / 2.0).max(1.0);
         let mut cards: Vec<_> = model
-            .cards_in_view(scroll - g.docs_top, avail_h, 0.0)
+            .cards_in_view(scroll - DOCS_PAD_Y, avail_h, 0.0)
             .collect();
         cards.sort_by_key(|(_, card)| card.index);
         for (col, card) in cards {
-            let y = g.docs_top + card.top - scroll;
+            let y = DOCS_PAD_Y + card.top - scroll;
             let clip = |top: f32, height: f32| {
                 let visible_top = top.max(0.0);
                 let visible_height = (top + height).min(avail_h) - visible_top;
@@ -208,13 +215,7 @@ pub(super) fn insert_explorer_a11y_nodes(
                 continue;
             };
             let row = &model.rows[card.index];
-            let offset = g.pad
-                + col as f32 * (width + EXPLORER_CARD_GAP)
-                + if g.compact {
-                    2.0 * (docs_w + 10.0)
-                } else {
-                    0.0
-                };
+            let offset = DOCS_PAD_X + col as f32 * (width + EXPLORER_CARD_GAP);
             let x = content_left
                 + if is_rtl {
                     content_w - offset - width
@@ -386,34 +387,6 @@ fn push_explorer_row(
         },
     );
     viewport_children.push(id.to_string());
-}
-
-fn publish_window(
-    rows: &[ExplorerRow],
-    row_h: f32,
-    list_top: f32,
-    scroll_y: f32,
-    avail_h: f32,
-    publish: &mut impl FnMut(&str, &str, Option<usize>, f32, f32),
-) {
-    let window = row_window(rows.len(), row_h, list_top, scroll_y, avail_h);
-    for idx in window.visible_range {
-        let row = &rows[idx];
-        let count = matches!(
-            row.action,
-            crate::explorer_model::RowAction::Navigate(
-                NavTarget::Collection(_) | NavTarget::Tag(_)
-            )
-        )
-        .then_some(row.count);
-        publish(
-            &row.id,
-            &row.label,
-            count,
-            list_top + (idx as f32) * row_h,
-            row_h,
-        );
-    }
 }
 
 /// Compute `(avail_h, max_scroll)` for the active Explorer sub-view matching visual layout.

@@ -1,8 +1,6 @@
 //! Deterministic showcase state factory with two fully isolated workspaces for offline
 //! verification, interactive integration tests, and offscreen gallery rendering.
 
-use std::collections::BTreeSet;
-
 use affine_client::{
     DirectKind, FolderForestCache, LinkGraph, NavHistory, NavTarget, Origin, Scope,
     WeightedSearchEngine, WorkspaceSyncStatus,
@@ -260,7 +258,6 @@ fn build_primary_workspace(locale: Locale, today_date: &str) -> WorkspaceData {
         catalog_read_only: false,
         doc_roles: Default::default(),
         sync_status: WorkspaceSyncStatus::Offline,
-        collapsed_folders: BTreeSet::new(),
         doc_crdt_updates: std::collections::BTreeMap::new(),
         local_blobs: std::collections::BTreeMap::new(),
         store_backed: false,
@@ -393,7 +390,6 @@ fn build_personal_workspace(locale: Locale) -> WorkspaceData {
         catalog_read_only: false,
         doc_roles: Default::default(),
         sync_status: WorkspaceSyncStatus::Offline,
-        collapsed_folders: BTreeSet::new(),
         doc_crdt_updates: std::collections::BTreeMap::new(),
         local_blobs: std::collections::BTreeMap::new(),
         store_backed: false,

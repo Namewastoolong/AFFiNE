@@ -243,6 +243,7 @@ pub(crate) const fn sheet_label(sheet: MobileSheet) -> &'static str {
         MobileSheet::WorkspaceSelector => "workspace_selector",
         MobileSheet::DocActions => "doc_actions",
         MobileSheet::ExplorerDocActions => "explorer_doc_actions",
+        MobileSheet::ExplorerMenu => "explorer_menu",
         MobileSheet::LocationAndTrail => "location_and_trail",
         MobileSheet::ConfirmDeleteDoc => "confirm_delete_doc",
         MobileSheet::ConfirmTrashDoc => "confirm_trash_doc",

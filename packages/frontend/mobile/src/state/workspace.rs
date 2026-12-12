@@ -192,7 +192,6 @@ pub struct WorkspaceData {
     pub(crate) catalog_read_only: bool,
     pub(crate) doc_roles: BTreeMap<String, DocRole>,
     pub sync_status: WorkspaceSyncStatus,
-    pub collapsed_folders: BTreeSet<String>,
     /// Authoritative Yjs V1 CRDT state bytes per document id (single persistence/reload source of truth).
     pub(crate) doc_crdt_updates: BTreeMap<String, Vec<u8>>,
     /// Bytes of media that the shell imported, by blob key, until a store keeps them.
@@ -256,7 +255,6 @@ impl WorkspaceData {
             catalog_read_only: false,
             doc_roles: BTreeMap::new(),
             sync_status: WorkspaceSyncStatus::Offline,
-            collapsed_folders: BTreeSet::new(),
             doc_crdt_updates: BTreeMap::new(),
             local_blobs: BTreeMap::new(),
             store_backed: false,

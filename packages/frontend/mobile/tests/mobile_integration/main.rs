@@ -7,6 +7,7 @@ mod contributed_actions;
 mod discussion_shell;
 mod doc_display;
 mod doc_info_cells;
+mod docs_menu;
 mod export_png;
 #[cfg(not(target_family = "wasm"))]
 mod host_sync_bridge;

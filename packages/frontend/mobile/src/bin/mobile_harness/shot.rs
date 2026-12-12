@@ -125,6 +125,7 @@ fn parse_sheet(name: &str) -> Result<(MobileSheet, bool)> {
         "workspaceselector" => (MobileSheet::WorkspaceSelector, false),
         "docactions" => (MobileSheet::DocActions, true),
         "explorerdocactions" => (MobileSheet::ExplorerDocActions, false),
+        "explorermenu" => (MobileSheet::ExplorerMenu, false),
         "locationandtrail" => (MobileSheet::LocationAndTrail, true),
         "confirmdeletedoc" => (MobileSheet::ConfirmDeleteDoc, true),
         "confirmtrashdoc" => (MobileSheet::ConfirmTrashDoc, true),

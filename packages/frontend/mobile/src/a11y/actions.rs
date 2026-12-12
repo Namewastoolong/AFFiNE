@@ -597,8 +597,12 @@ pub(crate) fn perform_a11y_action_with_layout(
             );
             true
         }
-        "mobile.explorer.trash" => {
-            state.navigate_target(NavTarget::Trash, Origin::Direct(DirectKind::AllDocs));
+        crate::views::explorer_cards::DOCS_MORE_BTN => {
+            state.open_sheet_from(
+                MobileSheet::ExplorerMenu,
+                Some(crate::views::explorer_cards::DOCS_MORE_BTN),
+                now_ms,
+            );
             true
         }
         _ if node_id.starts_with("mobile.explorer.card_menu.mobile.explorer.doc.") => {

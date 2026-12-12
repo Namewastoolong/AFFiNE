@@ -1,5 +1,5 @@
-//! Mobile `Explorer` (`All Docs`) tab with true pre-order DFS folder hierarchy and
-//! drill-down sub-views for `Folder`, `Collection`, `Tag`, and `Trash`.
+//! Mobile `Explorer` (`All Docs`) tab: the `Docs` cards and the drill-down sub-views for
+//! `Folder`, `Collection`, `Tag`, and `Trash`.
 //!
 //! Every list mounts only the rows inside the scroll viewport plus a small overscan; spacers
 //! stand in for the rest so the content height and the pixels stay the same.
@@ -17,8 +17,8 @@ use ui_tokens::icons;
 
 use crate::{
     explorer_model::{
-        ExplorerModel, ExplorerRow, LIST_ROW_H, LIST_TOP, RootGeometry, RowAction, explorer_model,
-        fully_visible, row_window,
+        DOCS_PAD_X, DOCS_PAD_Y, ExplorerModel, ExplorerRow, LIST_ROW_H, LIST_TOP, RowAction,
+        explorer_model, fully_visible, row_window,
     },
     home_model::HomeDocIcon,
     state::MobileAppState,
@@ -27,10 +27,7 @@ use crate::{
 use super::{
     A11yBoundsMap, MobileFlexExt, MobilePalette, MobileShellView, a11y_bounds_probe,
     explorer_cards::{render_cards, render_tabs},
-    explorer_rows::{
-        ExplorerEnv, drilldown_header, explorer_doc_row, explorer_meta_row,
-        explorer_scroll_viewport,
-    },
+    explorer_rows::{ExplorerEnv, drilldown_header, explorer_doc_row, explorer_scroll_viewport},
     row_dir,
 };
 
@@ -82,7 +79,7 @@ pub(super) fn render_explorer(
         .into_any_element()
     };
     let inner = if model.is_root {
-        render_root(state, &model, viewport_h, vp, env, &mut mounted, cx)
+        render_root(state, &model, vp, env, &mut mounted, cx)
     } else {
         render_drilldown(state, &model, &target, vp, env, &mut mounted, cx)
     };
@@ -136,12 +133,8 @@ fn mount_window(
     card
 }
 
-#[allow(clippy::too_many_arguments)]
 fn folder_row(
     row: &ExplorerRow,
-    row_h: f32,
-    indent: f32,
-    clip: bool,
     publish_visible: bool,
     top_border: bool,
     env: ExplorerEnv<'_>,
@@ -156,15 +149,11 @@ fn folder_row(
         .id(row.id.clone())
         .relative()
         .w_full()
-        .h(px(row_h))
+        .h(px(LIST_ROW_H))
         .flex_shrink(0.0)
         .gap(px(10.0))
-        .ps(px(indent), dir)
-        .pe(px(14.0), dir);
-    if clip {
-        el = el.overflow_hidden();
-    }
-    let mut el = el
+        .ps(px(14.0), dir)
+        .pe(px(14.0), dir)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.state.navigate_target(
                 NavTarget::Folder(folder_id.to_string()),
@@ -384,103 +373,56 @@ fn doc_row(
     .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The empty card of a list without rows.
+fn empty_list(text: &'static str, env: ExplorerEnv<'_>) -> ui::AnyElement {
+    let palette = env.palette;
+    div()
+        .w_full()
+        .p(px(16.0))
+        .child(
+            div()
+                .w_full()
+                .p(px(16.0))
+                .rounded(px(12.0))
+                .bg(palette.bg_surface)
+                .border_1()
+                .border_color(palette.border)
+                .text_size(px(13.0))
+                .text_color(palette.text_secondary)
+                .align_start_for(env.dir)
+                .child(text),
+        )
+        .into_any_element()
+}
+
+/// The `Docs` tab: the cards of the documents, `DOCS_PAD_Y` below the header and
+/// `DOCS_PAD_X` from the edges, as the mobile `DocsExplorer` masonry places them.
 fn render_root(
     state: &MobileAppState,
     model: &ExplorerModel,
-    viewport_h: f32,
     vp: Viewport,
     env: ExplorerEnv<'_>,
     mounted: &mut usize,
     cx: &mut Context<MobileShellView>,
 ) -> ui::AnyElement {
-    let (palette, dir, locale) = (env.palette, env.dir, env.locale);
-    let g = RootGeometry::new(viewport_h, model.folders.len(), model.cards_height());
-    let row_h = g.row_h;
-    let is_visible = |top: f32, h: f32| fully_visible(top, h, vp.scroll_y, vp.avail_h);
-
-    let folder_window = row_window(
-        model.folders.len(),
-        row_h,
-        g.folder_top,
-        vp.scroll_y,
-        vp.avail_h,
-    );
-    let folder_card = mount_window(
-        list_card(palette),
-        &model.folders,
-        &folder_window,
-        mounted,
-        |idx, row| {
-            let indent = 14.0 + (row.depth.min(6) as f32) * 16.0;
-            let publish = is_visible(g.folder_top + (idx as f32) * row_h, row_h);
-            folder_row(row, row_h, indent, true, publish, idx > 0, env, cx)
-        },
-    );
-
-    let trash_card = list_card(palette).child(explorer_meta_row(
-        "mobile.explorer.trash",
-        Key::MobileShellTrash.t(locale),
-        model.trash_count,
-        NavTarget::Trash,
-        row_h,
-        is_visible(g.org_top, row_h),
-        env,
-        false,
-        cx,
-    ));
-
-    let docs_card_opt = (!model.rows.is_empty()).then(|| {
-        render_cards(
+    if model.rows.is_empty() {
+        return empty_list(Key::MobileShellEmptyListLabel.t(env.locale), env);
+    }
+    div()
+        .w_full()
+        .px(px(DOCS_PAD_X))
+        .py(px(DOCS_PAD_Y))
+        .child(render_cards(
             state,
             model,
             vp.scroll_y,
             vp.avail_h,
-            g.docs_top,
+            DOCS_PAD_Y,
             env,
             mounted,
             cx,
-        )
-    });
-
-    let heading = |label: &'static str| {
-        div()
-            .w_full()
-            .h(px(g.heading_h))
-            .text_size(px(12.0))
-            .text_color(palette.text_secondary)
-            .align_start_for(dir)
-            .child(label)
-    };
-    if g.compact {
-        let mut row = row_dir(dir)
-            .w_full()
-            .p(px(g.pad))
-            .gap(px(10.0))
-            .items_start()
-            .child(div().flex_1().min_w(px(0.0)).child(folder_card))
-            .child(div().flex_1().min_w(px(0.0)).child(trash_card));
-        if let Some(docs_card) = docs_card_opt {
-            row = row.child(div().flex_1().min_w(px(0.0)).child(docs_card));
-        }
-        row.into_any_element()
-    } else {
-        let mut col = div()
-            .w_full()
-            .p(px(g.pad))
-            .flex()
-            .flex_col()
-            .gap(px(g.gap))
-            .child(heading(Key::MobileShellFolders.t(locale)))
-            .child(folder_card)
-            .child(trash_card);
-        if let Some(docs_card) = docs_card_opt {
-            col = col
-                .child(heading(Key::MobileShellDocumentsHeading.t(locale)))
-                .child(docs_card);
-        }
-        col.into_any_element()
-    }
+        ))
+        .into_any_element()
 }
 
 fn render_drilldown(
@@ -494,28 +436,14 @@ fn render_drilldown(
 ) -> ui::AnyElement {
     let (palette, locale) = (env.palette, env.locale);
     if model.rows.is_empty() {
-        let empty_text = if matches!(target, NavTarget::Trash) {
-            Key::MobileShellEmptyTrashLabel.t(locale)
-        } else {
-            Key::MobileShellEmptyListLabel.t(locale)
-        };
-        return div()
-            .w_full()
-            .p(px(16.0))
-            .child(
-                div()
-                    .w_full()
-                    .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(palette.bg_surface)
-                    .border_1()
-                    .border_color(palette.border)
-                    .text_size(px(13.0))
-                    .text_color(palette.text_secondary)
-                    .align_start_for(env.dir)
-                    .child(empty_text),
-            )
-            .into_any_element();
+        return empty_list(
+            if matches!(target, NavTarget::Trash) {
+                Key::MobileShellEmptyTrashLabel.t(locale)
+            } else {
+                Key::MobileShellEmptyListLabel.t(locale)
+            },
+            env,
+        );
     }
     let window = row_window(
         model.rows.len(),
@@ -537,9 +465,7 @@ fn render_drilldown(
                 vp.avail_h,
             );
             match row.action {
-                RowAction::Folder(_) => {
-                    folder_row(row, LIST_ROW_H, 14.0, false, publish, idx > 0, env, cx)
-                }
+                RowAction::Folder(_) => folder_row(row, publish, idx > 0, env, cx),
                 RowAction::Doc(_) => doc_row(state, row, LIST_ROW_H, publish, idx > 0, env, cx),
                 RowAction::Navigate(_) => index_row(state, row, publish, idx > 0, env, cx),
             }
