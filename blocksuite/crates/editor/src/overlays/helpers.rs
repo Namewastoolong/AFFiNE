@@ -494,6 +494,16 @@ impl Overlays {
         self.drag.as_ref().map(|drag| drag.block_id.as_str())
     }
 
+    /// Clear the editor's landing and scroll targets while the host owns the pointer.
+    /// The next move in the editor recomputes both for the same block drag.
+    pub fn suspend_block_drop(&mut self) {
+        if let Some(drag) = self.drag.as_mut() {
+            drag.slot = None;
+            drag.pointer_screen = None;
+            self.drop_indicator_motion = None;
+        }
+    }
+
     /// Where the dragged block would land.
     pub fn tree_drop_target(&self) -> Option<&super::TreeDropTarget> {
         self.drag.as_ref()?.slot.as_ref()

@@ -199,6 +199,8 @@ pub(crate) struct DesktopDragSession {
     pub(crate) split_area: Option<Bounds<Pixels>>,
     /// The pane whose editor takes the drop when no shell target does.
     pub(crate) editor: Option<PaneId>,
+    /// A block drag paused until its pointer leaves the split edge or is released there.
+    suspended_editor: Option<Entity<playground::PlaygroundView>>,
     /// The tab strip drives a drag of an app tab with its own window listener.
     external: bool,
     /// The pointer of an app tab drag is inside the tab strip.
@@ -220,6 +222,7 @@ impl DesktopDragSession {
             target: None,
             split_area: None,
             editor: None,
+            suspended_editor: None,
             external: false,
             in_strip: false,
             hover: None,
@@ -377,6 +380,7 @@ impl DesktopShellView {
         session.editor = None;
         session.hover = None;
         session.hover_task = None;
+        self.finish_suspended_editor_drag(cx);
         self.dnd.preview.update(cx, |preview, cx| preview.hide(cx));
         cx.notify();
         true
@@ -397,6 +401,7 @@ impl DesktopShellView {
 
     /// Clear the drag at the end of the gesture.
     fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.finish_suspended_editor_drag(cx);
         self.dnd.next_generation();
         if self.dnd.session.take().is_some_and(|s| s.active) {
             self.dnd.preview.update(cx, |preview, cx| preview.hide(cx));
@@ -416,8 +421,16 @@ impl DesktopShellView {
             self.end_drag(cx);
             return false;
         }
-        if self.dnd.session.is_none() && event.pressed_button == Some(MouseButton::Left) {
-            return self.adopt_editor_drag(event.position, window, cx);
+        if event.pressed_button == Some(MouseButton::Left) {
+            if self.dnd.session.is_none() {
+                return self.adopt_editor_drag(event.position, window, cx);
+            }
+            if self
+                .return_editor_drag(event.position, window, cx)
+                .is_some()
+            {
+                return false;
+            }
         }
         let Some(session) = self.dnd.session.as_mut().filter(|s| !s.external) else {
             return false;
@@ -457,6 +470,17 @@ impl DesktopShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.dnd.session.is_none() {
+            if cx.has_active_drag() || !self.adopt_editor_drag(event.position, window, cx) {
+                return false;
+            }
+        } else if let Some(editor) = self.return_editor_drag(event.position, window, cx) {
+            // The editor's release uses the slot from its last pointer move.
+            editor.update(cx, |view, cx| {
+                view.resume_block_drag(event.position, window, cx);
+            });
+            return false;
+        }
         let Some(session) = self.dnd.session.as_mut().filter(|s| !s.external) else {
             return false;
         };
@@ -600,6 +624,10 @@ impl DesktopShellView {
                 block_id,
             } => session.source.doc_id().is_some_and(|doc| {
                 self.editor_card_is_live((*pane, source_doc, block_id), doc, cx)
+                    && session.suspended_editor.as_ref().is_none_or(|editor| {
+                        self.editor_host.pane_entity(*pane).as_ref() == Some(editor)
+                            && editor.read(cx).overlays().dragged_block().is_some()
+                    })
             }),
             DragOrigin::Favorite(_) | DragOrigin::List => true,
         };
@@ -627,13 +655,14 @@ impl DesktopShellView {
             .then(|| self.dnd.hits.target_at(session.pointer))
             .flatten()
             .filter(|target| {
-                dispatch::plan(
-                    &session.source,
-                    target,
-                    &self.state,
-                    self.is_workspace_readonly(),
-                )
-                .is_some()
+                (session.suspended_editor.is_none() || target.split.is_some())
+                    && dispatch::plan(
+                        &session.source,
+                        target,
+                        &self.state,
+                        self.is_workspace_readonly(),
+                    )
+                    .is_some()
             });
         self.set_drag_target(target, cx);
         self.hover_editor(cx);

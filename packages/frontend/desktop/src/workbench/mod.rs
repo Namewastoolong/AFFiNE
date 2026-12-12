@@ -593,7 +593,7 @@ impl Render for DesktopShellView {
             let pane_id = self.state.split.panes[idx].id;
             self.connect_comment_editor(pane_id, cx);
             self.connect_editor_actions(pane_id, cx);
-            pane_el = pane_el.children(crate::dnd::pane_drop_zone(&self.dnd, pane_id));
+            pane_el = pane_el.child(crate::dnd::pane_drop_zone(&self.dnd, pane_id));
             if !last {
                 pane_el = pane_el.child(
                     div()

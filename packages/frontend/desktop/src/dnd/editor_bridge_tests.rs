@@ -2,11 +2,12 @@
 
 use affine_store::workspace_db::{FavoriteKind, FavoriteRef};
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
+use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
 use playground::{PlaygroundView, overlays::OverlayEvent};
 use ui::{Entity, Modifiers, MouseMoveEvent, Pixels, PlatformInput, Point, point, px};
 
 use super::tests::{Ui, list};
-use crate::split_view::{DesktopRoute, DocViewMode, PaneId};
+use crate::split_view::{DesktopRoute, DocViewMode, PaneId, SplitEdge};
 
 /// The linked and synced cards of `snapshot` with the documents that they show, in document
 /// order.
@@ -280,6 +281,232 @@ fn every_cancel_path_clears_the_editor_indicator_and_writes_nothing() {
         assert_eq!(ui.writes(), 0, "{cancel:?}");
         assert_eq!(ui.editor_cards(&editor), before, "{cancel:?}");
         ui.shell(|shell, _, _| assert!(shell.dnd.session.is_none(), "{cancel:?}"));
+    }
+}
+
+#[test]
+fn editor_block_handle_routes_the_release_and_keeps_trashed_cards_in_the_editor() {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Pointer {
+        Middle,
+        Edge,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Outcome {
+        Split,
+        Reorder,
+        Cancel,
+        ParagraphAtEdge,
+        TrashedTarget,
+    }
+
+    use Pointer::{Edge, Middle};
+    const TO_EDGE: &[Pointer] = &[Edge];
+    const BACK_TO_MIDDLE: &[Pointer] = &[Edge, Middle];
+    for (synced, side, moves, release, outcome) in [
+        (false, SplitEdge::Left, TO_EDGE, Edge, Outcome::Split),
+        (false, SplitEdge::Right, TO_EDGE, Edge, Outcome::Split),
+        (true, SplitEdge::Left, TO_EDGE, Edge, Outcome::Split),
+        (true, SplitEdge::Right, TO_EDGE, Edge, Outcome::Split),
+        (false, SplitEdge::Right, &[], Edge, Outcome::Split),
+        (false, SplitEdge::Left, BACK_TO_MIDDLE, Edge, Outcome::Split),
+        (false, SplitEdge::Right, &[], Middle, Outcome::Reorder),
+        (
+            false,
+            SplitEdge::Right,
+            BACK_TO_MIDDLE,
+            Middle,
+            Outcome::Reorder,
+        ),
+        (false, SplitEdge::Right, TO_EDGE, Middle, Outcome::Reorder),
+        (false, SplitEdge::Right, TO_EDGE, Edge, Outcome::Cancel),
+        (
+            false,
+            SplitEdge::Right,
+            TO_EDGE,
+            Edge,
+            Outcome::ParagraphAtEdge,
+        ),
+        (
+            false,
+            SplitEdge::Right,
+            BACK_TO_MIDDLE,
+            Middle,
+            Outcome::TrashedTarget,
+        ),
+    ] {
+        let gesture = (synced, side, moves, release, outcome);
+        let ui = Ui::new();
+        let pane = ui.shell(|shell, _, cx| {
+            shell
+                .state
+                .navigate_active_pane(DesktopRoute::Doc("doc-arch".into()));
+            cx.notify();
+            shell.state.split.active().id
+        });
+        ui.frame();
+        let editor = ui.shell(|shell, _, _| shell.editor_host.pane_entity(pane).unwrap());
+        let note = ui.shell(|shell, _, cx| {
+            let note = editor
+                .read(cx)
+                .page_snapshot()
+                .and_then(|s| s.root.as_ref())
+                .and_then(|root| root.children.iter().find(|n| n.flavour == "affine:note"))
+                .expect("page note")
+                .id
+                .clone();
+            editor.update(cx, |view, cx| {
+                let card = if synced {
+                    BlockSpec::EmbedSyncedDoc {
+                        page_id: "doc-board".into(),
+                        caption: String::new(),
+                    }
+                } else {
+                    BlockSpec::EmbedLinkedDoc {
+                        page_id: "doc-board".into(),
+                        style: "horizontal".into(),
+                        caption: String::new(),
+                    }
+                };
+                view.edit_page(cx, |page| {
+                    for (index, (id, spec)) in [
+                        (
+                            "first",
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text: "First paragraph".into(),
+                            },
+                        ),
+                        (
+                            "second",
+                            BlockSpec::Paragraph {
+                                paragraph_type: ParagraphType::Text,
+                                text: "Second paragraph".into(),
+                            },
+                        ),
+                        ("card", card),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        page.add_block(id, spec, Some(&note), Some(index as u64), 0)?;
+                    }
+                    Ok(())
+                })
+                .expect("drag fixture");
+            });
+            if outcome == Outcome::TrashedTarget {
+                assert!(shell.state.trash_doc("doc-board"));
+            }
+            shell.sync_editors(cx);
+            note
+        });
+        ui.frame();
+        let read = || {
+            ui.app.update(|cx| {
+                let view = editor.read(cx);
+                let snapshot = view.page_snapshot().unwrap();
+                let blocks = snapshot
+                    .block(&note)
+                    .unwrap()
+                    .children
+                    .iter()
+                    .map(|block| block.id.clone())
+                    .collect::<Vec<_>>();
+                (blocks, view.local_commits())
+            })
+        };
+        let (before, commits) = read();
+        let dragged = if outcome == Outcome::ParagraphAtEdge {
+            "second"
+        } else {
+            "card"
+        };
+        let block = ui.editor_bounds(&editor, &format!("page.block.{dragged}"));
+        ui.window
+            .dispatch_input(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(block.left() + px(12.0), block.top() + px(10.0)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }));
+        ui.frame();
+        let handle = ui.editor_bounds(&editor, "overlay.drag_handle").center();
+        ui.down(handle);
+        let first = ui.editor_bounds(&editor, "page.block.first");
+        let middle = point(first.left() + px(6.0), first.top() + px(2.0));
+        ui.mv(middle);
+        assert!(
+            ui.app
+                .update(|cx| { editor.read(cx).overlays().dragged_block() == Some(dragged) })
+        );
+
+        let bounds = ui.bounds("desktop.pane.0");
+        let x = if side == SplitEdge::Left {
+            bounds.left() + px(10.0)
+        } else {
+            bounds.right() - px(10.0)
+        };
+        let edge = point(x, middle.y);
+        let (origin, size) = ui.shell(|_, window, cx| editor.read(cx).canvas_rect(window));
+        assert!(ui::Bounds::new(origin, size).contains(&edge));
+        let position = |pointer| match pointer {
+            Middle => middle,
+            Edge => edge,
+        };
+        for &pointer in moves {
+            ui.mv(position(pointer));
+            let shell_owns_drag = pointer == Edge
+                && !matches!(outcome, Outcome::ParagraphAtEdge | Outcome::TrashedTarget);
+            assert_eq!(
+                ui.preview_has("desktop.dnd.split_indicator"),
+                shell_owns_drag,
+                "split indicator at {pointer:?} for {gesture:?}"
+            );
+            if shell_owns_drag || outcome == Outcome::TrashedTarget {
+                assert_eq!(
+                    ui.app
+                        .update(|cx| editor.read(cx).overlays().tree_drop_target().is_none()),
+                    shell_owns_drag,
+                    "editor drop slot at {pointer:?} for {gesture:?}"
+                );
+            }
+        }
+        if outcome == Outcome::Cancel {
+            ui.key("escape");
+        }
+        ui.up(position(release));
+        let (after, after_commits) = read();
+        ui.shell(|shell, _, cx| {
+            assert!(shell.dnd.session.is_none());
+            assert!(editor.read(cx).overlays().dragged_block().is_none());
+            let split = &shell.state.split;
+            if outcome == Outcome::Split {
+                let index = usize::from(side == SplitEdge::Right);
+                assert_eq!(split.panes.len(), 2, "pane count for {gesture:?}");
+                assert_eq!(split.active_pane, index);
+                assert_eq!(
+                    split.panes[index].active_route().doc_id(),
+                    Some("doc-board")
+                );
+                assert_eq!(
+                    split.panes[1 - index].active_route().doc_id(),
+                    Some("doc-arch")
+                );
+            } else {
+                assert_eq!(split.panes.len(), 1);
+            }
+        });
+        match outcome {
+            Outcome::Reorder | Outcome::TrashedTarget => {
+                assert_eq!(after[0], "card", "block order for {gesture:?}");
+                assert_eq!(after_commits, commits + 1, "commits for {gesture:?}");
+            }
+            Outcome::ParagraphAtEdge => assert!(after.iter().any(|id| id == "second")),
+            Outcome::Split | Outcome::Cancel => {
+                assert_eq!((after, after_commits), (before, commits), "{gesture:?}");
+            }
+        }
     }
 }
 

@@ -388,29 +388,24 @@ pub(crate) fn wrap_sidebar_dnd(
     wrapper.into_any_element()
 }
 
-/// The drop candidate of the body of pane `pane`, while a drag runs.
-pub(crate) fn pane_drop_zone(dnd: &DndState, pane: PaneId) -> Option<impl IntoElement + use<>> {
-    if !dnd.is_dragging() {
-        return None;
-    }
+/// Record the pane even before a shell drag starts so its edge can take an editor drag.
+pub(crate) fn pane_drop_zone(dnd: &DndState, pane: PaneId) -> impl IntoElement + use<> {
     let hits = dnd.hits.clone();
-    Some(
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                hits.push(
-                    bounds,
-                    window.content_mask().bounds,
-                    DropZone::Pane(pane),
-                    None,
-                );
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full(),
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            hits.push(
+                bounds,
+                window.content_mask().bounds,
+                DropZone::Pane(pane),
+                None,
+            );
+        },
     )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 #[cfg(test)]
@@ -430,7 +425,9 @@ mod tests {
         assert!(tag_bounds.size.width > px(0.0) && tag_bounds.size.height > px(0.0));
         ui.shell(|shell, _, _| {
             assert!(!shell.dnd.is_dragging());
-            assert!(shell.dnd.hits.0.borrow().is_empty());
+            let hits = shell.dnd.hits.0.borrow();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].zone, DropZone::Pane(shell.state.split.active().id));
         });
     }
 

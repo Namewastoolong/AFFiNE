@@ -59,12 +59,14 @@ pub struct DocCard {
     pub doc: String,
 }
 
-/// The block drag of this view that ended because its pointer left the view.
+/// A block drag that left the canvas or reached a host drop target.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BlockDragExit {
     /// The first top-level `affine:embed-linked-doc` or `affine:embed-synced-doc` of the drag,
     /// in document order.
     pub card: Option<DocCard>,
+    /// The editor can continue this drag if the host gives back the pointer.
+    pub suspended: bool,
 }
 
 /// One insertion gap of a flow.
@@ -607,31 +609,42 @@ impl PlaygroundView {
             .is_some_and(|shown| shown == doc)
     }
 
-    /// End the block drag of this view when the window point `position` is outside the canvas
-    /// of the view. The drag shows no indicator, scrolls no more, and writes nothing at the
-    /// release. Returns `None` while no block drag runs, the pointer is still inside, or a
-    /// press on the drag handle has not passed the drag threshold.
+    /// How the block drag at `position` leaves the editor. An accepted host target suspends
+    /// the editor drop. Outside the canvas with no such target, the editor ends its drag.
+    /// A press on the drag handle must pass the drag threshold before either can happen.
     pub fn escape_block_drag(
         &mut self,
         position: Point<Pixels>,
+        claim_card: Option<&dyn Fn(&DocCard) -> bool>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<BlockDragExit> {
-        let block_id = self.overlays.dragged_block()?.to_owned();
-        let (origin, canvas) = self.canvas_rect_cached();
-        if Bounds::new(origin, canvas).contains(&position) {
+        let block_id = self.overlays.dragged_block()?;
+        let (origin, canvas) = self.canvas_rect(window);
+        let inside = Bounds::new(origin, canvas).contains(&position);
+        if inside && claim_card.is_none() {
             return None;
         }
-        let now = self.now_ms(cx);
+        let card = self
+            .resolve_multi_drag_ids(block_id)
+            .iter()
+            .filter_map(|id| self.snapshot.as_ref()?.block(id))
+            .find_map(|node| {
+                card_doc(node).map(|doc| DocCard {
+                    block_id: node.id.clone(),
+                    doc: doc.to_owned(),
+                })
+            });
+        let suspended = claim_card
+            .zip(card.as_ref())
+            .is_some_and(|(claim, card)| claim(card));
+        if inside && !suspended {
+            return None;
+        }
         if self.overlays.edge_scroll_pointer().is_none() {
             // The first move after a press on the drag handle can leave the view at once. The
             // overlays apply the drag threshold to it as to a move inside the view.
-            let (x, y) = self.window_to_canvas_local(position);
-            let event = OverlayEvent::PointerMoved {
-                x,
-                y: y + self.topbar_height(),
-                pressed: true,
-            };
+            let event = self.block_drag_pointer_move(position);
             let target = self.active_overlay_target();
             let local_collapsed = self.flow.local_collapsed.clone();
             let scene = target.as_ref().map(|(snapshot, layout, transform)| {
@@ -644,28 +657,51 @@ impl PlaygroundView {
                     &local_collapsed,
                 )
             });
+            let now = self.now_ms(cx);
             let _ = self.overlays.handle(event, scene.as_ref(), now);
             self.overlays.edge_scroll_pointer()?;
         }
-        let snapshot = self.snapshot.clone();
-        let card = self
-            .resolve_multi_drag_ids(&block_id)
-            .iter()
-            .filter_map(|id| snapshot.as_ref()?.block(id))
-            .find_map(|node| {
-                card_doc(node).map(|doc| DocCard {
-                    block_id: node.id.clone(),
-                    doc: doc.to_owned(),
-                })
-            });
+        if suspended {
+            self.overlays.suspend_block_drop();
+            cx.notify();
+        } else {
+            self.cancel_block_drag(cx);
+        }
+        Some(BlockDragExit { card, suspended })
+    }
+
+    /// Update the editor drop slot when the host gives back the pointer on release.
+    pub fn resume_block_drag(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch_overlay(self.block_drag_pointer_move(position), window, cx);
+    }
+
+    fn block_drag_pointer_move(&self, position: Point<Pixels>) -> OverlayEvent {
+        let (x, y) = self.window_to_canvas_local(position);
+        OverlayEvent::PointerMoved {
+            x,
+            y: y + self.topbar_height(),
+            pressed: true,
+        }
+    }
+
+    /// End the editor drag when the host consumes or cancels the gesture.
+    pub fn cancel_block_drag(&mut self, cx: &mut Context<Self>) {
+        if self.overlays.dragged_block().is_none() {
+            return;
+        }
         let escape = Keystroke {
             key: "escape".into(),
             ..Default::default()
         };
+        let now = self.now_ms(cx);
         self.overlays.key_down(&escape, false, now);
         self.overlays.hide_hover();
         cx.notify();
-        Some(BlockDragExit { card })
     }
 }
 
@@ -1320,15 +1356,21 @@ mod tests {
         press();
         let outside = point(px(640.0), px(4.0));
         let exit = update(&session, |view, window, cx| {
-            view.escape_block_drag(outside, window, cx)
+            view.escape_block_drag(outside, None, window, cx)
         });
-        assert_eq!(exit, Some(super::BlockDragExit { card: None }));
+        assert_eq!(
+            exit,
+            Some(super::BlockDragExit {
+                card: None,
+                suspended: false
+            })
+        );
         assert!(session.view(|view, _| view.overlays().dragged_block().is_none()));
         // A press that stays inside the threshold is a click: it selects the block.
         press();
         let near = point(px(anchor.0 + 1.0), px(anchor.1 + 1.0));
         let exit = update(&session, |view, window, cx| {
-            view.escape_block_drag(near, window, cx)
+            view.escape_block_drag(near, None, window, cx)
         });
         assert_eq!(exit, None);
         session.release(anchor.0 + 1.0, anchor.1 + 1.0);
@@ -1391,13 +1433,14 @@ mod tests {
             assert_eq!(
                 update(&session, |view, window, cx| view.escape_block_drag(
                     still_inside,
+                    None,
                     window,
                     cx
                 )),
                 None
             );
             let exit = update(&session, |view, window, cx| {
-                view.escape_block_drag(outside, window, cx)
+                view.escape_block_drag(outside, None, window, cx)
             });
             assert_eq!(
                 exit.map(|exit| exit.card),
@@ -1422,7 +1465,7 @@ mod tests {
         }
         assert_eq!(
             update(&session, |view, window, cx| view
-                .escape_block_drag(outside, window, cx)),
+                .escape_block_drag(outside, None, window, cx)),
             None
         );
         for (block_id, doc, shown) in [
