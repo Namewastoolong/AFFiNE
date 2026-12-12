@@ -204,7 +204,7 @@ pub struct PlaygroundView {
     pub(crate) page_id: Option<String>,
     pub(crate) snapshot: Option<Rc<PageSnapshot>>,
     pub(crate) preedit_snapshot_cache:
-        std::cell::RefCell<Option<layout_cache::CachedPreeditSnapshot>>,
+        std::cell::RefCell<Option<editor_session::CachedPreeditSnapshot>>,
     pub(crate) page_titles: BTreeMap<String, String>,
     pub(crate) full_width_pages: BTreeSet<String>,
     pub(crate) default_doc_directory: directory::InMemoryDocDirectory,
@@ -243,6 +243,8 @@ pub struct PlaygroundView {
     pub(crate) blob_fetches: BTreeMap<String, BlobFetchState>,
     pub(crate) blob_uploads: BTreeMap<String, view_room::BlobUploadState>,
     pub(crate) dirty_text: Option<BTreeSet<String>>,
+    /// What the last Page layout pass showed of the composition.
+    pub(crate) shown_preedit: editor_session::ShownPreedit,
     pub(crate) doc_rev: u64,
     pub(crate) page_find: Option<Box<page_find::OpenPageFind>>,
     pub(crate) doc_epoch: u64,
@@ -427,6 +429,7 @@ impl PlaygroundView {
             blob_fetches: BTreeMap::new(),
             blob_uploads: BTreeMap::new(),
             dirty_text: None,
+            shown_preedit: Default::default(),
             doc_rev: 0,
             page_find: None,
             doc_epoch: 0,

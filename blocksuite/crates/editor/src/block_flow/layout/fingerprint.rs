@@ -95,6 +95,7 @@ impl FlowPass<'_> {
         let mut h = DefaultHasher::new();
         env_fp.hash(&mut h);
         node.content.shash(&mut h);
+        self.preedit_text(node).shash(&mut h);
         (node.children.is_empty(), width.to_bits(), list_depth, align).hash(&mut h);
 
         let draft = self.input.equation_draft.filter(|d| match d {
@@ -154,6 +155,9 @@ impl FlowPass<'_> {
             BlockContent::Code { language, text, .. }
                 if self.code_preview_blocks.contains(&node.id) =>
             {
+                let text = self
+                    .preedit_text(node)
+                    .map_or(text.as_str(), |preedit| preedit.plain.as_str());
                 Some(
                     CodePreviewKind::from_language(language)
                         .map_or_else(super::preview_revision, |k| {
@@ -1264,6 +1268,7 @@ mod tests {
                             pending_margin: None,
                             embed_depth: 0,
                             visited_embeds: BTreeSet::new(),
+                            text_preedit: None,
                         };
                         pass.node_fingerprint_hash(node, width, list_depth, align)
                     };
@@ -1703,6 +1708,7 @@ mod tests {
                         pending_margin: None,
                         embed_depth: 0,
                         visited_embeds: BTreeSet::new(),
+                        text_preedit: None,
                     };
                     pass.node_fingerprint_hash(node, 600.0, 0, TextAlign::Left)
                 };
@@ -2113,6 +2119,7 @@ mod tests {
                 pending_margin: None,
                 embed_depth: 0,
                 visited_embeds: BTreeSet::new(),
+                text_preedit: None,
             };
             pass.env_fingerprint_hash()
         };

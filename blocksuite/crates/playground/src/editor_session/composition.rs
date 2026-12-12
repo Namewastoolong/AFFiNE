@@ -1,11 +1,7 @@
 use std::{borrow::Cow, ops::Range};
 
 use blocksuite_editor::i18n::{Key, Locale};
-use blocksuite_playground_doc::{
-    DocError, DocResult,
-    read::{BlockNode, RichText},
-    session::split_delta,
-};
+use blocksuite_playground_doc::{DocError, DocResult};
 use ui::{AnyElement, div};
 use y_octo::{Any, TextDeltaOp, TextInsert};
 
@@ -77,94 +73,17 @@ impl PlaygroundView {
         self.block_text(&self.editor.selection.as_ref()?.focus.block_id)
             .map(Cow::Borrowed)
     }
-    pub(crate) fn preedit_snapshot(&self) -> Option<PageSnapshot> {
-        if self.inline_preedit_needs_snapshot()
-            && let Some(snapshot) = self.page_snapshot()
-        {
-            let mut snapshot = clone_inline_preedit_snapshot(snapshot);
-            if self.apply_table_cell_preedit_to_snapshot(&mut snapshot)
-                || self.apply_database_cell_preedit_to_snapshot(&mut snapshot)
-            {
-                return Some(snapshot);
-            }
-        }
-        let pre = self.editor.preedit.as_ref()?;
-        let (start, end) = self.composition_endpoints()?;
-        let mut snapshot = self.page_snapshot()?.clone();
-        let plain = self.display_text()?.into_owned();
-        let rich = |p: &DocPoint| {
-            self.page()?
-                .read_editable_text(&p.block_id)
-                .ok()
-                .map(|(r, _)| r)
-        };
-        let (mut delta, _) = split_delta(&rich(&start)?.delta, start.offset()).ok()?;
-        let (_, right) = split_delta(&rich(&end)?.delta, end.offset()).ok()?;
-        delta.push(TextDeltaOp::Insert {
-            insert: TextInsert::Text(pre.text.clone()),
-            format: None,
-        });
-        delta.extend(right);
-        if start.block_id != end.block_id {
-            let scope = self.active_content_scope();
-            let blocks =
-                RangeBlocks::between_in_scope(&snapshot, &scope, &start.block_id, &end.block_id)?;
-            let leaf_parent = if blocksuite_playground_doc::schema::is_leaf_flavour(
-                &snapshot.block(&start.block_id)?.flavour,
-            ) {
-                Some(parent_of(&snapshot, &start.block_id)?.0.id.clone())
-            } else {
-                None
-            };
-            let root = snapshot.root.as_mut()?;
-            let children: Vec<_> = blocks
-                .survivors
-                .iter()
-                .filter_map(|id| root.walk().find(|node| node.id == *id).cloned())
-                .collect();
-            fn prune(node: &mut BlockNode, hidden: &[String], end: &str) {
-                node.children.retain_mut(|child| {
-                    if child.id == end || hidden.contains(&child.id) {
-                        return false;
-                    }
-                    prune(child, hidden, end);
-                    true
-                });
-            }
-            prune(root, &blocks.intermediate, &end.block_id);
-            if root.id == start.block_id {
-                if let Some(note) = root.children.iter_mut().find(|n| n.is_page_visible_note()) {
-                    note.children.splice(0..0, children);
-                }
-            } else if let Some(parent_id) = leaf_parent {
-                let parent = node_mut(root, &parent_id)?;
-                let slot = parent
-                    .children
-                    .iter()
-                    .position(|child| child.id == start.block_id)?
-                    + 1;
-                parent.children.splice(slot..slot, children);
-            } else {
-                node_mut(root, &start.block_id)?.children.extend(children);
-            }
-        }
-        match &mut node_mut(snapshot.root.as_mut()?, &start.block_id)?.content {
-            BlockContent::Code { text, .. } => *text = plain,
-            BlockContent::Page { title: rich }
-            | BlockContent::Paragraph { text: rich, .. }
-            | BlockContent::List { text: rich, .. } => *rich = RichText { delta, plain },
-            _ => return None,
-        }
-        Some(snapshot)
-    }
     pub(crate) fn clear_composition(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(sel) = self.composition_selection() {
             self.editor.selection = Some(sel);
         }
         if self.editor.preedit.take().is_some() {
             self.preedit_snapshot_cache.borrow_mut().take();
-            self.dirty_text = None;
+            // The stored document did not change: the next layout pass marks the block that
+            // showed the preedit, and the math memo stays valid.
+            let prev_rev = self.doc_rev;
             self.doc_rev += 1;
+            self.advance_math_cache(prev_rev, false, false);
             self.ensure_layout(
                 self.current_page_geometry(f32::from(w.viewport_size().width))
                     .column_width,
@@ -706,9 +625,11 @@ impl PlaygroundView {
     }
 }
 
-fn clone_inline_preedit_snapshot(snapshot: &PageSnapshot) -> PageSnapshot {
+pub(super) fn clone_inline_preedit_snapshot(snapshot: &PageSnapshot) -> PageSnapshot {
     #[cfg(test)]
     tests::INLINE_SNAPSHOT_CLONES.with(|count| count.set(count.get() + 1));
+    #[cfg(test)]
+    super::tests_preedit_block::PAGE_SNAPSHOT_CLONES.with(|count| count.set(count.get() + 1));
     snapshot.clone()
 }
 
@@ -738,7 +659,7 @@ mod tests {
     use crate::{
         DocState, HOME_PAGE_ID, PlaygroundOptions, PlaygroundView,
         block_flow::{FlowLayout, FlowRect},
-        editor_session::{DocPoint, DocumentSelection, text_content},
+        editor_session::{DocPoint, DocumentSelection},
         overlays::{self, InlineTargetEnd, TextSelectionStyle},
         theme::register_bundled_fonts,
     };
@@ -1195,11 +1116,11 @@ mod tests {
                         cx,
                     );
                     view.replace_and_mark_text_in_range(Some(5..9), MARK, None, w, cx);
-                    let shown = view.preedit_snapshot_rc().expect("body preedit");
-                    assert_eq!(
-                        text_content(shown.block("p0").expect("paragraph")),
-                        Some("Body 字")
-                    );
+                    // A leaf paragraph shows its preedit in that block only: no page copy.
+                    assert!(view.preedit_snapshot_rc().is_none());
+                    let shown = view.body_text_preedit().expect("body preedit");
+                    assert_eq!(shown.block_id, "p0");
+                    assert_eq!(shown.text.plain, "Body 字");
                     assert_eq!(view.block_text("p0"), Some("Body text"));
                     view.clear_composition(w, cx);
                     assert!(view.preedit_snapshot_rc().is_none());

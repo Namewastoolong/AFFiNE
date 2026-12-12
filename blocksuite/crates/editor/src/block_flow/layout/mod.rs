@@ -19,15 +19,6 @@ use crate::theme::Palette;
 use super::rich_blocks::FlowEnvironment;
 use super::*;
 
-/// Optional container-level text style inherited by child blocks (used by `affine:edgeless-text`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ContainerTextStyle {
-    pub font_family: Option<String>,
-    pub font_weight: Option<f32>,
-    pub italic: bool,
-    pub default_align: Option<BlockAlign>,
-}
-
 /// World-space page layout with per-block reuse across passes.
 #[derive(Default)]
 pub struct BlockFlow {
@@ -101,6 +92,7 @@ pub(super) struct FlowPass<'a> {
     pub(super) pending_margin: Option<f32>,
     pub(super) embed_depth: usize,
     pub(super) visited_embeds: BTreeSet<String>,
+    pub(super) text_preedit: Option<&'a TextPreedit>,
 }
 
 impl BlockFlow {
@@ -185,10 +177,11 @@ impl BlockFlow {
         input: &FlowInput<'_>,
         window: &Window,
         dirty: Option<&BTreeSet<String>>,
-        embed_depth: usize,
-        visited_embeds: BTreeSet<String>,
+        embed: (usize, BTreeSet<String>),
+        text_preedit: Option<&TextPreedit>,
         run: impl FnOnce(&mut FlowPass<'_>, u64),
     ) -> FlowLayout {
+        let (embed_depth, visited_embeds) = embed;
         let previous = std::mem::take(&mut self.bodies);
         let expected_blocks = previous.len();
         let mut pass = FlowPass {
@@ -232,6 +225,7 @@ impl BlockFlow {
             pending_margin: None,
             embed_depth,
             visited_embeds,
+            text_preedit,
         };
         let _surface_ref_scope = SurfaceRefPassScope::enter();
         let env_fp = pass.env_fingerprint_hash();
@@ -273,11 +267,11 @@ impl BlockFlow {
         window: &Window,
         dirty: Option<&BTreeSet<String>>,
     ) -> FlowLayout {
-        self.layout_with_title_slot(input, window, dirty, None, true)
+        self.layout_with_title_slot(input, window, dirty, None, true, None)
     }
 
-    /// Lay out a page with an optional host title. The title slot takes space but does not
-    /// add an editable block to the flow.
+    /// Lay out a page with an optional host title slot, which takes space but adds no editable
+    /// block, and with `text_preedit` in one leaf block of this pass only.
     pub fn layout_with_title_slot(
         &mut self,
         input: &FlowInput<'_>,
@@ -285,6 +279,7 @@ impl BlockFlow {
         dirty: Option<&BTreeSet<String>>,
         title_height: Option<f32>,
         calendar_can_add: bool,
+        text_preedit: Option<&TextPreedit>,
     ) -> FlowLayout {
         if dirty.is_none() {
             self.prune_local_expanded(input.snapshot);
@@ -294,7 +289,7 @@ impl BlockFlow {
             .default_align
             .unwrap_or_else(|| input.start_align());
         let phone_calendar_can_add = calendar_can_add && input.form_factor == FormFactor::Phone;
-        self.run_pass(input, window, dirty, 0, BTreeSet::new(), |pass, env_fp| {
+        let page = |pass: &mut FlowPass<'_>, env_fp| {
             let env = FlowEnvironment::new(env_fp, phone_calendar_can_add);
             let Some(root) = &input.snapshot.root else {
                 return;
@@ -310,24 +305,24 @@ impl BlockFlow {
                 }
                 // Each note is its own flow root: margins never collapse across notes.
                 pass.pending_margin = None;
-                match &child.content {
+                let nodes: &[BlockNode] = match &child.content {
                     BlockContent::Note { hidden: true, .. } => continue,
-                    BlockContent::Note { .. } => {
-                        pass.flow(&child.children, 0.0, input.width, 0, default_align, env)
-                    }
-                    _ => pass.flow(
-                        std::slice::from_ref(child),
-                        0.0,
-                        input.width,
-                        0,
-                        default_align,
-                        env,
-                    ),
-                }
+                    BlockContent::Note { .. } => &child.children,
+                    _ => std::slice::from_ref(child),
+                };
+                pass.flow(nodes, 0.0, input.width, 0, default_align, env);
                 pass.y += pass.pending_margin.take().unwrap_or(0.0);
             }
             pass.y += BOTTOM_PADDING;
-        })
+        };
+        self.run_pass(
+            input,
+            window,
+            dirty,
+            (0, BTreeSet::new()),
+            text_preedit,
+            page,
+        )
     }
 
     /// Lay an arbitrary slice of block nodes out in local coordinates (no page title or bottom
@@ -380,8 +375,8 @@ impl BlockFlow {
             input,
             window,
             None,
-            embed_depth,
-            visited_embeds,
+            (embed_depth, visited_embeds),
+            None,
             |pass, env_fp| {
                 if let Some(root) = page_note_root {
                     const TITLE_PADDING: f32 = 26.0;
@@ -918,7 +913,18 @@ pub(super) mod tests {
         window: &Window,
         dirty: Option<&BTreeSet<String>>,
     ) -> FlowLayout {
-        flow.layout_changed(
+        layout_page_with_preedit(flow, page, window, dirty, None, None)
+    }
+
+    fn layout_page_with_preedit(
+        flow: &mut BlockFlow,
+        page: &PageSnapshot,
+        window: &Window,
+        dirty: Option<&BTreeSet<String>>,
+        preedit: Option<&TextPreedit>,
+        doc_directory: Option<&dyn crate::directory::WorkspaceDocDirectory>,
+    ) -> FlowLayout {
+        flow.layout_with_title_slot(
             &FlowInput {
                 typography: None,
                 snapshot: page,
@@ -927,7 +933,7 @@ pub(super) mod tests {
                 page_titles: &BTreeMap::new(),
                 images: &HashMap::new(),
                 pdf_previews: None,
-                doc_directory: None,
+                doc_directory,
                 equation_draft: None,
                 env_rev: 0,
                 direction: ui::Direction::Ltr,
@@ -939,7 +945,163 @@ pub(super) mod tests {
             },
             window,
             dirty,
+            None,
+            true,
+            preedit,
         )
+    }
+
+    #[test]
+    fn code_preview_fingerprint_uses_composed_source_revision() {
+        use crate::block_flow::{
+            code_preview::code_preview_revision, ensure_native_preview_providers_installed,
+            flush_native_code_previews,
+        };
+
+        const STORED: &str = "graph TD\nStoredImeSource --> BeforeIme";
+        const COMPOSED: &str = "graph TD\nComposedImeSource --> AfterIme";
+        ensure_native_preview_providers_installed();
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let mut page = large_page();
+                    let note = &mut page.root.as_mut().unwrap().children[0];
+                    let code = |id, text: &str| {
+                        node(
+                            id,
+                            "affine:code",
+                            BlockContent::Code {
+                                language: "mermaid".into(),
+                                text: text.into(),
+                                wrap: false,
+                                caption: String::new(),
+                            },
+                            vec![],
+                        )
+                    };
+                    note.children = vec![code("preview", STORED), code("source", COMPOSED)];
+                    let preedit = TextPreedit {
+                        block_id: "preview".into(),
+                        text: rich(COMPOSED),
+                    };
+                    let mut flow = BlockFlow::new();
+                    flow.code_preview_blocks.insert("preview".into());
+                    let kind = CodePreviewKind::Mermaid;
+                    let stored_revision = code_preview_revision(kind, STORED);
+                    let composed_revision = code_preview_revision(kind, COMPOSED);
+                    let has_image = |layout: &FlowLayout| {
+                        layout
+                            .block("preview")
+                            .unwrap()
+                            .body
+                            .prims
+                            .iter()
+                            .any(|prim| matches!(prim, Prim::Image { .. }))
+                    };
+
+                    let pending = layout_page_with_preedit(
+                        &mut flow,
+                        &page,
+                        window,
+                        None,
+                        Some(&preedit),
+                        None,
+                    );
+                    assert!(!has_image(&pending));
+                    let (before, _) = flow.bodies["preview"];
+                    // Let the worker complete the composed source without changing the text.
+                    flush_native_code_previews();
+                    assert_eq!(code_preview_revision(kind, STORED), stored_revision);
+                    assert_ne!(code_preview_revision(kind, COMPOSED), composed_revision);
+
+                    let updated = layout_page_with_preedit(
+                        &mut flow,
+                        &page,
+                        window,
+                        None,
+                        Some(&preedit),
+                        None,
+                    );
+                    assert_ne!(
+                        flow.bodies["preview"].0, before,
+                        "composed source revision must invalidate its preview fingerprint"
+                    );
+                    assert!(has_image(&updated), "completed preview must paint an image");
+                    assert_eq!(updated.stats.laid_out, 1);
+                    assert_eq!(updated.stats.reused, updated.blocks.len() - 1);
+                })
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn synced_document_uses_its_own_text_when_block_ids_match_the_preedit() {
+        use std::sync::Arc;
+
+        use crate::directory::{EditorDocId, InMemoryDocDirectory};
+
+        let platform = HeadlessPlatform::new(800, 600, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            let handle = cx
+                .open_window(WindowOptions::default(), |_, cx| cx.new(|_| ui::EmptyView))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let shared = |text| node("shared", "affine:paragraph", paragraph(text), vec![]);
+                    let mut remote = large_page();
+                    remote.doc_id = "embedded-page".into();
+                    remote.root.as_mut().unwrap().children[0].children =
+                        vec![shared("Text from the embedded page")];
+                    let mut directory = InMemoryDocDirectory::new();
+                    directory.upsert_snapshot(EditorDocId::from("embedded-page"), Arc::new(remote));
+                    let card = node(
+                        "card",
+                        "affine:embed-synced-doc",
+                        BlockContent::EmbedSyncedDoc {
+                            page_id: "embedded-page".into(),
+                            caption: String::new(),
+                        },
+                        vec![],
+                    );
+                    let mut page = large_page();
+                    page.root.as_mut().unwrap().children[0].children =
+                        vec![shared("Text from the current page"), card];
+                    let preedit = TextPreedit {
+                        block_id: "shared".into(),
+                        text: rich("Composed text in the current page"),
+                    };
+                    let layout = layout_page_with_preedit(
+                        &mut BlockFlow::new(),
+                        &page,
+                        window,
+                        None,
+                        Some(&preedit),
+                        Some(&directory),
+                    );
+                    let mut card_text = String::new();
+                    for prim in &layout.block("card").unwrap().body.prims {
+                        if let Prim::Rich { layout, .. } = prim {
+                            layout.append_accessibility_text(&mut card_text);
+                        }
+                    }
+                    assert_eq!(card_text, "Text from the embedded page");
+                    assert_eq!(
+                        layout.block("shared").unwrap().body.plain,
+                        "Composed text in the current page"
+                    );
+                })
+                .unwrap();
+        });
     }
 
     #[test]

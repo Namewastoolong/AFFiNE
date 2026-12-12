@@ -5,7 +5,7 @@ use std::{
     hash::{BuildHasher, BuildHasherDefault},
 };
 
-use blocksuite_playground_doc::read::BlockContent;
+use blocksuite_playground_doc::read::{BlockContent, BlockNode, RichText, TextAlign as BlockAlign};
 
 use crate::theme::{IconPaint, TYPOGRAPHY};
 
@@ -17,6 +17,33 @@ use super::{
 pub(super) struct FlowEnvironment {
     fingerprint: u64,
     pub(super) phone_calendar_can_add: bool,
+}
+
+/// Optional container-level text style inherited by child blocks (used by `affine:edgeless-text`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContainerTextStyle {
+    pub font_family: Option<String>,
+    pub font_weight: Option<f32>,
+    pub italic: bool,
+    pub default_align: Option<BlockAlign>,
+}
+
+/// Text that an input method composes in one leaf block of the main page pass. The pass lays
+/// the block out with this text in place of its stored text, and keeps the structure,
+/// properties and children of the stored node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextPreedit {
+    pub block_id: String,
+    pub text: RichText,
+}
+
+impl<'a> FlowPass<'a> {
+    /// The composed text that this pass shows in place of the stored text of `node`.
+    pub(super) fn preedit_text(&self, node: &BlockNode) -> Option<&'a RichText> {
+        self.text_preedit
+            .filter(|preedit| preedit.block_id == node.id)
+            .map(|preedit| &preedit.text)
+    }
 }
 
 impl FlowEnvironment {
@@ -273,6 +300,7 @@ impl FlowPass<'_> {
         };
         match &node.content {
             BlockContent::Paragraph { kind, text, .. } => {
+                let text = self.preedit_text(node).unwrap_or(text);
                 let effective_collapsed = self.folded(node);
                 if let Some(EquationDraft::Inline {
                     block_id,
@@ -293,6 +321,7 @@ impl FlowPass<'_> {
                 numbered_index,
                 ..
             } => {
+                let text = self.preedit_text(node).unwrap_or(text);
                 let collapsed = self.folded(node) && !node.children.is_empty();
                 if let Some(EquationDraft::Inline {
                     block_id,
@@ -331,6 +360,9 @@ impl FlowPass<'_> {
                 text,
                 caption,
             } => {
+                let text = self
+                    .preedit_text(node)
+                    .map_or(text.as_str(), |preedit| preedit.plain.as_str());
                 if self.code_preview_blocks.contains(&node.id)
                     && let Some(kind) = CodePreviewKind::from_language(language)
                     && super::code_preview::code_preview_supported(kind)

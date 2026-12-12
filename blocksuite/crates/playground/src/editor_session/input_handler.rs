@@ -429,7 +429,6 @@ impl EntityInputHandler for PlaygroundView {
         };
         let n = text.encode_utf16().count();
         let selected = selected.unwrap_or(n..n);
-        self.dirty_text = None;
         self.editor.preedit = Some(Preedit {
             replacement,
             backward,
@@ -437,7 +436,11 @@ impl EntityInputHandler for PlaygroundView {
             selected: selected.start.min(n)..selected.end.min(n),
         });
         self.editor.reveal = true;
+        // The stored document did not change: the next layout pass marks the blocks that
+        // show the old and the new preedit, and the math memo stays valid.
+        let prev_rev = self.doc_rev;
         self.doc_rev += 1;
+        self.advance_math_cache(prev_rev, false, false);
         self.sync_typed_menus(cx);
         self.reset_caret_blink(cx);
         w.notify_text_input_changed(&self.editor_focus);

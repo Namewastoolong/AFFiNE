@@ -63,7 +63,7 @@ pub use inline::{
     ImageHeader, ImageSlot, InlineAlign, InlineBaseline, InlineLayout, InlineStyle,
     decode_image_async, image_slot_fingerprint, layout_inline, probe_image_header,
 };
-pub use layout::{BlockFlow, ContainerTextStyle};
+pub use layout::BlockFlow;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_pdf_provider::{
     clear_native_pdf_scope, clear_staged_native_pdf_previews_for_source, flush_native_pdf_previews,
@@ -89,6 +89,7 @@ pub use preview::{
     register_pdf_page_provider, render_math_cached, render_pdf_page, request_pdf_page_for_ui,
     rgba_pixels_to_render_image, snapshot_has_math,
 };
+pub use rich_blocks::{ContainerTextStyle, TextPreedit};
 pub use surface_ref::surface_ref_target_bounds;
 pub use viewport::{
     PAGE_SURFACE_ID, PageViewport, PresenceMark, RemotePoint, RemotePresence, RemoteSelection,

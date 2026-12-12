@@ -128,6 +128,7 @@ impl BlockFlow {
             pending_margin: None,
             embed_depth: 0,
             visited_embeds: BTreeSet::new(),
+            text_preedit: None,
         };
 
         let mut seen_visible = BTreeSet::new();

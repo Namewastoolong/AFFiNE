@@ -188,9 +188,14 @@ impl PlaygroundView {
     fn layout_has_active_preedit(&self) -> bool {
         self.editor.preedit.is_some()
             && match self.mode {
-                // Marking text clears dirty_text. The Page layout pass sets it after
-                // it builds the layout from the preedit snapshot.
-                PlaygroundMode::Page => self.layout.is_some() && self.dirty_text.is_some(),
+                // Each mark advances `doc_rev`. A layout of the current revision that shows
+                // a preedit shows the current composition.
+                PlaygroundMode::Page => {
+                    self.layout
+                        .as_ref()
+                        .is_some_and(|(key, _)| key.doc_rev == self.doc_rev)
+                        && self.shown_preedit != crate::editor_session::ShownPreedit::None
+                }
                 PlaygroundMode::Edgeless => self.cached_popup_preedit().is_some_and(|painted| {
                     painted.doc_rev == self.doc_rev && painted.nonce == self.editor.preedit_nonce()
                 }),

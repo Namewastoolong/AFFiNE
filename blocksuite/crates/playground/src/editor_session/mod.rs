@@ -16,6 +16,9 @@ mod navigation;
 mod page_edit;
 mod page_ops;
 mod paste_markdown;
+mod preedit_display;
+#[cfg(test)]
+mod tests_preedit_block;
 
 pub(crate) use awareness::EmbeddedAwareness;
 pub use blocksuite_editor::editor_session::*;
@@ -26,6 +29,7 @@ pub(crate) use commands::{
 };
 pub use page_edit::{EditRejected, PageEdit};
 pub(crate) use paste_markdown::plain_text_paste_slice;
+pub(crate) use preedit_display::{CachedPreeditSnapshot, ShownPreedit};
 
 use input_handler::{list, paragraph};
 
@@ -739,14 +743,17 @@ mod tests {
         app.update(|cx| {
             win.update(cx, |view, w, cx| {
                 view.set_document(state, cx);
+                let width = view.current_page_geometry(f32::from(w.viewport_size().width));
+                assert!(view.ensure_layout(width.column_width, w).is_some());
                 let target_id = "p250";
                 let mut reused_count = 0usize;
                 for iter in 0..100 {
                     view.editor.selection =
                         Some(DocumentSelection::caret(DocPoint::new(target_id, 10)));
                     view.replace_and_mark_text_in_range(None, "你", None, w, cx);
-                    let cached = view.preedit_snapshot_rc().expect("preedit_snapshot_rc");
-                    drop(cached);
+                    // A leaf paragraph shows its preedit without a copy of the page.
+                    assert!(view.preedit_snapshot_rc().is_none());
+                    assert!(view.body_text_preedit().is_some());
                     let before_ptr = Rc::as_ptr(view.snapshot.as_ref().unwrap());
                     view.replace_text_in_range(None, "好", w, cx);
                     let after_ptr = Rc::as_ptr(view.snapshot.as_ref().unwrap());

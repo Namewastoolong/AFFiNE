@@ -73,74 +73,7 @@ struct LayoutEnvironment {
     scale_factor_bits: u32,
 }
 
-/// Cached body-preedit snapshot keyed by exact identity of the base snapshot, revisions,
-/// active content scope, replacement endpoints, and preedit text (zero hash collisions,
-/// strong `Rc` prevents ABA pointer reuse).
-pub(crate) struct CachedPreeditSnapshot {
-    base: Rc<PageSnapshot>,
-    doc_rev: u64,
-    page_rev: u64,
-    scope_root: Option<String>,
-    start: crate::editor_session::DocPoint,
-    end: crate::editor_session::DocPoint,
-    text: String,
-    patched: Rc<PageSnapshot>,
-}
-
 impl PlaygroundView {
-    /// Cached body-preedit snapshot shared across frames while base snapshot, revisions,
-    /// content scope, replacement endpoints, and preedit text remain identical.
-    /// Inline table/database preedit and non-composing states clear the cache immediately.
-    pub(crate) fn preedit_snapshot_rc(&self) -> Option<Rc<PageSnapshot>> {
-        if self.has_inline_preedit() {
-            self.preedit_snapshot_cache.borrow_mut().take();
-            return self.preedit_snapshot().map(Rc::new);
-        }
-        let Some(pre) = self.editor.preedit.as_ref() else {
-            self.preedit_snapshot_cache.borrow_mut().take();
-            return None;
-        };
-        let (Some(base), Some(page), Some((start, end))) = (
-            self.snapshot.as_ref(),
-            self.page(),
-            self.composition_endpoints(),
-        ) else {
-            self.preedit_snapshot_cache.borrow_mut().take();
-            return None;
-        };
-        let page_rev = page.revision();
-        let scope_root = match self.active_content_scope() {
-            crate::editor_session::ContentScope::Page => None,
-            crate::editor_session::ContentScope::SpatialBlock(id) => Some(id),
-        };
-        if let Some(cached) = self.preedit_snapshot_cache.borrow().as_ref()
-            && Rc::ptr_eq(&cached.base, base)
-            && cached.doc_rev == self.doc_rev
-            && cached.page_rev == page_rev
-            && cached.scope_root.as_deref() == scope_root
-            && cached.start == start
-            && cached.end == end
-            && cached.text == pre.text
-        {
-            return Some(Rc::clone(&cached.patched));
-        }
-        let Some(patched) = self.preedit_snapshot().map(Rc::new) else {
-            self.preedit_snapshot_cache.borrow_mut().take();
-            return None;
-        };
-        *self.preedit_snapshot_cache.borrow_mut() = Some(CachedPreeditSnapshot {
-            base: Rc::clone(base),
-            doc_rev: self.doc_rev,
-            page_rev,
-            scope_root: scope_root.map(str::to_owned),
-            start,
-            end,
-            text: pre.text.clone(),
-            patched: Rc::clone(&patched),
-        });
-        Some(patched)
-    }
-
     pub(crate) fn capture_reading_anchor(&mut self) {
         if self.reading_anchor.is_none() && self.scroll_y > 0.0 {
             self.reading_anchor = self.flow_layout().and_then(|layout| {
@@ -674,7 +607,19 @@ impl PlaygroundView {
             return Some(layout.clone());
         }
         let dirty_sources = self.images.take_dirty_sources();
-        let snapshot = self.preedit_snapshot_rc().unwrap_or(snapshot);
+        let text_preedit = self.body_text_preedit();
+        let patched = text_preedit
+            .is_none()
+            .then(|| self.preedit_snapshot_rc())
+            .flatten();
+        let shown = match (&text_preedit, &patched) {
+            (Some(preedit), _) => {
+                crate::editor_session::ShownPreedit::Block(preedit.block_id.clone())
+            }
+            (None, Some(_)) => crate::editor_session::ShownPreedit::Page,
+            (None, None) => crate::editor_session::ShownPreedit::None,
+        };
+        let snapshot = patched.unwrap_or(snapshot);
         self.flow.database_state.mobile_readonly = self.database_readonly;
         self.flow.database_state.clock_ms = now_ms;
         let offset_at = self.utc_offset_resolver();
@@ -743,6 +688,11 @@ impl PlaygroundView {
             return Some(layout);
         }
 
+        crate::editor_session::ShownPreedit::advance(
+            &mut self.shown_preedit,
+            shown,
+            &mut self.dirty_text,
+        );
         let old = self.layout.as_ref().map(|(old, _)| old);
         let draft_changed = old.is_some_and(|old| old.draft_hash != key.draft_hash);
         let same_environment = old.is_some_and(|old| {
@@ -783,6 +733,7 @@ impl PlaygroundView {
             dirty.as_ref(),
             key.slots.title,
             key.environment.phone_calendar_can_add,
+            text_preedit.as_ref(),
         );
         key.slots.make_room(&mut layout);
         let layout = Rc::new(layout);
