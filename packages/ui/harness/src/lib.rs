@@ -28,6 +28,8 @@ mod perfetto;
 #[cfg(not(target_family = "wasm"))]
 pub mod script;
 #[cfg(not(target_family = "wasm"))]
+mod script_steps;
+#[cfg(not(target_family = "wasm"))]
 pub mod trace;
 
 #[cfg(not(target_family = "wasm"))]

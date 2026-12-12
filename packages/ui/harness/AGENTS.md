@@ -11,7 +11,31 @@
 
 ## Script steps
 
-`script.rs` reads a `ShotBatch` (JSON: `config` and `steps`, each step tagged by `op`). The 13 steps are `wait_frames`, `advance_ms`, `dump_ids`, `click_id`, `click_xy`, `hover_id`, `hover_xy`, `drag`, `scroll`, `key`, `type_text`, `ime_preedit`, and `shot`. Steps send real platform input through the window. Before each step other than `wait_frames` and `advance_ms`, the runner draws the frame that earlier input made stale. `wait_frames` and `advance_ms` draw their own frames, so a `shot` right after them draws no extra frame. A missing element ID fails the step and lists the nearest IDs of the frame.
+`script.rs` runs a JSON `ShotBatch` with `config` and `steps`. Each step has an `op` tag. See `src/script_steps.rs` for the full list of steps and fields. Steps send platform input through the window. The runner refreshes a stale frame before sending input or reading the screen. The clock and frame steps draw their own frames. A missing element ID fails the step and lists the nearest IDs.
+
+### Drag and capture frames
+
+Use `drag` for a complete drag with no intermediate captures. It resolves both endpoints before it presses the button. Use these steps to capture a drag while the pointer is down.
+
+1. Use `pointer_down` with either `id` or `xy`. The button defaults to `left`. Optional `modifiers` apply to every pointer event until release.
+2. Use `pointer_move` with either `id` or `xy`. The pointer moves in equal steps from its current position. Set `steps` to a positive integer. The default is one.
+3. Use `pointer_up` to release at the current position.
+
+An `id` targets the center of an element in the current frame. An `xy` is a pair of logical pixel coordinates. Each move requests a frame. The separate pointer steps can refresh a stale frame between inputs, including after the press. Use `wait_frames` for more frames or `advance_ms` to move the scheduler clock during a hold. Use `shot` to capture the held state. Finish each hold before the next press, click, hover, or `drag`, and before the script ends.
+
+Optional `frames_dir` on `pointer_move` saves one full-window PNG per movement step before release. Relative directories resolve against the same base as `shot`. Each move starts at `0001.png`. The script can use each frame directory once, even through different paths to the same directory. The runner checks every frame directory before sending input. It then removes existing PNG files with four-digit names such as `0001.png`.
+
+```json
+{
+  "steps": [
+    {"op": "pointer_down", "xy": [80, 140]},
+    {"op": "pointer_move", "xy": [180, 240], "steps": 5, "frames_dir": "drag"},
+    {"op": "advance_ms", "ms": 300},
+    {"op": "shot", "out": "held.png"},
+    {"op": "pointer_up"}
+  ]
+}
+```
 
 ## Profiling
 

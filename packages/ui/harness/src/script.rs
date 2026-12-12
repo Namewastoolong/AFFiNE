@@ -7,13 +7,14 @@
 //! it, and writes screenshots, frame snapshots and element dumps.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use anyhow::{Context as _, Result, bail};
 use image::RgbaImage;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use ui::{
     AnyWindowHandle, ApplicationHandle, FrameSnapshot, HeadlessPlatform, HeadlessWindow, Keystroke,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
@@ -21,202 +22,8 @@ use ui::{
     audit_frame_snapshot, point, px,
 };
 
-/// Window size and scale for the host that opens the view, and settings that
-/// only the host reads (for example a theme).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ShotConfig {
-    pub width: u32,
-    pub height: u32,
-    pub scale: f32,
-    pub host: serde_json::Map<String, serde_json::Value>,
-}
-
-impl Default for ShotConfig {
-    fn default() -> Self {
-        Self {
-            width: 1280,
-            height: 800,
-            scale: 1.0,
-            host: serde_json::Map::new(),
-        }
-    }
-}
-
-/// One script file: the window configuration and the steps to run.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ShotBatch {
-    #[serde(default)]
-    pub config: ShotConfig,
-    pub steps: Vec<ShotStep>,
-}
-
-/// Modifier keys. `cmd` is the platform command key: `platform` on macOS and
-/// `control` elsewhere. `meta` is always `platform`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ShotModifiers {
-    pub cmd: bool,
-    pub ctrl: bool,
-    pub meta: bool,
-    pub alt: bool,
-    pub shift: bool,
-}
-
-impl ShotModifiers {
-    /// The modifiers for the host OS.
-    pub fn to_modifiers(self) -> Modifiers {
-        self.for_os(cfg!(target_os = "macos"))
-    }
-
-    fn for_os(self, macos: bool) -> Modifiers {
-        Modifiers {
-            control: self.ctrl || (self.cmd && !macos),
-            alt: self.alt,
-            shift: self.shift,
-            platform: self.meta || (self.cmd && macos),
-            function: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShotButton {
-    #[default]
-    Left,
-    Right,
-    Middle,
-}
-
-impl From<ShotButton> for MouseButton {
-    fn from(button: ShotButton) -> Self {
-        match button {
-            ShotButton::Left => MouseButton::Left,
-            ShotButton::Right => MouseButton::Right,
-            ShotButton::Middle => MouseButton::Middle,
-        }
-    }
-}
-
-/// One script step. Positions are logical pixels. An `offset` moves the
-/// target point from the center of the element.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ShotStep {
-    WaitFrames {
-        #[serde(default = "one")]
-        n: u32,
-    },
-    AdvanceMs {
-        ms: u64,
-        #[serde(default = "sixty")]
-        fps: u32,
-    },
-    DumpIds {
-        prefix: Option<String>,
-        out: Option<PathBuf>,
-    },
-    ClickId {
-        id: String,
-        #[serde(default)]
-        button: ShotButton,
-        #[serde(default = "one")]
-        clicks: u32,
-        #[serde(default)]
-        modifiers: ShotModifiers,
-        #[serde(default)]
-        offset: [f32; 2],
-    },
-    ClickXy {
-        x: f32,
-        y: f32,
-        #[serde(default)]
-        button: ShotButton,
-        #[serde(default = "one")]
-        clicks: u32,
-        #[serde(default)]
-        modifiers: ShotModifiers,
-    },
-    HoverId {
-        id: String,
-        #[serde(default)]
-        offset: [f32; 2],
-    },
-    HoverXy {
-        x: f32,
-        y: f32,
-    },
-    Drag {
-        from_id: Option<String>,
-        from_xy: Option<[f32; 2]>,
-        to_id: Option<String>,
-        to_xy: Option<[f32; 2]>,
-        #[serde(default = "six")]
-        steps: u32,
-        #[serde(default)]
-        button: ShotButton,
-        #[serde(default)]
-        modifiers: ShotModifiers,
-    },
-    Scroll {
-        id: Option<String>,
-        x: Option<f32>,
-        y: Option<f32>,
-        #[serde(default)]
-        dx: f32,
-        dy: f32,
-    },
-    Key {
-        key: String,
-        #[serde(default)]
-        cmd: bool,
-        #[serde(default)]
-        ctrl: bool,
-        #[serde(default)]
-        meta: bool,
-        #[serde(default)]
-        alt: bool,
-        #[serde(default)]
-        shift: bool,
-    },
-    TypeText {
-        text: String,
-    },
-    ImePreedit {
-        text: String,
-        selected_utf16: Option<[usize; 2]>,
-    },
-    Shot {
-        out: PathBuf,
-        crop_id: Option<String>,
-        #[serde(default)]
-        pad: f32,
-        snapshot_out: Option<PathBuf>,
-        #[serde(default)]
-        audit: bool,
-    },
-}
-
-fn one() -> u32 {
-    1
-}
-fn six() -> u32 {
-    6
-}
-fn sixty() -> u32 {
-    60
-}
-
-impl ShotStep {
-    /// Steps that read or target the screen draw the frame that earlier input
-    /// made stale, so a popover that input opened has its hitboxes and its
-    /// input handler.
-    fn needs_fresh_frame(&self) -> bool {
-        !matches!(self, Self::WaitFrames { .. } | Self::AdvanceMs { .. })
-    }
-}
+use crate::script_steps::validate_pointer_steps;
+pub use crate::script_steps::{ShotBatch, ShotButton, ShotConfig, ShotModifiers, ShotStep};
 
 /// The window that a script drives.
 #[derive(Clone, Copy)]
@@ -391,6 +198,14 @@ struct Runner<'a, 'b> {
     base_dir: &'b Path,
     dirty: bool,
     written: Vec<PathBuf>,
+    pointer: Pointer,
+}
+
+#[derive(Default)]
+struct Pointer {
+    position: Point<ui::Pixels>,
+    button: MouseButton,
+    modifiers: Modifiers,
 }
 
 impl Runner<'_, '_> {
@@ -406,12 +221,17 @@ impl Runner<'_, '_> {
         ))
     }
 
-    fn either_point(&self, id: &Option<String>, xy: Option<[f32; 2]>) -> Result<Point<ui::Pixels>> {
-        match (id, xy) {
-            (Some(id), None) => self.point_of(id, [0.0, 0.0]),
-            (None, Some([x, y])) => Ok(point(px(x), px(y))),
-            _ => bail!("give exactly one of an id and an xy point"),
+    fn pointer_point(
+        &self,
+        id: &Option<String>,
+        xy: Option<[f32; 2]>,
+    ) -> Result<Point<ui::Pixels>> {
+        debug_assert_ne!(id.is_some(), xy.is_some());
+        if let Some(id) = id {
+            return self.point_of(id, [0.0, 0.0]);
         }
+        let [x, y] = xy.unwrap_or_default();
+        Ok(point(px(x), px(y)))
     }
 
     fn mouse_move(&self, position: Point<ui::Pixels>, pressed: Option<MouseButton>, m: Modifiers) {
@@ -420,6 +240,57 @@ impl Runner<'_, '_> {
             pressed_button: pressed,
             modifiers: m,
         }));
+    }
+
+    fn pointer_down(&mut self, position: Point<ui::Pixels>, button: ShotButton, m: ShotModifiers) {
+        let (button, modifiers) = (button.into(), m.to_modifiers());
+        self.mouse_move(position, None, modifiers);
+        self.t.input(PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.pointer = Pointer {
+            position,
+            button,
+            modifiers,
+        };
+    }
+
+    fn pointer_move(
+        &mut self,
+        to: Point<ui::Pixels>,
+        steps: u32,
+        frames_dir: Option<&Path>,
+    ) -> Result<()> {
+        let frames_dir = frames_dir.map(|dir| self.path(dir));
+        let from = self.pointer.position;
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let at = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            self.mouse_move(at, Some(self.pointer.button), self.pointer.modifiers);
+            self.t.frame();
+            if let Some(dir) = &frames_dir {
+                let out = dir.join(format!("{i:04}.png"));
+                capture_png(self.t, &out, None)?;
+                self.written.push(out);
+            }
+        }
+        self.pointer.position = to;
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn pointer_up(&mut self) {
+        self.t.input(PlatformInput::MouseUp(MouseUpEvent {
+            button: self.pointer.button,
+            position: self.pointer.position,
+            modifiers: self.pointer.modifiers,
+            click_count: 1,
+        }));
+        self.dirty = true;
     }
 
     fn click(
@@ -535,31 +406,31 @@ impl Runner<'_, '_> {
                 button,
                 modifiers,
             } => {
-                let from = self.either_point(from_id, *from_xy)?;
-                let to = self.either_point(to_id, *to_xy)?;
-                let (button, modifiers) = (MouseButton::from(*button), modifiers.to_modifiers());
-                self.mouse_move(from, None, modifiers);
-                self.t.input(PlatformInput::MouseDown(MouseDownEvent {
-                    button,
-                    position: from,
-                    modifiers,
-                    click_count: 1,
-                    first_mouse: false,
-                }));
-                let steps = (*steps).max(1);
-                for i in 1..=steps {
-                    let t = i as f32 / steps as f32;
-                    let at = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
-                    self.mouse_move(at, Some(button), modifiers);
-                    self.t.frame();
-                }
-                self.t.input(PlatformInput::MouseUp(MouseUpEvent {
-                    button,
-                    position: to,
-                    modifiers,
-                    click_count: 1,
-                }));
+                let from = self.pointer_point(from_id, *from_xy)?;
+                let to = self.pointer_point(to_id, *to_xy)?;
+                self.pointer_down(from, *button, *modifiers);
+                self.pointer_move(to, (*steps).max(1), None)?;
+                self.pointer_up();
             }
+            ShotStep::PointerDown {
+                id,
+                xy,
+                button,
+                modifiers,
+            } => {
+                let from = self.pointer_point(id, *xy)?;
+                self.pointer_down(from, *button, *modifiers);
+            }
+            ShotStep::PointerMove {
+                id,
+                xy,
+                steps,
+                frames_dir,
+            } => {
+                let to = self.pointer_point(id, *xy)?;
+                self.pointer_move(to, *steps, frames_dir.as_deref())?;
+            }
+            ShotStep::PointerUp {} => self.pointer_up(),
             ShotStep::Scroll { id, x, y, dx, dy } => {
                 let position = match (id, x, y) {
                     (Some(id), None, None) => self.point_of(id, [0.0, 0.0])?,
@@ -656,9 +527,66 @@ impl Runner<'_, '_> {
     }
 }
 
+fn prepare_steps(steps: &[ShotStep], base_dir: &Path) -> Result<()> {
+    validate_pointer_steps(steps)?;
+    let mut seen = HashSet::new();
+    let mut frame_dirs = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let ShotStep::PointerMove {
+            frames_dir: Some(dir),
+            ..
+        } = step
+        else {
+            continue;
+        };
+        let dir = base_dir.join(dir);
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("step {index}: creating frames_dir {}", dir.display()))?;
+        let canonical = dir
+            .canonicalize()
+            .with_context(|| format!("step {index}: resolving frames_dir {}", dir.display()))?;
+        if !seen.insert(canonical.clone()) {
+            bail!(
+                "step {index}: frames_dir {} was already used in this script",
+                dir.display()
+            );
+        }
+        frame_dirs.push((index, canonical));
+    }
+    for (index, dir) in frame_dirs {
+        clear_stale_frames(&dir)
+            .with_context(|| format!("step {index}: clearing frames_dir {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn clear_stale_frames(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let numbered_png = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".png"))
+            .is_some_and(|stem| stem.len() == 4 && stem.bytes().all(|byte| byte.is_ascii_digit()));
+        if numbered_png && entry.file_type()?.is_file() {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs `steps` in order against `target`. Relative paths resolve against
 /// `base_dir`. Returns the files that the steps wrote.
 pub fn run_steps(
+    target: &ShotTarget<'_>,
+    steps: &[ShotStep],
+    base_dir: &Path,
+) -> Result<Vec<PathBuf>> {
+    prepare_steps(steps, base_dir)?;
+    run_validated_steps(target, steps, base_dir)
+}
+
+fn run_validated_steps(
     target: &ShotTarget<'_>,
     steps: &[ShotStep],
     base_dir: &Path,
@@ -668,6 +596,7 @@ pub fn run_steps(
         base_dir,
         dirty: true,
         written: Vec::new(),
+        pointer: Pointer::default(),
     };
     let mut frames = Vec::new();
     for (index, step) in steps.iter().enumerate() {
@@ -718,8 +647,10 @@ pub fn run_shot_cli<H: ShotHost>(
         serde_json::from_str(&text).with_context(|| format!("parsing {}", script.display()))?;
     let base_dir =
         out_dir.unwrap_or_else(|| script.parent().unwrap_or(Path::new("")).to_path_buf());
+    prepare_steps(&batch.steps, &base_dir)
+        .with_context(|| format!("validating {}", script.display()))?;
     let host = open(&batch.config)?;
-    let written = run_steps(&host.shot_target(), &batch.steps, &base_dir)?;
+    let written = run_validated_steps(&host.shot_target(), &batch.steps, &base_dir)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({ "written": written }))?
@@ -797,6 +728,9 @@ mod tests {
             {"op": "hover_id", "id": "a"},
             {"op": "hover_xy", "x": 3, "y": 4},
             {"op": "drag", "from_id": "a", "to_xy": [5, 6]},
+            {"op": "pointer_down", "id": "a"},
+            {"op": "pointer_move", "xy": [5, 6]},
+            {"op": "pointer_up"},
             {"op": "scroll", "id": "a", "dy": -120},
             {"op": "key", "key": "z", "cmd": true, "shift": true},
             {"op": "type_text", "text": "中文 abc 😀"},
@@ -848,6 +782,19 @@ mod tests {
                 button: ShotButton::Left,
                 modifiers: ShotModifiers::default(),
             },
+            ShotStep::PointerDown {
+                id: Some("a".into()),
+                xy: None,
+                button: ShotButton::Left,
+                modifiers: ShotModifiers::default(),
+            },
+            ShotStep::PointerMove {
+                id: None,
+                xy: Some([5.0, 6.0]),
+                steps: 1,
+                frames_dir: None,
+            },
+            ShotStep::PointerUp {},
             ShotStep::Scroll {
                 id: Some("a".into()),
                 x: None,
@@ -887,6 +834,9 @@ mod tests {
             r#"{"op": "click_id", "id": "a", "click": 2}"#,
             r#"{"op": "teleport"}"#,
             r#"{"op": "advance_ms"}"#,
+            r#"{"op": "pointer_up", "button": "right"}"#,
+            r#"{"op": "pointer_up", "id": "pointer.target"}"#,
+            r#"{"op": "pointer_up", "xy": [10, 20]}"#,
         ] {
             assert!(serde_json::from_str::<ShotStep>(bad).is_err(), "{bad}");
         }
@@ -1037,12 +987,12 @@ mod tests {
         }
     }
 
-    fn open_probe() -> (Session, Rc<RefCell<Vec<String>>>, Rc<Cell<usize>>) {
+    fn open_test_window<V: Render + 'static>(
+        build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+    ) -> Session {
         let platform = HeadlessPlatform::new(200, 100, 2.0);
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let renders = Rc::new(Cell::new(0));
         let opened = Rc::new(RefCell::new(None));
-        let (log_in, renders_in, opened_in) = (log.clone(), renders.clone(), opened.clone());
+        let opened_in = opened.clone();
         let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
             let window = cx.open_window(
                 WindowOptions {
@@ -1052,27 +1002,387 @@ mod tests {
                     ))),
                     ..WindowOptions::default()
                 },
-                |window, cx| {
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    cx.new(|_| Probe {
-                        focus,
-                        log: log_in,
-                        renders: renders_in,
-                    })
-                },
+                |window, cx| cx.new(|cx| build(window, cx)),
             );
             *opened_in.borrow_mut() = Some(window.map(AnyWindowHandle::from));
         });
         let window = opened.borrow_mut().take().unwrap().unwrap();
         let headless_win = platform.windows().into_iter().next().unwrap();
-        let session = Session {
+        Session {
             platform,
             app,
             window,
             headless_win,
-        };
+        }
+    }
+
+    fn open_probe() -> (Session, Rc<RefCell<Vec<String>>>, Rc<Cell<usize>>) {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let renders = Rc::new(Cell::new(0));
+        let (log_in, renders_in) = (log.clone(), renders.clone());
+        let session = open_test_window(move |window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Probe {
+                focus,
+                log: log_in,
+                renders: renders_in,
+            }
+        });
         (session, log, renders)
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum PointerAction {
+        Frame,
+        Move(Option<MouseButton>, Point<ui::Pixels>, Modifiers),
+        Down(MouseButton, Point<ui::Pixels>, Modifiers, usize, bool),
+        Up(MouseButton, Point<ui::Pixels>, Modifiers, usize),
+    }
+
+    #[derive(Default)]
+    struct PointerProbe {
+        actions: Vec<PointerAction>,
+        held_x: Option<u8>,
+        move_target_on_press: bool,
+    }
+
+    impl Render for PointerProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.actions.push(PointerAction::Frame);
+            window.request_animation_frame();
+            let color = self
+                .held_x
+                .map_or(0xffffff, |x| (u32::from(x) << 16) | 0xff);
+            let target_left = if self.move_target_on_press && self.held_x.is_some() {
+                130.0
+            } else {
+                90.0
+            };
+            div()
+                .size_full()
+                .bg(ui::rgb(color))
+                .capture_any_mouse_down(cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                    view.actions.push(PointerAction::Down(
+                        event.button,
+                        event.position,
+                        event.modifiers,
+                        event.click_count,
+                        event.first_mouse,
+                    ));
+                    view.held_x = Some(f32::from(event.position.x) as u8);
+                    cx.notify();
+                }))
+                .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                    view.actions.push(PointerAction::Move(
+                        event.pressed_button,
+                        event.position,
+                        event.modifiers,
+                    ));
+                    if event.pressed_button.is_some() {
+                        view.held_x = Some(f32::from(event.position.x) as u8);
+                        cx.notify();
+                    }
+                }))
+                .capture_any_mouse_up(cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                    view.actions.push(PointerAction::Up(
+                        event.button,
+                        event.position,
+                        event.modifiers,
+                        event.click_count,
+                    ));
+                    view.held_x = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .snapshot("pointer.target", None)
+                        .absolute()
+                        .left(px(target_left))
+                        .top(px(10.0))
+                        .w(px(20.0))
+                        .h(px(20.0)),
+                )
+        }
+    }
+
+    fn run_json(session: &Session, json: &str, dir: &Path) -> Result<Vec<PathBuf>> {
+        let steps: Vec<ShotStep> = serde_json::from_str(json)?;
+        run_steps(&session.shot_target(), &steps, dir)
+    }
+
+    fn pointer_actions(session: &Session) -> Vec<PointerAction> {
+        session
+            .shot_target()
+            .update(|window, cx| {
+                let view = window.root::<PointerProbe>().unwrap().unwrap();
+                view.read(cx).actions.clone()
+            })
+            .unwrap()
+    }
+
+    fn record_drag(json: &str, move_target_on_press: bool) -> Vec<PointerAction> {
+        let session = open_test_window(move |_, _| PointerProbe {
+            move_target_on_press,
+            ..PointerProbe::default()
+        });
+        let initial = pointer_actions(&session).len();
+        run_json(&session, json, Path::new("")).unwrap();
+        pointer_actions(&session).split_off(initial)
+    }
+
+    #[test]
+    fn pointer_steps_match_drag_events_and_refresh_after_press() {
+        use MouseButton::Left;
+        use PointerAction::{Down, Frame, Move, Up};
+
+        let at = |x, y| point(px(x), px(y));
+        let m = Modifiers::default();
+        let legacy_order = [
+            Frame,
+            Move(None, at(10.0, 20.0), m),
+            Down(Left, at(10.0, 20.0), m, 1, false),
+            Move(Some(Left), at(20.0, 25.0), m),
+            Frame,
+            Move(Some(Left), at(30.0, 30.0), m),
+            Frame,
+            Move(Some(Left), at(40.0, 35.0), m),
+            Frame,
+            Move(Some(Left), at(50.0, 40.0), m),
+            Frame,
+            Move(Some(Left), at(60.0, 45.0), m),
+            Frame,
+            Move(Some(Left), at(70.0, 50.0), m),
+            Frame,
+            Up(Left, at(70.0, 50.0), m, 1),
+        ];
+        let cases = [
+            (
+                r#"[{"op":"drag","from_xy":[10,20],"to_xy":[70,50]}]"#,
+                r#"[
+                    {"op":"pointer_down","xy":[10,20]},
+                    {"op":"pointer_move","xy":[70,50],"steps":6},
+                    {"op":"pointer_up"}
+                ]"#,
+                6,
+                Some(legacy_order.as_slice()),
+            ),
+            (
+                r#"[{"op":"drag","from_xy":[10,20],"to_id":"pointer.target","steps":1,
+                    "button":"right","modifiers":{"shift":true,"alt":true}}]"#,
+                r#"[
+                    {"op":"pointer_down","xy":[10,20],"button":"right",
+                     "modifiers":{"shift":true,"alt":true}},
+                    {"op":"pointer_move","id":"pointer.target"},
+                    {"op":"pointer_up"}
+                ]"#,
+                1,
+                None,
+            ),
+            (
+                r#"[{"op":"drag","from_id":"pointer.target","to_xy":[10,20],"steps":0}]"#,
+                r#"[
+                    {"op":"pointer_down","id":"pointer.target"},
+                    {"op":"pointer_move","xy":[10,20]},
+                    {"op":"pointer_up"}
+                ]"#,
+                1,
+                None,
+            ),
+        ];
+        for (drag, split, moves, order) in cases {
+            let legacy = record_drag(drag, false);
+            if let Some(order) = order {
+                assert_eq!(legacy, order, "{drag}");
+            }
+            let frames = legacy.iter().filter(|action| **action == Frame).count();
+            assert_eq!(frames, moves + 1, "{drag}");
+            let mut split_order = legacy;
+            split_order.insert(3, Frame);
+            assert_eq!(record_drag(split, false), split_order, "{split}");
+        }
+    }
+
+    #[test]
+    fn id_target_uses_the_layout_at_its_step() {
+        use MouseButton::Left;
+        use PointerAction::{Frame, Move, Up};
+
+        let cases = [
+            (
+                r#"[{"op":"drag","from_xy":[10,20],"to_id":"pointer.target","steps":1}]"#,
+                100.0,
+                2,
+            ),
+            (
+                r#"[
+                    {"op":"pointer_down","xy":[10,20]},
+                    {"op":"pointer_move","id":"pointer.target"},
+                    {"op":"pointer_up"}
+                ]"#,
+                140.0,
+                3,
+            ),
+        ];
+        for (json, x, frames) in cases {
+            let actions = record_drag(json, true);
+            let at = point(px(x), px(20.0));
+            let m = Modifiers::default();
+            assert_eq!(
+                &actions[actions.len() - 3..],
+                [Move(Some(Left), at, m), Frame, Up(Left, at, m, 1)],
+                "{json}"
+            );
+            assert_eq!(
+                actions.iter().filter(|action| **action == Frame).count(),
+                frames
+            );
+        }
+    }
+
+    #[test]
+    fn pointer_frames_replace_old_numbers_and_shots_show_the_held_position() {
+        let session = open_test_window(|_, _| PointerProbe::default());
+        let dir = std::env::temp_dir().join(format!("ui-harness-pointer-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/0007.png")).unwrap();
+        for name in ["0006.png", "00000.png", "notes.png"] {
+            std::fs::write(dir.join("a").join(name), b"old").unwrap();
+        }
+        let written = run_json(
+            &session,
+            r#"[
+                {"op":"pointer_down","xy":[10,20]},
+                {"op":"pointer_move","xy":[60,20],"steps":5,"frames_dir":"a"},
+                {"op":"advance_ms","ms":100},
+                {"op":"shot","out":"held.png"},
+                {"op":"pointer_move","xy":[70,20],"frames_dir":"b"},
+                {"op":"pointer_up"},
+                {"op":"shot","out":"released.png"}
+            ]"#,
+            &dir,
+        )
+        .unwrap();
+        let expected = [
+            ("a/0001.png", [20, 0, 255, 255]),
+            ("a/0002.png", [30, 0, 255, 255]),
+            ("a/0003.png", [40, 0, 255, 255]),
+            ("a/0004.png", [50, 0, 255, 255]),
+            ("a/0005.png", [60, 0, 255, 255]),
+            ("held.png", [60, 0, 255, 255]),
+            ("b/0001.png", [70, 0, 255, 255]),
+            ("released.png", [255, 255, 255, 255]),
+        ];
+        assert_eq!(written, expected.map(|(path, _)| dir.join(path)));
+        for (path, rgba) in expected {
+            let image = image::open(dir.join(path)).unwrap().into_rgba8();
+            assert_eq!(image.get_pixel(4, 4).0, rgba, "{path}");
+        }
+        assert!(!dir.join("a/0006.png").exists());
+        assert!(dir.join("a/0007.png").is_dir());
+        for name in ["00000.png", "notes.png"] {
+            assert_eq!(std::fs::read(dir.join("a").join(name)).unwrap(), b"old");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_pointer_scripts_report_the_step() {
+        let cases = [
+            (
+                r#"[{"op":"pointer_up"}]"#,
+                "step 0: pointer_up needs pointer_down first",
+            ),
+            (
+                r#"[{"op":"pointer_move","xy":[5,10]}]"#,
+                "step 0: pointer_move needs pointer_down first",
+            ),
+            (
+                r#"[{"op":"pointer_down","xy":[5,10]},{"op":"pointer_down","xy":[6,10]}]"#,
+                "step 1: pointer_down follows pointer_down at step 0 without pointer_up",
+            ),
+            (
+                r#"[{"op":"wait_frames"},{"op":"pointer_down","xy":[5,10]},{"op":"wait_frames"}]"#,
+                "step 1: pointer_down needs pointer_up before the script ends",
+            ),
+            (
+                r#"[{"op":"pointer_down","id":"pointer.target","xy":[5,10]}]"#,
+                "step 0: pointer_down needs exactly one of id and xy",
+            ),
+            (
+                r#"[{"op":"pointer_down","xy":[5,10]},{"op":"pointer_move"}]"#,
+                "step 1: pointer_move needs exactly one of id and xy",
+            ),
+            (
+                r#"[{"op":"pointer_down","xy":[5,10]},{"op":"pointer_move","xy":[6,10],"steps":0}]"#,
+                "step 1: pointer_move steps must be above 0",
+            ),
+            (
+                r#"[{"op":"pointer_down","xy":[5,10]},{"op":"hover_xy","x":5,"y":10}]"#,
+                "step 1: call pointer_up before a click, hover, or drag",
+            ),
+            (
+                r#"[{"op":"drag","from_id":"source","from_xy":[5,10],"to_xy":[20,30]}]"#,
+                "step 0: drag needs exactly one of an id and an xy point at each end",
+            ),
+        ];
+        for (json, expected) in cases {
+            let steps: Vec<ShotStep> = serde_json::from_str(json).unwrap();
+            let error = validate_pointer_steps(&steps).unwrap_err();
+            assert_eq!(error.to_string(), expected, "{json}");
+        }
+    }
+
+    #[test]
+    fn duplicate_frame_dirs_fail_before_input_or_output() {
+        let session = open_test_window(|_, _| PointerProbe::default());
+        let dir = std::env::temp_dir().join(format!(
+            "ui-harness-duplicate-frames-{}",
+            std::process::id()
+        ));
+        let out = dir.join("output");
+        let frames = out.join("frames");
+        std::fs::create_dir_all(&frames).unwrap();
+        let sentinel = frames.join("0001.png");
+        std::fs::write(&sentinel, b"prior output").unwrap();
+        let json = r#"[
+            {"op":"pointer_down","xy":[5,10]},
+            {"op":"pointer_move","xy":[6,10],"frames_dir":"frames"},
+            {"op":"pointer_move","xy":[7,10],"frames_dir":"frames/."},
+            {"op":"pointer_up"}
+        ]"#;
+        let before = pointer_actions(&session);
+        let error = run_json(&session, json, &out).unwrap_err();
+        let expected = format!(
+            "step 2: frames_dir {} was already used in this script",
+            out.join("frames/.").display()
+        );
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(pointer_actions(&session), before);
+
+        let script = dir.join("batch.json");
+        std::fs::write(&script, format!(r#"{{"steps":{json}}}"#)).unwrap();
+        let opened = Cell::new(false);
+        let error = run_shot_cli::<Session>(
+            &[
+                "--script".into(),
+                script.to_string_lossy().into_owned(),
+                "--out-dir".into(),
+                out.to_string_lossy().into_owned(),
+            ],
+            |_| {
+                opened.set(true);
+                bail!("the host opened before validation");
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{error:#}"),
+            format!("validating {}: {expected}", script.display())
+        );
+        assert!(!opened.get());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"prior output");
+        assert_eq!(std::fs::read_dir(&frames).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
