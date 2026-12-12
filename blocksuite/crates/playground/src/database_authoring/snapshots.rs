@@ -158,8 +158,15 @@ fn union(a: FlowRect, b: FlowRect) -> FlowRect {
 mod tests {
     use std::collections::BTreeMap;
 
-    use blocksuite_editor::database::with_database_snapshots;
-    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+    use blocksuite_editor::{block_flow::FlowRect, database::with_database_snapshots};
+    use blocksuite_playground_doc::{
+        read::BlockContent,
+        schema::{BlockSpec, ParagraphType},
+    };
+    use ui::{
+        AppContext, Application, Bounds, HeadlessPlatform, IntoElement, PlatformWindow, Render,
+        SnapshotRect, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    };
     use y_octo::{Any, SessionValue};
 
     use crate::{
@@ -169,6 +176,255 @@ mod tests {
             tests_inline_and_popovers::{open_authoring_window, open_scaled_authoring_window},
         },
     };
+
+    #[test]
+    fn embedded_database_hover_follows_scroll_and_kanban_buttons_take_clicks() {
+        use crate::database_authoring::{
+            hover::{
+                calendar_day_new_row_rect, kanban_card_ops_rects, kanban_lane_header_ops_rects,
+                table_row_ops_rects,
+            },
+            tests::read_db,
+            tests_dnd_motion::mouse_move,
+        };
+
+        struct OffsetHost(ui::Entity<crate::PlaygroundView>, f32, f32);
+        impl Render for OffsetHost {
+            fn render(&mut self, _: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .pl(px(self.1))
+                    .pt(px(self.2))
+                    .child(self.0.clone())
+            }
+        }
+
+        fn rect(bounds: SnapshotRect) -> FlowRect {
+            FlowRect::new(bounds.x, bounds.y, bounds.width, bounds.height)
+        }
+
+        for (dx, dy) in [(248.0, 92.0), (764.0, 92.0)] {
+            with_database_snapshots(|| {
+                let (mut doc, db) = build_regression_doc();
+                let body = "Outside the database\n".repeat(32);
+                let page = doc.workspace.page_mut(HOME_PAGE_ID).unwrap();
+                page.set_database_cell_value(
+                    &db,
+                    "r1",
+                    "c-status",
+                    blocksuite_playground_doc::schema::DatabaseCellSpec::Null,
+                    6,
+                )
+                .unwrap();
+                page.add_block(
+                    "after-database",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: body.clone(),
+                    },
+                    Some("p-note"),
+                    None,
+                    6,
+                )
+                .unwrap();
+
+                let platform = HeadlessPlatform::new(1280, 800, 1.0);
+                let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+                    crate::register_bundled_fonts(cx).unwrap();
+                });
+                let win = app.update(|cx| {
+                    let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(800.0)));
+                    let options = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    };
+                    cx.open_window(options, |_, cx| {
+                        let editor = cx.new(|cx| {
+                            let mut view = crate::PlaygroundView::with_options(
+                                PlaygroundOptions {
+                                    hide_chrome: true,
+                                    ..Default::default()
+                                },
+                                cx,
+                            );
+                            view.set_calendar_clock(Some(std::rc::Rc::new(|| {
+                                (1_773_014_400_000, 0)
+                            })));
+                            view.set_document(doc, cx);
+                            view
+                        });
+                        cx.new(|_| OffsetHost(editor, dx, dy))
+                    })
+                    .unwrap()
+                });
+                let editor = app.update(|cx| win.read(cx).unwrap().0.clone());
+                let hw = platform.windows().into_iter().next().unwrap();
+                let tick = || {
+                    platform.run_until_parked();
+                    hw.request_frame();
+                    platform.run_until_parked();
+                };
+                let frame = || {
+                    app.update(|cx| win.update(cx, |_, w, _| w.frame_snapshot().clone()))
+                        .unwrap()
+                };
+                let db_bounds = |suffix: &str| {
+                    rect(frame().elements[&format!("page.block.{db}.{suffix}")].bounds)
+                };
+                let hover = |r: FlowRect| {
+                    mouse_move(&hw, r.x + r.w * 0.5, r.y + r.h * 0.5, false);
+                    tick();
+                };
+                let check_rect = |id: &str, expected: FlowRect| {
+                    let actual = rect(frame().elements[id].bounds);
+                    for (a, e) in [
+                        (actual.x, expected.x),
+                        (actual.y, expected.y),
+                        (actual.w, expected.w),
+                        (actual.h, expected.h),
+                    ] {
+                        assert!(
+                            (a - e).abs() <= 1.0,
+                            "{id}: expected {expected:?}, got {actual:?}"
+                        );
+                    }
+                };
+                let click = |id: &str| {
+                    let r = frame().elements[id].bounds;
+                    hw.simulate_click(point(px(r.x + r.width * 0.5), px(r.center_y())));
+                    tick();
+                };
+                let assert_body_text = || {
+                    app.update(|cx| {
+                        let view = editor.read(cx);
+                        let block = view
+                            .page_snapshot()
+                            .unwrap()
+                            .block("after-database")
+                            .unwrap();
+                        let BlockContent::Paragraph { text, .. } = &block.content else {
+                            panic!("expected the paragraph after the database");
+                        };
+                        assert_eq!(text.plain, body);
+                    });
+                };
+                tick();
+                assert_eq!(
+                    app.update(|cx| editor.read(cx).view_window_offset()),
+                    (dx, dy)
+                );
+
+                for (view_id, target) in [
+                    ("v-table", "cell.r1.title"),
+                    ("v-cal-single", "calendar.day.2026-03-09"),
+                    ("v-kanban", "kanban.group.Ungroups.card.r1"),
+                ] {
+                    app.update(|cx| {
+                        editor.update(cx, |v, cx| {
+                            v.set_database_active_view(&db, view_id, cx);
+                        })
+                    });
+                    tick();
+                    let mut unscrolled = None;
+                    let scroll_cases = [(0.0, 0.0), (0.0, 48.0), (24.0, 48.0)];
+                    let count = if view_id == "v-kanban" { 3 } else { 2 };
+                    for &(scroll_x, scroll_y) in &scroll_cases[..count] {
+                        app.update(|cx| {
+                            editor.update(cx, |v, cx| {
+                                v.scroll_database_x(&db, scroll_x, cx);
+                                v.scroll_y = scroll_y;
+                                cx.notify();
+                            })
+                        });
+                        tick();
+                        let target_rect = db_bounds(target);
+                        let start: &FlowRect = unscrolled.get_or_insert(target_rect);
+                        assert!((target_rect.y - (start.y - scroll_y)).abs() <= 1.0);
+                        let pointer_rect = if view_id == "v-cal-single" {
+                            calendar_day_new_row_rect(target_rect)
+                        } else {
+                            target_rect
+                        };
+                        hover(pointer_rect);
+                        match view_id {
+                            "v-table" => {
+                                let (peek, menu) = table_row_ops_rects(target_rect);
+                                check_rect("overlay.table_row_op_peek", peek);
+                                check_rect("overlay.table_row_op_menu", menu);
+                                for (id, anchor) in [
+                                    ("overlay.table_row_checkbox", target_rect),
+                                    ("overlay.table_row_drag_handle", target_rect),
+                                    ("overlay.table_select_all", db_bounds("header.title")),
+                                ] {
+                                    let r = frame().elements[id].bounds;
+                                    assert!(
+                                        r.right() <= anchor.x + 1.0 && r.right() >= anchor.x - 36.0
+                                    );
+                                    assert!(
+                                        r.center_y() >= anchor.y && r.center_y() <= anchor.bottom()
+                                    );
+                                }
+                            }
+                            "v-cal-single" => {
+                                check_rect("overlay.calendar_day_hover", target_rect);
+                                check_rect(
+                                    "overlay.calendar_day_new_row",
+                                    calendar_day_new_row_rect(target_rect),
+                                );
+                                let event = db_bounds("calendar.day.2026-03-09.event.r1");
+                                hover(event);
+                                check_rect("overlay.calendar_event_hover", event);
+                            }
+                            _ => {
+                                assert!(
+                                    (target_rect.right() - (start.right() - scroll_x)).abs() <= 1.0
+                                );
+                                let (peek, menu) = kanban_card_ops_rects(target_rect);
+                                check_rect("overlay.kanban_card_hover", target_rect);
+                                check_rect("overlay.kanban_card_op_peek", peek);
+                                check_rect("overlay.kanban_card_op_menu", menu);
+                                let lane = db_bounds("kanban.group.Ungroups");
+                                let (add, menu) = kanban_lane_header_ops_rects(lane);
+                                check_rect("overlay.kanban_lane_op_add", add);
+                                check_rect("overlay.kanban_lane_op_menu", menu);
+                                let footer =
+                                    rect(frame().elements["overlay.kanban_lane_footer_add"].bounds);
+                                assert!((footer.x - target_rect.x).abs() <= 1.0);
+                                assert!((footer.right() - target_rect.right()).abs() <= 1.0);
+                                assert!((footer.y - (target_rect.bottom() + 12.0)).abs() <= 1.0);
+                            }
+                        }
+                    }
+                }
+
+                click("overlay.kanban_lane_footer_add");
+                let mut text_window = hw.clone();
+                let mut handler = text_window
+                    .take_input_handler()
+                    .expect("focused card title");
+                handler.replace_text_in_range(None, "q");
+                text_window.set_input_handler(handler);
+                tick();
+                app.update(|cx| {
+                    let data = read_db(editor.read(cx), &db);
+                    assert_eq!(data.rows.len(), 3);
+                    assert_eq!(data.rows.last().unwrap().title.plain, "q");
+                });
+                assert_body_text();
+                hw.simulate_click(point(px(dx + 30.0), px(dy + 20.0)));
+                tick();
+                hover(db_bounds("kanban.group.Ungroups.card.r1"));
+                click("overlay.kanban_lane_op_add");
+                assert_eq!(app.update(|cx| read_db(editor.read(cx), &db).rows.len()), 4);
+                hw.simulate_click(point(px(dx + 30.0), px(dy + 20.0)));
+                tick();
+                hover(db_bounds("kanban.group.Ungroups.card.r1"));
+                click("overlay.kanban_lane_op_menu");
+                assert!(frame().elements.contains_key("overlay.database_popover"));
+                assert_body_text();
+            });
+        }
+    }
 
     #[test]
     fn database_snapshots_show_visible_rows_for_each_view_only_on_request() {

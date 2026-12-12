@@ -237,13 +237,12 @@ impl PlaygroundView {
         }
     }
 
-    /// Screen-space overlay elements for active database drags (Kanban / Calendar / Table),
-    /// hover grips & resize guide lines, and 160 ms ease-out post-drop settle transitions.
+    /// Mount database hover and drag elements, which use window coordinates.
     pub(crate) fn database_dnd_overlay_elements(
         &mut self,
         window: &mut Window,
         cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Option<AnyElement> {
         let mut out = Vec::new();
         let palette = self.theme.palette();
         let now_ms = self.now_ms(cx);
@@ -654,6 +653,15 @@ impl PlaygroundView {
             }
         }
 
-        out
+        (!out.is_empty()).then(|| {
+            let (dx, dy) = self.view_window_offset();
+            div()
+                .absolute()
+                .left(px(-dx))
+                .top(px(-dy))
+                .size_full()
+                .children(out)
+                .into_any_element()
+        })
     }
 }
