@@ -648,8 +648,7 @@ pub(super) fn workspace_list(
         );
     }
 
-    let show_enable_cloud =
-        store.active_workspace().kind == WorkspaceKind::Local && !store.is_readonly_sqlite();
+    let show_enable_cloud = store.can_enable_cloud();
     let show_add_account = has_cloud_section || cloud.active_scope.is_some();
 
     let footer = div()

@@ -1,5 +1,6 @@
 mod actions;
 mod export_menu;
+mod history_tips;
 mod import_dialog;
 mod share_copy_link;
 mod share_menu;
@@ -27,7 +28,8 @@ use ui_tokens::icons;
 
 use super::{
     APP_TABS_HEIGHT, ControlId, DesktopPalette, DesktopShellView, DocTarget, HEADER_HEIGHT,
-    SPLIT_BREAKPOINT, backdrop, button, doc_link, glyph, icon_button,
+    SPLIT_BREAKPOINT, backdrop, button, detail_header::shows_lock_button, doc_link, glyph,
+    icon_button,
 };
 use crate::widgets::menu_item::{MenuRowStyle, menu_divider, menu_row, menu_surface};
 
@@ -64,10 +66,13 @@ enum OverlayKind {
         /// The `Export` row, which anchors the export submenu.
         export_row: TriggerBounds,
         show_share: bool,
+        /// The anchor's header updates this before the menu renders on each frame.
+        hide_doc_actions: Cell<bool>,
         scroll: OverlayScroll,
         export: Option<export_menu::ExportSubmenu>,
     },
     Trash(TrashConfirm),
+    HistoryTips(history_tips::HistoryTips),
     Info,
     Import(import_dialog::ImportDialog),
     ShareExport(OverlayScroll),
@@ -87,6 +92,7 @@ impl HeaderOverlay {
                 anchor,
                 export_row: TriggerBounds::default(),
                 show_share,
+                hide_doc_actions: Cell::default(),
                 scroll: OverlayScroll::default(),
                 export: None,
             },
@@ -106,7 +112,7 @@ impl HeaderOverlay {
                 shell.state.store.active_workspace().id == self.target.workspace
                     && shell.state.is_openable_doc(&self.target.doc)
             }
-            OverlayKind::Import(_) => {
+            OverlayKind::Import(_) | OverlayKind::HistoryTips(_) => {
                 shell.state.store.active_workspace().id == self.target.workspace
             }
             OverlayKind::Menu { .. } | OverlayKind::Share { .. } | OverlayKind::ShareExport(_) => {
@@ -129,11 +135,22 @@ impl HeaderOverlay {
 }
 
 impl DesktopShellView {
-    /// The anchor of the open `More` menu of `target`, which its button keeps up to date.
-    pub(super) fn header_menu_anchor(&self, target: &DocTarget) -> Option<TriggerBounds> {
+    /// Update the open menu with the current header layout and return its button anchor.
+    pub(super) fn refresh_header_menu_anchor(
+        &self,
+        target: &DocTarget,
+        hides_actions: bool,
+    ) -> Option<TriggerBounds> {
         let overlay = self.header_overlay.as_ref()?;
         match &overlay.kind {
-            OverlayKind::Menu { anchor, .. } if overlay.target == *target => Some(anchor.clone()),
+            OverlayKind::Menu {
+                anchor,
+                hide_doc_actions,
+                ..
+            } if overlay.target == *target => {
+                hide_doc_actions.set(hides_actions);
+                Some(anchor.clone())
+            }
             _ => None,
         }
     }
@@ -270,8 +287,12 @@ pub(in crate::workbench) fn render_header_overlay(
     if !overlay.is_current(shell) {
         return None;
     }
-    if let OverlayKind::Import(ref state) = overlay.kind {
-        return Some(import_dialog::render(state, shell, size, palette, cx));
+    match overlay.kind {
+        OverlayKind::Import(ref state) => {
+            return Some(import_dialog::render(state, shell, size, palette, cx));
+        }
+        OverlayKind::HistoryTips(ref tips) => return Some(tips.render(shell, size, palette, cx)),
+        _ => {}
     }
     let target = &overlay.target;
     let entry = shell.state.store.get_doc(&target.doc)?;
@@ -281,6 +302,7 @@ pub(in crate::workbench) fn render_header_overlay(
         ref anchor,
         ref export_row,
         show_share,
+        ref hide_doc_actions,
         ref scroll,
         ref export,
     } = overlay.kind
@@ -318,19 +340,14 @@ pub(in crate::workbench) fn render_header_overlay(
         } else {
             (ShellWorkbenchFavoriteAction, icons::FAVORITE)
         };
-        let template_label = if shell.state.store.doc_is_template(&entry.meta.id) {
-            DocHeaderMenuRemoveFromTemplates
-        } else {
-            DocHeaderMenuSaveAsTemplate
-        };
         let can_lock = shell.can_edit_doc(&entry.meta.id);
         let pane_locked = shell.is_pane_locked(target.pane, target.tab, &entry.meta.id);
-        let (lock_label, lock_icon) = if pane_locked {
-            (DocHeaderMenuUnlockPage, icons::UNLOCK)
-        } else {
-            (DocHeaderMenuLockPage, icons::LOCK)
-        };
-        let has_history = shell.active_cloud_workspace().is_some() && shell.collab.has_history_port;
+        // The menu offers the lock only while the header hides its lock button.
+        let lock_row =
+            can_lock && !shows_lock_button(can_lock, pane_locked, hide_doc_actions.get());
+        let store = &shell.state.store;
+        let show_history =
+            store.active_workspace().kind == WorkspaceKind::Cloud || store.can_enable_cloud();
         let row = |action, id, label, icon| Some((action, id, label, icon));
         let opt = |cond: bool, action, id, label, icon| cond.then_some((action, id, label, icon));
         let default_mode = SwitchMode(mode, view_mode);
@@ -352,8 +369,13 @@ pub(in crate::workbench) fn render_header_overlay(
                 ),
                 row(default_mode, "switch_mode", default_label, default_icon),
                 row(Favorite, "favorite", favorite_label, favorite_icon),
-                opt(can_lock, ToggleLock, "lock_page", lock_label, lock_icon),
-                row(ToggleTemplate, "template", template_label, icons::TEMPLATE),
+                opt(
+                    lock_row,
+                    ToggleLock,
+                    "lock_page",
+                    DocHeaderMenuLockPage,
+                    icons::LOCK,
+                ),
             ],
             &[
                 row(
@@ -378,7 +400,7 @@ pub(in crate::workbench) fn render_header_overlay(
                     row(Frames, "frames", DocHeaderMenuViewAllFrames, icons::FRAME)
                 },
                 opt(
-                    has_history,
+                    show_history,
                     History,
                     "history",
                     DocHeaderMenuHistory,
@@ -1186,6 +1208,36 @@ mod tests {
             })
         }
 
+        fn text(&self, id: &str) -> Option<String> {
+            self.app.update(|app| {
+                self.handle
+                    .update(app, |_, window, _| {
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .get(id)
+                            .and_then(|e| e.text.clone())
+                    })
+                    .unwrap()
+            })
+        }
+
+        fn click_at(&self, x: f32, y: f32) {
+            self.window.simulate_click(ui::point(px(x), px(y)));
+            self.window.request_frame();
+        }
+
+        fn read(&self, f: impl FnOnce(&DesktopShellView)) {
+            self.app
+                .update(|app| self.handle.update(app, |view, _, _| f(view)).unwrap());
+        }
+
+        fn update(&self, f: impl FnOnce(&mut DesktopShellView, &mut Context<DesktopShellView>)) {
+            self.app
+                .update(|app| self.handle.update(app, |view, _, cx| f(view, cx)).unwrap());
+            self.window.request_frame();
+        }
+
         fn click(&self, id: &str) {
             let b = self.rect(id).unwrap_or_else(|| panic!("{id}"));
             self.window
@@ -1285,5 +1337,185 @@ mod tests {
         assert!(shell.rect("desktop.header.export").is_none());
         shell.click("desktop.header.menu.export");
         assert!(shell.rect("desktop.header.export").is_some());
+    }
+
+    #[test]
+    fn more_menu_lists_the_rows_of_the_js_menu_in_a_local_workspace() {
+        // `menu/index.tsx` of `0.27.5`: no `Save as template` row (the properties table has
+        // the `Template` switch), no `Lock page` row beside the header lock button, and
+        // `View history version` in every workspace.
+        let shell = MenuShell::open("en", 1280, 800);
+        shell.click("desktop.topbar.more");
+        let rows = shell.app.update(|app| {
+            shell
+                .handle
+                .update(app, |_, window, _| {
+                    let mut rows: Vec<_> = window
+                        .frame_snapshot()
+                        .elements
+                        .iter()
+                        .filter_map(|(id, element)| {
+                            let row = id.strip_prefix("desktop.header.menu.")?;
+                            (!row.contains('.')).then(|| (element.bounds.y, row.to_owned()))
+                        })
+                        .collect();
+                    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+                })
+                .unwrap()
+        });
+        assert_eq!(
+            rows,
+            [
+                "rename",
+                "switch_mode",
+                "favorite",
+                "new_tab",
+                "split",
+                "doc_info",
+                "toc",
+                "history",
+                "duplicate",
+                "import",
+                "export",
+                "trash",
+            ]
+        );
+        assert_eq!(
+            shell.text("desktop.header.menu.history").as_deref(),
+            Some(Key::DocHeaderMenuHistory.t(Locale::En))
+        );
+    }
+
+    #[test]
+    fn history_row_opens_the_sync_tips_dialog_in_a_local_workspace() {
+        let locale = Locale::En;
+        for (button, cloud_flow) in [
+            ("desktop.header.history_tips.cancel", false),
+            ("desktop.header.history_tips.backdrop", false),
+            ("desktop.header.history_tips.confirm", true),
+        ] {
+            let shell = MenuShell::open("en", 1280, 800);
+            shell.click("desktop.topbar.more");
+            shell.click("desktop.header.menu.history");
+            assert!(shell.rect("desktop.header.menu").is_none());
+            for (id, text) in [
+                ("title", Key::DocHistoryTipsTitle),
+                ("description", Key::DocHistoryTipsDescription),
+                ("cancel", Key::ShellWorkbenchCancel),
+                ("confirm", Key::DocHistoryTipsConfirm),
+            ] {
+                assert_eq!(
+                    shell
+                        .text(&format!("desktop.header.history_tips.{id}"))
+                        .as_deref(),
+                    Some(text.t(locale)),
+                    "{id}"
+                );
+            }
+            let (card, art) = (
+                shell.rect("desktop.header.history_tips").expect("card"),
+                shell.rect("desktop.header.history_tips.art").expect("art"),
+            );
+            assert_eq!((card.width, art.width, art.height), (400.0, 400.0, 220.0));
+            assert_eq!((art.x, art.y), (card.x, card.y));
+            if button.ends_with("backdrop") {
+                shell.click_at(4.0, 4.0);
+            } else {
+                shell.click(button);
+            }
+            assert!(
+                shell.rect("desktop.header.history_tips").is_none(),
+                "{button}"
+            );
+            shell.read(|view| {
+                assert!(view.header_overlay.is_none(), "{button}");
+                assert_eq!(
+                    matches!(
+                        view.cloud.dialog,
+                        Some(crate::cloud::CloudDialog::SignIn { .. })
+                    ),
+                    cloud_flow,
+                    "{button}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn history_row_is_hidden_in_a_readonly_sqlite_preview() {
+        let shell = MenuShell::open("en", 1280, 800);
+        shell.update(|view, cx| {
+            let store = &mut view.state.store;
+            assert_eq!(store.active_workspace().kind, WorkspaceKind::Local);
+            store.sqlite_backing = Some(crate::sqlite_loader::SqliteLazyBacking::new(
+                "readonly-preview.affine",
+                "preview",
+                0,
+            ));
+            cx.notify();
+        });
+        shell.click("desktop.topbar.more");
+        assert!(shell.rect("desktop.header.menu").is_some());
+        assert!(shell.rect("desktop.header.menu.history").is_none());
+    }
+
+    #[test]
+    fn lock_row_shows_only_while_the_header_hides_its_lock_button() {
+        // A header under 300 px hides the button of an unlocked page.
+        for (width, locked, label) in [
+            (1280, false, None),
+            (290, false, Some("Seite sperren")),
+            (290, true, None),
+        ] {
+            let shell = MenuShell::open("de", width, 800);
+            if locked {
+                shell.update(|view, cx| {
+                    let pane = view.state.split.active();
+                    let (pane, tab) = (pane.id, pane.active_tab().id);
+                    let doc = view.state.split.active().active_route().doc_id().unwrap();
+                    let doc = doc.to_owned();
+                    view.toggle_pane_lock(pane, tab, &doc);
+                    cx.notify();
+                });
+            }
+            let context = format!("{width} px, locked {locked}");
+            assert_eq!(
+                shell.rect("desktop.topbar.lock_toggle").is_some(),
+                label.is_none(),
+                "{context}"
+            );
+            shell.click("desktop.topbar.more");
+            assert_eq!(
+                shell.text("desktop.header.menu.lock_page").as_deref(),
+                label,
+                "{context}"
+            );
+            if label.is_some() {
+                // The row locks the page, and the header then shows the button of the locked page.
+                shell.click("desktop.header.menu.lock_page");
+                assert!(shell.rect("desktop.topbar.lock_toggle").is_some());
+                shell.click("desktop.topbar.more");
+                assert!(shell.rect("desktop.header.menu.lock_page").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn lock_row_follows_the_header_width_while_the_menu_is_open() {
+        use ui::PlatformWindow as _;
+
+        let mut shell = MenuShell::open("en", 300, 800);
+        shell.click("desktop.topbar.more");
+        for (width, narrow) in [(300.0, false), (299.0, true), (300.0, false)] {
+            shell.window.resize(ui::size(px(width), px(800.0)));
+            shell.window.request_frame();
+            assert!(shell.rect("desktop.header.menu").is_some());
+            assert_eq!(shell.rect("desktop.topbar.lock_toggle").is_none(), narrow);
+            assert_eq!(
+                shell.rect("desktop.header.menu.lock_page").is_some(),
+                narrow
+            );
+        }
     }
 }

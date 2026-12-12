@@ -11,7 +11,6 @@ pub(super) enum MenuAction {
     Frames,
     Favorite,
     ToggleLock,
-    ToggleTemplate,
     Info,
     Split,
     Duplicate,
@@ -29,7 +28,6 @@ impl MenuAction {
             Self::Rename
                 | Self::SwitchMode(..)
                 | Self::Favorite
-                | Self::ToggleTemplate
                 | Self::Duplicate
                 | Self::Import
                 | Self::Trash
@@ -37,10 +35,7 @@ impl MenuAction {
     }
 
     pub(super) fn edits_locked_pane(self) -> bool {
-        matches!(
-            self,
-            Self::Rename | Self::SwitchMode(..) | Self::ToggleTemplate | Self::Trash
-        )
+        matches!(self, Self::Rename | Self::SwitchMode(..) | Self::Trash)
     }
 }
 
@@ -126,8 +121,16 @@ pub(super) fn run_menu_action(
             return;
         }
         MenuAction::History => {
-            shell.close_header_overlay(window, cx);
-            shell.open_doc_history(&target.doc, cx);
+            // A local workspace keeps no versions, so it asks to enable sync.
+            if shell.state.store.can_enable_cloud() {
+                let tips = HeaderOverlay::history_tips(target.clone(), cx);
+                shell.show_header_overlay(tips, window, cx);
+            } else {
+                shell.close_header_overlay(window, cx);
+                if shell.state.store.active_workspace().kind == WorkspaceKind::Cloud {
+                    shell.open_doc_history(&target.doc, cx);
+                }
+            }
             return;
         }
         MenuAction::Favorite => {
@@ -135,14 +138,6 @@ pub(super) fn run_menu_action(
         }
         MenuAction::ToggleLock => {
             shell.toggle_pane_lock(target.pane, target.tab, &target.doc);
-        }
-        MenuAction::ToggleTemplate => {
-            if shell.can_edit_doc(&target.doc) {
-                let next = !shell.state.store.doc_is_template(&target.doc);
-                if shell.state.store.set_doc_is_template(&target.doc, next) {
-                    shell.flush_persistence();
-                }
-            }
         }
         MenuAction::Split if f32::from(window.viewport_size().width) >= SPLIT_BREAKPOINT => {
             shell.sync_editors(cx);

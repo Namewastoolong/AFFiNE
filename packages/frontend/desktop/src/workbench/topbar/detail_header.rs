@@ -19,6 +19,16 @@ use crate::{
     split_view::{DesktopRoute, DocViewMode},
 };
 
+/// Whether the header shows its lock button. A narrow header (`hide_doc_actions`) keeps only
+/// the button of a locked page, and the `More` menu offers the lock in its place.
+pub(super) fn shows_lock_button(
+    can_toggle_lock: bool,
+    pane_locked: bool,
+    hide_doc_actions: bool,
+) -> bool {
+    can_toggle_lock && (pane_locked || !hide_doc_actions)
+}
+
 pub(in crate::workbench) fn render_detail_header(
     shell: &DesktopShellView,
     position: HeaderPosition,
@@ -346,10 +356,12 @@ pub(in crate::workbench) fn render_detail_header(
     }
     header = header.children(readonly.then(readonly_badge));
     if journal {
-        let lock_width = match (can_toggle_lock, pane_locked, hide_doc_actions) {
-            (true, true, _) => 78.0 + gap,
-            (true, false, false) => control_width,
-            _ => 0.0,
+        let lock_width = if !shows_lock_button(can_toggle_lock, pane_locked, hide_doc_actions) {
+            0.0
+        } else if pane_locked {
+            78.0 + gap
+        } else {
+            control_width
         };
         let icons_width = f32::from(outer_controls + 1) * control_width + lock_width;
         let mode_width = 2.0 * (mode_button_width + mode_padding) + mode_gap + gap;
@@ -389,7 +401,7 @@ pub(in crate::workbench) fn render_detail_header(
             ));
         }
     }
-    if can_toggle_lock && (pane_locked || !hide_doc_actions) {
+    if shows_lock_button(can_toggle_lock, pane_locked, hide_doc_actions) {
         let lock_target = target.clone();
         let lock = render_topbar_lock_control(
             index,
@@ -456,7 +468,9 @@ pub(in crate::workbench) fn render_detail_header(
     if !entry.meta.trashed {
         let menu_target = target.clone();
         // The open menu of this header keeps its anchor, so the menu follows the button on each frame.
-        let menu_anchor = shell.header_menu_anchor(&target).unwrap_or_default();
+        let menu_anchor = shell
+            .refresh_header_menu_anchor(&target, hide_doc_actions)
+            .unwrap_or_default();
         let more_bounds = menu_anchor.clone();
         let header_top = bottom - HEADER_HEIGHT;
         header = header.child(

@@ -432,10 +432,11 @@ fn templates_save_use_and_journal_default_template_application() {
         .append_paragraph(&tpl_id, sentinel, 1_764_301_500);
     let harness = ShellHarness::open(state, 1280, 800);
 
-    // Save as template via the header `...` menu.
-    harness.click_snapshot("desktop.topbar.more");
-    harness.click_snapshot("desktop.header.menu.template");
-    assert!(harness.update(|shell, _, _| shell.state.store.doc_is_template(&tpl_id)));
+    // Mark the page as a template, as the `Template` property does.
+    harness.update(|shell, _, cx| {
+        assert!(shell.state.store.set_doc_is_template(&tpl_id, true));
+        cx.notify();
+    });
 
     // Template banner + `Use this template` button appear in Page Header.
     let tpl_snap = harness.frame();

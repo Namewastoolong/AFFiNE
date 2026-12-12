@@ -284,6 +284,11 @@ impl DesktopDocStore {
             || self.frozen_workspace_id.as_deref() == Some(self.active_workspace().id.as_str())
     }
 
+    /// Whether the active workspace can start a move to the cloud.
+    pub(crate) fn can_enable_cloud(&self) -> bool {
+        self.active_workspace().kind == WorkspaceKind::Local && !self.is_readonly_sqlite()
+    }
+
     pub(crate) fn set_workspace_frozen(&mut self, workspace_id: Option<String>) {
         self.frozen_workspace_id = workspace_id;
     }

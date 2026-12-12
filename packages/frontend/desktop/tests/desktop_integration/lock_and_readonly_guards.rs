@@ -612,12 +612,11 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
     };
     let baseline = snapshot_doc(&harness);
 
-    // Locked pane 0 header menu disables Rename/SwitchMode/ToggleTemplate/Trash while keeping Import & Export enabled.
+    // Locked pane 0 header menu disables Rename/SwitchMode/Trash while keeping Import & Export enabled.
     harness.click("desktop.topbar.more");
     for id in [
         "desktop.header.menu.rename",
         "desktop.header.menu.switch_mode",
-        "desktop.header.menu.template",
         "desktop.header.menu.trash",
     ] {
         assert_eq!(
@@ -635,7 +634,6 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
     }
 
     for id in [
-        "desktop.header.menu.template",
         "desktop.header.menu.switch_mode",
         "desktop.header.menu.trash",
     ] {
@@ -664,10 +662,9 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
             .contains_key("desktop.header.import")
     );
 
-    // Same document in unlocked pane 1 can toggle template, switch default mode, and edit freely.
+    // Same document in unlocked pane 1 can switch default mode and edit freely.
     harness.click("desktop.pane.1.topbar.more");
     for id in [
-        "desktop.header.menu.template",
         "desktop.header.menu.switch_mode",
         "desktop.header.menu.trash",
     ] {
@@ -677,13 +674,6 @@ fn locked_pane_header_menu_guards_writes_and_keeps_import_export_and_other_panes
             "{id} must work on unlocked pane 1"
         );
     }
-    harness.click("desktop.header.menu.template");
-    assert!(harness.update(|shell, _, _| shell.state.store.doc_is_template(DOC)));
-    harness.click("desktop.pane.1.topbar.more");
-    harness.click("desktop.header.menu.template");
-    assert!(!harness.update(|shell, _, _| shell.state.store.doc_is_template(DOC)));
-
-    harness.click("desktop.pane.1.topbar.more");
     harness.click("desktop.header.menu.switch_mode");
     assert_ne!(snapshot_doc(&harness).1, baseline.1);
     harness.click("desktop.pane.1.topbar.more");

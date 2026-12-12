@@ -138,7 +138,7 @@ fn non_english_locales_render_localized_tree_menu_filters_save_dialog_and_header
             "{code}"
         );
 
-        // 2. Topbar `...` header menu (Lock / Template / Default mode / TOC / Info) and Page info dialog.
+        // 2. Topbar `...` header menu (Default mode / History / TOC / Info) and Page info dialog.
         shell.click("desktop.topbar.more");
         assert_eq!(
             shell.text("desktop.header.menu.rename").as_deref(),
@@ -156,23 +156,13 @@ fn non_english_locales_render_localized_tree_menu_filters_save_dialog_and_header
             "{code}"
         );
         assert_eq!(
-            shell.text("desktop.header.menu.lock_page").as_deref(),
-            Some(Key::DocHeaderMenuLockPage.t(locale)),
+            shell.text("desktop.header.menu.history").as_deref(),
+            Some(Key::DocHeaderMenuHistory.t(locale)),
             "{code}"
         );
         assert_ne!(
-            Key::DocHeaderMenuLockPage.t(locale),
-            Key::DocHeaderMenuLockPage.t(en),
-            "{code}"
-        );
-        assert_eq!(
-            shell.text("desktop.header.menu.template").as_deref(),
-            Some(Key::DocHeaderMenuSaveAsTemplate.t(locale)),
-            "{code}"
-        );
-        assert_ne!(
-            Key::DocHeaderMenuSaveAsTemplate.t(locale),
-            Key::DocHeaderMenuSaveAsTemplate.t(en),
+            Key::DocHeaderMenuHistory.t(locale),
+            Key::DocHeaderMenuHistory.t(en),
             "{code}"
         );
         assert_eq!(
@@ -186,21 +176,6 @@ fn non_english_locales_render_localized_tree_menu_filters_save_dialog_and_header
             "{code}"
         );
 
-        // Toggle template & lock and verify updated localized menu copy.
-        shell.click("desktop.header.menu.template");
-        shell.click("desktop.topbar.more");
-        assert_eq!(
-            shell.text("desktop.header.menu.template").as_deref(),
-            Some(Key::DocHeaderMenuRemoveFromTemplates.t(locale)),
-            "{code}"
-        );
-        shell.click("desktop.header.menu.lock_page");
-        shell.click("desktop.topbar.more");
-        assert_eq!(
-            shell.text("desktop.header.menu.lock_page").as_deref(),
-            Some(Key::DocHeaderMenuUnlockPage.t(locale)),
-            "{code}"
-        );
         shell.click("desktop.header.menu.doc_info");
         assert_eq!(
             shell.text("desktop.header.dialog").as_deref(),
