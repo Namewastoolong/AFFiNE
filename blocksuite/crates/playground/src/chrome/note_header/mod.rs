@@ -3,10 +3,11 @@
 
 mod paint;
 
-use blocksuite_editor::{i18n::Key, overlays::toolbar_tooltip_colors};
+use blocksuite_editor::i18n::Key;
+use std::rc::Rc;
 use ui::{
-    AnyElement, Bounds, ClipboardItem, Context, FontWeight, MouseButton, Render, SharedString,
-    Window, div, point, prelude::*, px, size,
+    AnyElement, Bounds, ClipboardItem, Context, FontWeight, MouseButton, SharedString, Window, div,
+    point, prelude::*, px, size,
 };
 
 use crate::{
@@ -19,28 +20,12 @@ use crate::{
 };
 
 use paint::{
-    ActiveNoteFrameStyle, NoteScreenGeometry, chevron_canvas, header_element_id,
-    header_icon_button, header_title, icon_canvas, inline_header_row, note_resolved_fill,
-    paint_active_note_frame, paint_note_collapse_fade,
+    ActiveNoteFrameStyle, HeaderHover, NoteScreenGeometry, chevron_canvas, header_control,
+    header_element_id, header_icon_button, header_title, icon_canvas, inline_header_row,
+    note_resolved_fill, paint_active_note_frame, paint_note_collapse_fade,
 };
 
 const MORE_BTN_SIZE: f32 = 28.0;
-
-struct HeaderTooltip(&'static str, Palette);
-
-impl Render for HeaderTooltip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (bg, fg) = toolbar_tooltip_colors(&self.1);
-        div()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(4.0))
-            .bg(bg)
-            .text_color(fg)
-            .text_size(px(12.0))
-            .child(self.0)
-    }
-}
 
 fn page_note_action_capacity(width: f32, folded: bool, can_fold: bool) -> usize {
     // Outer padding and title margins use 32 px. Each control has a 4 px gap.
@@ -91,6 +76,7 @@ impl PlaygroundView {
         note_id: &str,
         id_hash: u64,
         geom: NoteScreenGeometry,
+        hover: Option<&Rc<HeaderHover>>,
         collapsed: bool,
         palette: &Palette,
         vp: (f32, f32),
@@ -100,10 +86,12 @@ impl PlaygroundView {
         let by = (geom.sy + geom.sh - MORE_BTN_SIZE - 4.0).round();
         let fully_visible =
             bx >= 0.0 && by >= 0.0 && bx + MORE_BTN_SIZE <= vp.0 && by + MORE_BTN_SIZE <= vp.1;
-        let hover_bg = palette.hover;
         let note_id_owned = note_id.to_string();
         let shadows = palette.theme.shadows("--affine-toolbar-shadow");
-        let listener = cx.listener(move |this, _, window, cx| {
+        let listener = cx.listener(move |this, event: &ui::MouseDownEvent, window, cx| {
+            if !geom.accepts_press(this, event.position) {
+                return;
+            }
             cx.stop_propagation();
             this.toggle_note_more_collapse(&note_id_owned, Some(window), cx);
         });
@@ -121,10 +109,8 @@ impl PlaygroundView {
             .border_color(palette.border)
             .flex()
             .items_center()
-            .justify_center()
-            .cursor_pointer();
+            .justify_center();
         pill = pill
-            .hover(move |s| s.bg(hover_bg))
             .child(chevron_canvas(collapsed, 16.0, palette.icon))
             .on_mouse_down(MouseButton::Left, listener);
         if !shadows.is_empty() {
@@ -136,7 +122,7 @@ impl PlaygroundView {
                 Some(EDGELESS_VIEWPORT_ID),
             );
         }
-        pill.into_any_element()
+        header_control(pill, geom, hover, palette, None)
     }
 
     pub fn set_edgeless_inside_peek(&mut self, inside_peek: bool) {
@@ -149,6 +135,7 @@ impl PlaygroundView {
         note_id: &str,
         id_hash: u64,
         geom: NoteScreenGeometry,
+        hover: Option<&Rc<HeaderHover>>,
         folded: bool,
         can_fold: bool,
         active: bool,
@@ -189,24 +176,20 @@ impl PlaygroundView {
                 let target = note_id.to_owned();
                 let mut element = header_icon_button(
                     header_element_id(name, id_hash),
+                    geom,
                     (icon, color),
-                    palette,
                     unit,
                     move |view, window, cx| action(view, &target, window, cx),
                     cx,
                 )
                 .w(px(control_width));
-                let palette = *palette;
-                element
-                    .interactivity()
-                    .tooltip(move |_, cx| cx.new(|_| HeaderTooltip(label, palette)).into());
                 if visible {
                     element = element.snapshot(
                         format_args!("edgeless.note.{note_id}.header.{name}"),
                         Some(EDGELESS_VIEWPORT_ID),
                     );
                 }
-                element.into_any_element()
+                header_control(element, geom, hover, palette, Some(label))
             };
         let toggle = can_fold.then(|| {
             button(
@@ -277,7 +260,7 @@ impl PlaygroundView {
             unit,
         )
         .when(active, |bar| {
-            bar.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            bar.on_mouse_down(MouseButton::Left, geom.block_press(cx))
         })
         .children(toggle)
         .child(label)
@@ -301,6 +284,7 @@ impl PlaygroundView {
         id_hash: u64,
         page_id: &str,
         geom: NoteScreenGeometry,
+        hover: Option<&Rc<HeaderHover>>,
         folded: bool,
         can_fold: bool,
         palette: &Palette,
@@ -334,8 +318,8 @@ impl PlaygroundView {
                 let target = target.to_owned();
                 let mut element = header_icon_button(
                     header_element_id(name, id_hash),
+                    geom,
                     (icon, color),
-                    palette,
                     unit,
                     move |view, window, cx| action(view, &target, window, cx),
                     cx,
@@ -433,11 +417,14 @@ impl PlaygroundView {
             (geom.sx, geom.sy, width, height),
             unit,
         )
-        .children(toggle)
+        .children(toggle.map(|button| header_control(button, geom, hover, palette, None)))
         .child(label)
-        .children(open)
-        .children(info)
-        .children(link);
+        .children(
+            [open, info, link]
+                .into_iter()
+                .flatten()
+                .map(|button| header_control(button, geom, hover, palette, None)),
+        );
         if visible {
             bar = bar
                 .snapshot(
@@ -455,7 +442,7 @@ impl PlaygroundView {
         viewport_width: f32,
         viewport_height: f32,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(String, AnyElement)> {
         let Some(snap) = self.snapshot.as_ref() else {
             return Vec::new();
         };
@@ -490,11 +477,22 @@ impl PlaygroundView {
         let readonly = this.is_edgeless_write_readonly();
         let dark = this.theme == PlaygroundTheme::Dark;
 
-        let mut elements = Vec::new();
-        for item in this.edgeless.authoring.painted_items.iter() {
+        let mut headers = Vec::new();
+        let authoring = &this.edgeless.authoring;
+        let hover = authoring.gesture.is_none().then(|| {
+            Rc::new(HeaderHover::new(
+                cx.weak_entity(),
+                Bounds::new(
+                    this.canvas_origin(),
+                    size(px(viewport_width), px(viewport_height)),
+                ),
+            ))
+        });
+        for (slot, item) in authoring.painted_items.iter().enumerate() {
             if !item.rect.intersects(cull) {
                 continue;
             }
+            let mut elements = Vec::new();
             match item.kind {
                 SpatialItemKind::Note => {
                     let Some(entry) = index.note(&item.id) else {
@@ -503,7 +501,8 @@ impl PlaygroundView {
                     let Some(node) = root.children.get(entry.child_index) else {
                         continue;
                     };
-                    let geom = this.note_screen_geometry(item, edgeless::note_border_radius(node));
+                    let geom =
+                        this.note_screen_geometry(slot, item, edgeless::note_border_radius(node));
                     let note_bg = note_resolved_fill(node, this.theme, palette);
                     let is_active = active_edit_id == Some(item.id.as_str());
                     let collapse = edgeless::note_collapse(node);
@@ -548,6 +547,7 @@ impl PlaygroundView {
                             &item.id,
                             entry.id_hash,
                             geom,
+                            hover.as_ref(),
                             if collapse {
                                 layout_content_h >= geom.world_h
                             } else {
@@ -558,10 +558,8 @@ impl PlaygroundView {
                             cx,
                         ));
                     }
-                    if !has_header {
-                        continue;
-                    }
-                    if !folded_only
+                    if has_header
+                        && !folded_only
                         && let Some(layout) = this.edgeless.cached_note_layout(&item.id)
                         && let Some(title) =
                             layout.blocks.first().filter(|block| block.is_title_block)
@@ -594,18 +592,21 @@ impl PlaygroundView {
                             );
                         }
                     }
-                    if let Some(hdr) = this.build_page_note_header(
-                        &item.id,
-                        entry.id_hash,
-                        geom,
-                        folded_only,
-                        can_fold,
-                        is_active,
-                        doc_title,
-                        palette,
-                        (viewport_width, viewport_height),
-                        cx,
-                    ) {
+                    if has_header
+                        && let Some(hdr) = this.build_page_note_header(
+                            &item.id,
+                            entry.id_hash,
+                            geom,
+                            hover.as_ref(),
+                            folded_only,
+                            can_fold,
+                            is_active,
+                            doc_title,
+                            palette,
+                            (viewport_width, viewport_height),
+                            cx,
+                        )
+                    {
                         elements.push(hdr);
                     }
                 }
@@ -613,12 +614,13 @@ impl PlaygroundView {
                     let Some(embed) = index.surface_embed(&item.id) else {
                         continue;
                     };
-                    let geom = this.note_screen_geometry(item, 8.0);
+                    let geom = this.note_screen_geometry(slot, item, 8.0);
                     if let Some(hdr) = this.build_embed_synced_header(
                         &item.id,
                         embed.id_hash,
                         &embed.target_page_id,
                         geom,
+                        hover.as_ref(),
                         if matches!(
                             this.edgeless.authoring.gesture,
                             Some(edgeless::EdgelessGesture::ResizeSelection { ref initial, .. })
@@ -638,14 +640,109 @@ impl PlaygroundView {
                 }
                 _ => {}
             }
+            if !elements.is_empty() {
+                let layer = div().relative().size_full().children(elements);
+                headers.push((item.id.clone(), layer.into_any_element()));
+            }
         }
-        elements
+        headers
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::page_note_action_capacity;
+
+    #[test]
+    fn note_header_hover_notifies_only_when_crossing_cover_without_a_gesture() {
+        use crate::{
+            PlaygroundOptions, PlaygroundView,
+            edgeless::{EdgelessGesture, SpatialItemInfo, SpatialItemKind, WorldRect},
+        };
+        use std::{cell::Cell, rc::Rc};
+        use ui::{AppContext, WindowOptions};
+
+        let platform = ui::HeadlessPlatform::new(1280, 800, 1.0);
+        let app = ui::Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| PlaygroundView::with_options(PlaygroundOptions::default(), cx))
+                })
+            })
+            .unwrap();
+        let notifications = Rc::new(Cell::new(0));
+        let _observer = app.update(|cx| {
+            let counter = Rc::clone(&notifications);
+            let entity = win.entity(cx).unwrap();
+            cx.observe(&entity, move |_, _| counter.set(counter.get() + 1))
+        });
+        let note = SpatialItemInfo {
+            id: "note".into(),
+            kind: SpatialItemKind::Note,
+            shape_type: None,
+            surface_id: None,
+            rect: WorldRect::new(0., 0., 200., 100.),
+            rotate_deg: 0.,
+            index: "a0".into(),
+            scale: 1.,
+            stroke_width: 0.,
+            polyline: Vec::new(),
+            frame_children: Vec::new(),
+            group_children: Vec::new(),
+            parent_group_id: None,
+            title_pill_rect: None,
+            locked: false,
+            in_mindmap: false,
+        };
+        let front = SpatialItemInfo {
+            id: "front".into(),
+            kind: SpatialItemKind::SurfaceBlock,
+            rect: WorldRect::new(100., 0., 200., 100.),
+            index: "a1".into(),
+            ..note.clone()
+        };
+        for (had_cursor, x, dragging, expected) in [
+            (true, 96., false, 0),
+            (false, 104., false, 0),
+            (true, 104., false, 1),
+            (false, 96., false, 1),
+            (false, 96., true, 0),
+            (false, 84., false, 0),
+        ] {
+            let before = notifications.get();
+            app.update(|cx| {
+                win.update(cx, |view, _, cx| {
+                    view.edgeless.authoring.painted_items =
+                        vec![note.clone(), front.clone()].into();
+                    view.edgeless.authoring.gesture =
+                        dragging.then_some(EdgelessGesture::Marquee {
+                            start_world: (0., 0.),
+                            current_world: (0., 0.),
+                        });
+                    let geom = view.note_screen_geometry(0, &note, 8.);
+                    let position = view
+                        .edgeless
+                        .camera
+                        .world_to_screen(ui::point(ui::px(x), ui::px(20.)), view.canvas_origin());
+                    let corner = view
+                        .edgeless
+                        .camera
+                        .world_to_screen(ui::point(ui::px(90.), ui::px(10.)), view.canvas_origin());
+                    let visible = ui::Bounds::new(corner, ui::size(ui::px(20.), ui::px(32.)));
+                    geom.sync_hover(view, position, visible, had_cursor, cx);
+                })
+            })
+            .unwrap();
+            assert_eq!(
+                notifications.get() - before,
+                expected,
+                "{had_cursor}, {x}, {dragging}"
+            );
+        }
+    }
 
     #[test]
     fn page_note_header_reserves_space_for_title_and_retains_core_actions() {
