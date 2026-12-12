@@ -2272,6 +2272,23 @@ where
     Err(e) => return Err(e.into()),
   };
 
+  if built.role == ServerRole::Graphql
+    && let Some(redis) = built.state.redis.clone()
+    && let Some(copilot) = built.state.extension.copilot_realtime_spi()
+  {
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    built
+      .supervisor
+      .spawn(move |shutdown| async move {
+        tokio::select! {
+          () = shutdown.cancelled() => {}
+          () = server_sync::eventbus::run_copilot_event_subscriber(redis, copilot, ready_tx) => {}
+        }
+      })
+      .await;
+    let _ = tokio::time::timeout(Duration::from_secs(3), ready_rx).await;
+  }
+
   tracing::info!(
     addr = %local_addr,
     role = ?built.role,
@@ -2639,11 +2656,13 @@ mod tests {
   #[derive(Default)]
   struct RecordingCopilotRealtimeSpi {
     calls: std::sync::Mutex<Vec<String>>,
+    call_recorded: tokio::sync::Notify,
   }
 
   impl RecordingCopilotRealtimeSpi {
     fn record(&self, call: impl Into<String>) {
       self.calls.lock().unwrap().push(call.into());
+      self.call_recorded.notify_one();
     }
 
     fn take_calls(&self) -> Vec<String> {
@@ -2741,6 +2760,119 @@ mod tests {
     fn on_connection_disconnected(&self, connection_id: &str) {
       self.record(format!("on_connection_disconnected:{connection_id}"));
     }
+  }
+
+  struct RecordingCopilotExtension(server_spi::CommunityExtension, Arc<RecordingCopilotRealtimeSpi>);
+
+  impl ServerExtension for RecordingCopilotExtension {
+    fn edition_name(&self) -> &'static str {
+      self.0.edition_name()
+    }
+
+    fn quota_gate(&self) -> Arc<dyn server_spi::QuotaGate> {
+      self.0.quota_gate()
+    }
+
+    fn session_policy(&self) -> Arc<dyn server_spi::SessionPolicyHook> {
+      self.0.session_policy()
+    }
+
+    fn copilot_policy(&self) -> Arc<dyn server_spi::CopilotPolicySpi> {
+      self.0.copilot_policy()
+    }
+
+    fn copilot_realtime_spi(&self) -> Option<Arc<dyn server_spi::CopilotRealtimeSpi>> {
+      Some(self.1.clone())
+    }
+  }
+
+  #[test]
+  fn graphql_delivers_copilot_events_in_order_during_blob_reload() {
+    use test_db_harness::migrations::MigrationSet;
+    use test_db_harness::pg::{DEFAULT_LEASE_TTL, PgCluster};
+    use test_db_harness::redis::TestRedis;
+
+    let cluster = PgCluster::from_env_or_docker().expect("test postgres cluster");
+    let redis = TestRedis::from_env_or_docker().expect("test redis");
+    let migrations_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/migrations");
+    let migrations = MigrationSet::load(&migrations_dir).unwrap();
+    let template = cluster.ensure_template(&migrations).unwrap();
+    let lease = cluster.lease(&template, DEFAULT_LEASE_TTL).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+      .enable_all()
+      .build()
+      .unwrap();
+    runtime.block_on(async {
+      let spi = Arc::new(RecordingCopilotRealtimeSpi::default());
+      let extension = Arc::new(RecordingCopilotExtension(
+        server_spi::CommunityExtension::new(),
+        spi.clone(),
+      ));
+      let shutdown = CancellationToken::new();
+      let running = serve_with_extension(
+        ServerCli {
+          role: Some(RoleArg::Graphql),
+          port: 0,
+          database_url: lease.url().to_owned(),
+          redis_url: Some(redis.url().to_owned()),
+          private_key: Some("copilot-realtime-test-key".into()),
+          skip_schema_check: true,
+          ..Default::default()
+        },
+        extension,
+        shutdown.clone(),
+      )
+      .await
+      .unwrap();
+      let publisher = RedisEventPublisher::new(redis.url(), "production").unwrap();
+
+      let guard = running.state.blobs.write_reload().await;
+      {
+        let mut reload = std::pin::pin!(running.state.reload_blob_storage_from_app_config());
+        std::future::poll_fn(|cx| {
+          use std::future::Future as _;
+          assert!(reload.as_mut().poll(cx).is_pending());
+          std::task::Poll::Ready(())
+        })
+        .await;
+      }
+      let socket_id = uuid::Uuid::new_v4().to_string();
+      for (event, payload) in [
+        (
+          "config.changed.broadcast",
+          serde_json::json!({ "keys": ["storages.blob"] }),
+        ),
+        ("copilot.delegated.editor.upserted", serde_json::json!({})),
+        ("copilot.delegated.tool.responded", serde_json::json!({})),
+        ("copilot.delegated.editor.released", serde_json::json!({})),
+        (
+          "realtime.connection.disconnected",
+          serde_json::json!({ "connectionId": socket_id }),
+        ),
+      ] {
+        publisher.publish_event(event, payload, None).await.unwrap();
+      }
+      let delivered = tokio::time::timeout(Duration::from_secs(3), async {
+        while spi.calls.lock().unwrap().len() < 4 {
+          spi.call_recorded.notified().await;
+        }
+      })
+      .await;
+      drop(guard);
+      shutdown.cancel();
+      running.join_handle.await.unwrap().unwrap();
+      delivered.expect("Copilot events must arrive before the reload lock is released");
+      assert_eq!(
+        spi.take_calls(),
+        [
+          "on_remote_delegated_lease_upserted".to_owned(),
+          "on_remote_delegated_tool_responded".to_owned(),
+          "on_remote_delegated_lease_released".to_owned(),
+          format!("on_connection_disconnected:{socket_id}"),
+        ]
+      );
+    });
   }
 
   /// Runs every Copilot realtime operation and returns one result per operation.
