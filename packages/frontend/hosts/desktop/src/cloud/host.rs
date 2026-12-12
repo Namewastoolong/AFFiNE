@@ -601,13 +601,18 @@ impl DesktopCloudHost for NativeCloudHost {
                 let now_ms = (shared.auth.clock)();
                 let discards = shared.discards_of(scope);
                 let opened = async {
+                    let wake = shared.wake.clone();
+                    let events = shared
+                        .opaque_events
+                        .link(scope, id)
+                        .with_outbound_wake(move |_| wake.wake());
                     let mut replica = Replica::open(
                         shared.data_dir.clone(),
                         scope.clone(),
                         id.to_owned(),
                         SocketHost::new(shared.sockets.clone(), shared.installation_id.clone())
                             .waking(shared.wake.clone()),
-                        Some(shared.opaque_events.link(scope, id)),
+                        Some(events),
                         shared.runtime.clone(),
                         now_ms,
                     )

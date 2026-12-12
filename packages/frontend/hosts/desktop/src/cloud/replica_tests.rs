@@ -467,7 +467,7 @@ fn a_tick_that_waits_while_sync_stops_sends_nothing() {
 }
 
 #[test]
-fn the_custom_event_link_of_a_replica_follows_its_sync_and_closes_with_it() {
+fn the_custom_event_link_wakes_its_replica_and_closes_with_it() {
     let dir = fresh_dir("opaque-link");
     let runtime = runtime();
     let server = Arc::new(Server::default());
@@ -484,7 +484,17 @@ fn the_custom_event_link_of_a_replica_follows_its_sync_and_closes_with_it() {
     let workspace = block_on(host.open_workspace(&alice, "ws")).expect("open");
     settle(&mut host, &server);
     let first = events.ready_connection(&alice, "ws").expect("ready");
-    assert!(!refused(&events));
+    let before = host.0.wake.generation();
+    let mut emits =
+        [1, 2].map(|value| events.emit(&alice, "ws", "custom", serde_json::json!(value)));
+    assert_eq!(host.0.wake.generation() - before, 1);
+    assert!(settle(&mut host, &server).is_empty());
+    for emit in &mut emits {
+        assert!(matches!(
+            std::pin::Pin::new(emit).poll(&mut TaskContext::from_waker(&noop_waker())),
+            std::task::Poll::Ready(Ok(_))
+        ));
+    }
 
     block_on(host.apply_account_effect(
         AuthEffect::StopSync {

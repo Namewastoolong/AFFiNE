@@ -4,7 +4,7 @@
 //! session of the shell holds the same peer through a `RuntimePeer`: it pushes, loads, and
 //! subscribes through it and reads the sync events that the worker forwards to it.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use affine_client::{
     auth::{
@@ -73,11 +73,25 @@ impl Worker {
         if let Some(previous) = self.peers.get(&key)
             && !Arc::ptr_eq(previous, &slot)
         {
-            close_opaque_link(previous);
+            retire_opaque_link(previous);
             self.sockets.close(&key);
         }
         let token = token.filter(|token| !token.expires_within(now_ms, 0));
         let mut held = lock(&slot);
+        if let Some(guard) = &held.opaque_guard {
+            let dispatch = self.dispatch.clone();
+            let key = key.clone();
+            let slot = Arc::downgrade(&slot);
+            guard.set_outbound_wake(move |connection| {
+                if let Some(dispatch) = dispatch.upgrade() {
+                    dispatch.send_msg(WorkerMsg::PumpPeer {
+                        key: key.clone(),
+                        slot: slot.clone(),
+                        connection: Some(connection),
+                    });
+                }
+            });
+        }
         let ready = held.peer.state() == PeerSyncState::Ready;
         let needs_restart =
             restart && token.is_some() && held.peer.state() != PeerSyncState::Offline;
@@ -124,7 +138,7 @@ impl Worker {
             .is_some_and(|current| Arc::ptr_eq(current, slot))
         {
             if let Some(removed) = self.peers.remove(key) {
-                close_opaque_link(&removed);
+                retire_opaque_link(&removed);
             }
             self.sockets.close(key);
             self.emit_peer_count();
@@ -132,16 +146,35 @@ impl Worker {
     }
 
     /// Send the frames and the events that the calls of a workspace session queued.
-    pub(super) fn pump_peer(&mut self, key: &PeerKey) {
-        let Some(slot) = self.peers.get(key).cloned() else {
-            return;
+    pub(super) fn pump_peer(
+        &mut self,
+        key: &PeerKey,
+        source: &WeakPeer,
+        connection: Option<u64>,
+    ) -> bool {
+        let Some(slot) = self.peers.get(key) else {
+            return false;
         };
+        if !std::ptr::eq(Arc::as_ptr(slot), source.as_ptr()) {
+            return false;
+        }
+        let mut held = lock(slot);
+        if let Some(connection) = connection {
+            if held.peer.connection_epoch() != connection
+                || held.peer.state() != PeerSyncState::Ready
+            {
+                return false;
+            }
+            held.peer.flush_opaque(self.now_ms);
+        }
         let stamp = self
             .auth
             .native_credential(&key.scope)
             .map(|token| token.stamp);
-        lock(&slot).drive(stamp, |peer| self.sockets.pump(key, peer));
+        held.drive(stamp, |peer| self.sockets.pump(key, peer));
+        drop(held);
         self.drain_peer(key);
+        true
     }
 
     /// Tell the host how many workspaces are connected, so it ticks only while one is.
@@ -242,7 +275,7 @@ impl Worker {
                     .on_permission_revoked(&key.scope, Some(&key.workspace_id));
                 self.apply(effects);
                 if let Some(removed) = self.peers.remove(key) {
-                    close_opaque_link(&removed);
+                    retire_opaque_link(&removed);
                     self.sockets.close(key);
                     self.emit_peer_count();
                 }
@@ -382,13 +415,22 @@ impl PeerSlot {
 
 /// A peer that the worker and one workspace session of the shell share.
 pub(crate) type SharedPeer = Arc<Mutex<PeerSlot>>;
+pub(crate) type WeakPeer = Weak<Mutex<PeerSlot>>;
 
 pub(super) fn lock(slot: &SharedPeer) -> MutexGuard<'_, PeerSlot> {
     slot.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-pub(super) fn close_opaque_link(slot: &SharedPeer) {
-    lock(slot).opaque_guard = None;
+pub(super) fn retire_opaque_link(slot: &SharedPeer) {
+    let (guard, (link, replies)) = {
+        let mut held = lock(slot);
+        (held.opaque_guard.take(), held.peer.take_opaque_events())
+    };
+    if let Some(link) = link {
+        link.set_ready(0);
+    }
+    drop(replies);
+    drop(guard);
 }
 
 pub(super) fn set_opaque_link_enabled(slot: &SharedPeer, enabled: bool) {
@@ -449,7 +491,11 @@ impl RuntimePeer {
             }
         }
         if let Some(dispatch) = &self.dispatch {
-            dispatch.send_msg(WorkerMsg::PumpPeer(self.key.clone()));
+            dispatch.send_msg(WorkerMsg::PumpPeer {
+                key: self.key.clone(),
+                slot: Arc::downgrade(&self.slot),
+                connection: None,
+            });
         }
     }
 

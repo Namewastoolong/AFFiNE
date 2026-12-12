@@ -11,7 +11,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, Weak, mpsc},
     thread::JoinHandle,
 };
 
@@ -33,8 +33,8 @@ use serde_json::{Value, json};
 mod peers;
 mod sign_in;
 
-pub(crate) use peers::SharedPeer;
 pub use peers::shell_cloud_binder;
+pub(crate) use peers::{SharedPeer, WeakPeer};
 
 use super::{
     callback::{AuthCallback, parse_auth_callback},
@@ -126,21 +126,22 @@ impl CloudRuntime {
             config.device_name.clone(),
         );
         let (sender, receiver) = mpsc::channel::<WorkerMsg>();
-        let worker_host = host.clone();
-        let worker = std::thread::Builder::new()
-            .name("affine-cloud".into())
-            .spawn(move || {
-                let mut worker = Worker::new(worker_host, config);
-                while let Ok(msg) = receiver.recv() {
-                    worker.handle_msg(msg);
-                }
-            })?;
         let dispatch = Arc::new(CloudDispatch {
-            host,
+            host: host.clone(),
             commands: Mutex::new(Some(sender)),
             installation_id,
             device_name,
         });
+        let worker_dispatch = Arc::downgrade(&dispatch);
+        let worker = std::thread::Builder::new()
+            .name("affine-cloud".into())
+            .spawn(move || {
+                let mut worker = Worker::new(host, config);
+                worker.dispatch = worker_dispatch;
+                while let Ok(msg) = receiver.recv() {
+                    worker.handle_msg(msg);
+                }
+            })?;
         register_active_cloud(dispatch.clone());
         Ok(Self {
             dispatch,
@@ -206,6 +207,7 @@ fn new_session_epoch() -> u64 {
 
 struct Worker {
     host: Arc<HostCalls>,
+    dispatch: Weak<CloudDispatch>,
     vault: AndroidCredentialVault,
     adapter: CompatV027Adapter<AndroidHttpTransport>,
     probe: AndroidHttpTransport,
@@ -221,6 +223,14 @@ struct Worker {
     now_ms: i64,
     /// The sign-in attempt that came with the running command.
     attempt: u64,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        for slot in self.peers.values() {
+            peers::retire_opaque_link(slot);
+        }
+    }
 }
 
 impl Worker {
@@ -245,6 +255,7 @@ impl Worker {
             now_ms: 0,
             attempt: 0,
             host,
+            dispatch: Weak::new(),
         }
     }
 
@@ -322,10 +333,15 @@ impl Worker {
                 self.attach_peer(key, slot, self.now_ms, token, false);
             }
             WorkerMsg::ReleasePeer { key, slot } => self.release_peer(&key, &slot),
-            WorkerMsg::PumpPeer(key) => {
+            WorkerMsg::PumpPeer {
+                key,
+                slot,
+                connection,
+            } => {
                 self.now_ms = (self.clock)().max(self.now_ms);
-                self.pump_peer(&key);
-                futures::executor::block_on(self.refresh_peer(&key, self.now_ms));
+                if self.pump_peer(&key, &slot, connection) {
+                    futures::executor::block_on(self.refresh_peer(&key, self.now_ms));
+                }
             }
             WorkerMsg::LookupToken {
                 scope,
@@ -438,7 +454,7 @@ impl Worker {
                     workspace_id,
                 };
                 if let Some(slot) = self.peers.remove(&key) {
-                    peers::close_opaque_link(&slot);
+                    peers::retire_opaque_link(&slot);
                     self.sockets.close(&key);
                     self.emit_peer_count();
                 }
@@ -601,7 +617,7 @@ impl Worker {
                     .collect();
                 for key in &keys {
                     if let Some(slot) = self.peers.remove(key) {
-                        peers::close_opaque_link(&slot);
+                        peers::retire_opaque_link(&slot);
                     }
                     self.sockets.close(key);
                 }
@@ -2681,10 +2697,17 @@ mod tests {
     }
 
     #[test]
-    fn shell_binder_wakes_on_inbound_frames_and_shares_the_runtime_peer() {
+    fn shell_binder_wakes_in_both_directions_and_retires_its_opaque_events() {
+        for close_runtime in [false, true] {
+            exercise_shell_binder(close_runtime);
+        }
+    }
+
+    fn exercise_shell_binder(close_runtime: bool) {
         use affine_client::remote::PushUpdate;
         use affine_mobile::host_sync_bridge::CloudTarget;
         use affine_store::{LocalSeq, PushIntent};
+        use futures::FutureExt;
 
         let _guard = crate::cloud::active_cloud_test_guard();
         let files = temp_files_dir("shell-binder");
@@ -2778,6 +2801,21 @@ mod tests {
         barrier(&runtime, &mut server, &host, NOW + 2);
         assert!(binding.peer.drain_events().contains(&PeerSyncEvent::Ready));
 
+        let hub = active_opaque_events();
+        let mut in_flight = hub.emit(&a, "shared", "custom", json!(1));
+        barrier(&runtime, &mut server, &host, NOW + 2);
+        assert_eq!(
+            server
+                .sockets
+                .iter()
+                .filter(|call| matches!(call,
+                    HostCallKind::WsSendText { connection, text }
+                        if *connection == socket && text.ends_with(r#"["custom",1]"#)
+                ))
+                .count(),
+            1,
+        );
+
         let mut waiter = wake.waiter();
         for (kind_name, frame) in [
             (
@@ -2852,16 +2890,297 @@ mod tests {
         );
         assert!(binding.peer.pending_pushes() > 0, "{synced}");
 
-        // Leaving the workspace releases the peer and closes its socket.
-        server.sockets.clear();
-        let release = binding.release.take().expect("release");
-        release();
-        server.serve(&host, |e| kind(e) == "syncPeers" && e["count"] == 0);
+        assert_eq!((&mut in_flight).now_or_never(), None);
+        if close_runtime {
+            runtime.close();
+        } else {
+            server.sockets.clear();
+            let release = binding.release.take().expect("release");
+            release();
+            server.serve(&host, |e| kind(e) == "syncPeers" && e["count"] == 0);
+            assert_eq!(
+                server.sockets,
+                vec![HostCallKind::WsClose { connection: socket }]
+            );
+        }
+        assert_eq!(hub.ready_connection(&a, "shared"), None);
         assert_eq!(
-            server.sockets,
-            vec![HostCallKind::WsClose { connection: socket }]
+            in_flight.now_or_never(),
+            Some(Err(RemoteError::TransientNetwork))
         );
+        assert_eq!(
+            hub.emit(&a, "shared", "custom", json!(2)).now_or_never(),
+            Some(Err(RemoteError::TransientNetwork))
+        );
+        drop(binding);
         runtime.close();
+        std::fs::remove_dir_all(files).unwrap();
+    }
+
+    #[test]
+    fn opaque_emits_wake_the_current_peer_and_retire_with_it() {
+        use std::{
+            pin::Pin,
+            task::{Context, Wake, Waker},
+        };
+
+        use affine_client::remote::{DocumentPeer, OpaqueEmit, OpaqueEventHub, PeerInput};
+        use futures::FutureExt;
+
+        struct EmitOnWake {
+            hub: OpaqueEventHub,
+            key: PeerKey,
+            emitted: Mutex<Option<OpaqueEmit>>,
+        }
+
+        impl Wake for EmitOnWake {
+            fn wake(self: Arc<Self>) {
+                let emit =
+                    self.hub
+                        .emit(&self.key.scope, &self.key.workspace_id, "custom", json!(4));
+                *self.emitted.lock().unwrap() = Some(emit);
+            }
+        }
+
+        struct CheckPeerUnlocked(SharedPeer);
+
+        impl Wake for CheckPeerUnlocked {
+            fn wake(self: Arc<Self>) {
+                assert!(self.0.try_lock().is_ok());
+            }
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum End {
+            Disconnect,
+            Release,
+            Replace,
+        }
+
+        fn ready_socket(worker: &mut Worker, now: i64) -> u64 {
+            let calls = posted(&worker.host).1;
+            let connections: Vec<_> = calls
+                .iter()
+                .filter_map(|call| match call {
+                    HostCallKind::WsOpen { connection, .. } => Some(*connection),
+                    _ => None,
+                })
+                .collect();
+            let [connection] = connections[..] else {
+                panic!("expected one open: {calls:?}");
+            };
+            for frame in [
+                WsFrame::Opened,
+                WsFrame::Text(HANDSHAKE.into()),
+                WsFrame::Text(r#"40{"sid":"sio"}"#.into()),
+            ] {
+                worker.socket(connection, &frame, now);
+            }
+            let join = posted(&worker.host)
+                .1
+                .into_iter()
+                .find_map(|call| {
+                    let HostCallKind::WsSendText { text, .. } = call else {
+                        return None;
+                    };
+                    let (ack, payload) = text.strip_prefix("42")?.split_once('[')?;
+                    payload
+                        .starts_with(r#""space:join-batch""#)
+                        .then(|| ack.to_owned())
+                })
+                .expect("join frame");
+            worker.socket(
+                connection,
+                &WsFrame::Text(format!(
+                    r#"43{join}[{{"data":{{"success":true,"clientId":"peer","protocolVersion":1}}}}]"#,
+                )),
+                now,
+            );
+            posted(&worker.host);
+            connection
+        }
+
+        fn custom_frames(host: &HostCalls) -> Vec<(u64, Value)> {
+            posted(host)
+                .1
+                .into_iter()
+                .filter_map(|call| {
+                    let HostCallKind::WsSendText { connection, text } = call else {
+                        return None;
+                    };
+                    let (_, payload) = text.strip_prefix("42")?.split_once('[')?;
+                    let event: Value = serde_json::from_str(&format!("[{payload}")).unwrap();
+                    (event[0] == "custom").then(|| (connection, event[1].clone()))
+                })
+                .collect()
+        }
+
+        let host = Arc::new(HostCalls::default());
+        let (send, mailbox) = mpsc::channel();
+        let dispatch = Arc::new(CloudDispatch {
+            host: host.clone(),
+            commands: Mutex::new(Some(send)),
+            installation_id: INSTALLATION.into(),
+            device_name: None,
+        });
+        let config = refresh_config();
+        let files = config.files_dir.clone();
+        let mut worker = Worker::new(host.clone(), config);
+        worker.dispatch = Arc::downgrade(&dispatch);
+        worker.clock = || NOW;
+        let hub = OpaqueEventHub::new(affine_compat_v027::sync::is_reserved_event);
+        let scope = refresh_scope();
+        let key = PeerKey {
+            scope: scope.clone(),
+            workspace_id: "ws".into(),
+        };
+        let emit = |number| hub.emit(&scope, "ws", "custom", json!(number));
+        let credential = crate::cloud::vault::tests::record_without_access_expiry(&scope, 1, 7);
+        let mut server = refresh_server();
+        drive(
+            &host,
+            worker.vault.compare_and_swap(None, credential),
+            |call| server.answer(call),
+        )
+        .unwrap();
+        drive(&host, worker.auth.restore(&mut worker.vault), |call| {
+            server.answer(call)
+        })
+        .unwrap();
+        let new_slot = || peers::new_slot_with_link(&key, hub.link(&scope, "ws"));
+        let mut slot = new_slot();
+        let token = worker.auth.native_credential(&scope);
+        worker.attach_peer(key.clone(), slot.clone(), NOW, token.clone(), false);
+        let mut socket = ready_socket(&mut worker, NOW);
+        let first = hub.ready_connection(&scope, "ws").expect("ready");
+
+        // With the sender gone, the first maintenance tick sends the queued event.
+        let sender = dispatch.commands.lock().unwrap().take().unwrap();
+        let _fallback = emit(0);
+        assert!(custom_frames(&host).is_empty());
+        assert!(mailbox.try_recv().is_err());
+        let next_tick = NOW + 1_000;
+        worker.handle_msg(WorkerMsg::Command(CloudCommand::Tick, next_tick, 0));
+        assert_eq!(worker.now_ms - NOW, 1_000);
+        assert_eq!(custom_frames(&host), vec![(socket, json!(0))]);
+        for tick in 2..=4 {
+            worker.handle_msg(WorkerMsg::Command(
+                CloudCommand::Tick,
+                NOW + tick * 1_000,
+                0,
+            ));
+            assert!(mailbox.try_recv().is_err());
+            assert!(custom_frames(&host).is_empty());
+        }
+
+        // Empty ticks still produce no wakes once the sender is available.
+        *dispatch.commands.lock().unwrap() = Some(sender);
+        for tick in 5..=7 {
+            worker.handle_msg(WorkerMsg::Command(
+                CloudCommand::Tick,
+                NOW + tick * 1_000,
+                0,
+            ));
+            assert!(mailbox.try_recv().is_err());
+            assert!(custom_frames(&host).is_empty());
+        }
+
+        // The worker gets one wake for three emits and sends them at the same clock time.
+        // The inbound subscriber emits again inside the pump, while it holds the peer lock.
+        let sub = hub.subscribe(&scope, "ws", "notice").unwrap();
+        let reentrant = Arc::new(EmitOnWake {
+            hub: hub.clone(),
+            key: key.clone(),
+            emitted: Mutex::new(None),
+        });
+        let waker = Waker::from(reentrant.clone());
+        assert!(sub.poll_next(&mut Context::from_waker(&waker)).is_pending());
+        let now = worker.now_ms;
+        peers::test_peer(&mut peers::lock(&slot))
+            .on_input(PeerInput::Text(r#"42["notice",{}]"#), now)
+            .unwrap();
+        let _batch = [emit(1), emit(2), emit(3)];
+        let wake = mailbox.try_recv().expect("one wake");
+        assert!(mailbox.try_recv().is_err());
+        worker.handle_msg(wake);
+        assert_eq!(worker.now_ms - now, 0);
+        assert_eq!(
+            custom_frames(&host),
+            vec![(socket, json!(1)), (socket, json!(2)), (socket, json!(3))]
+        );
+        assert!(reentrant.emitted.lock().unwrap().is_some());
+        worker.handle_msg(mailbox.try_recv().expect("wake during pump"));
+        assert_eq!(custom_frames(&host), vec![(socket, json!(4))]);
+        assert!(mailbox.try_recv().is_err());
+
+        for end in [End::Disconnect, End::Release, End::Replace] {
+            let old_slot = slot.clone();
+            let mut sent = emit(5);
+            worker.handle_msg(mailbox.try_recv().expect("wake from old connection"));
+            assert_eq!(custom_frames(&host), vec![(socket, json!(5))], "{end:?}");
+            if !matches!(end, End::Disconnect) {
+                let waker = Waker::from(Arc::new(CheckPeerUnlocked(old_slot.clone())));
+                assert!(
+                    Pin::new(&mut sent)
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending()
+                );
+            }
+
+            let queued = emit(6);
+            let stale = mailbox.try_recv().expect("wake from old connection");
+            let now = worker.now_ms;
+            match end {
+                End::Disconnect => {
+                    worker.socket(socket, &WsFrame::Closed("lost".into()), now);
+                    posted(&host);
+                }
+                End::Release => {
+                    worker.release_peer(&key, &slot);
+                    posted(&host);
+                }
+                End::Replace => {
+                    slot = new_slot();
+                    worker.attach_peer(key.clone(), slot.clone(), now, token.clone(), false);
+                }
+            }
+            for pending in [sent, queued, emit(8)] {
+                assert_eq!(
+                    pending.now_or_never(),
+                    Some(Err(RemoteError::TransientNetwork)),
+                    "{end:?}",
+                );
+            }
+            assert!(mailbox.try_recv().is_err());
+
+            match end {
+                End::Disconnect => {
+                    worker.handle_msg(WorkerMsg::Command(CloudCommand::Tick, now + 1_000, 0));
+                }
+                End::Release => {
+                    slot = new_slot();
+                    worker.attach_peer(key.clone(), slot.clone(), now, token.clone(), false);
+                }
+                End::Replace => {}
+            }
+            let old_socket = socket;
+            let now = worker.now_ms;
+            socket = ready_socket(&mut worker, now);
+            assert_ne!(socket, old_socket);
+            if matches!(end, End::Disconnect) {
+                assert_ne!(hub.ready_connection(&scope, "ws"), Some(first));
+            }
+
+            let _current = emit(7);
+            let current = mailbox.try_recv().expect("wake from new connection");
+            worker.handle_msg(stale);
+            assert!(custom_frames(&host).is_empty());
+            worker.handle_msg(current);
+            assert_eq!(custom_frames(&host), vec![(socket, json!(7))]);
+            assert!(mailbox.try_recv().is_err());
+            drop(old_slot);
+        }
+        std::fs::remove_dir_all(files).unwrap();
     }
 
     #[test]

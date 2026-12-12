@@ -45,7 +45,7 @@ use futures::channel::oneshot;
 
 use super::{
     host_calls::HostCalls,
-    runtime::{CloudCommand, SharedPeer, SignInAction},
+    runtime::{CloudCommand, SharedPeer, SignInAction, WeakPeer},
     transport::{IosHttpTransport, PeerKey},
 };
 
@@ -61,8 +61,13 @@ pub(super) enum WorkerMsg {
         key: PeerKey,
         slot: SharedPeer,
     },
-    /// Send the frames and the events that a workspace session's calls queued.
-    PumpPeer(PeerKey),
+    /// Send the frames and the events that the peer queued.
+    PumpPeer {
+        key: PeerKey,
+        slot: WeakPeer,
+        /// An opaque emit belongs to the connection that accepted it.
+        connection: Option<u64>,
+    },
     LookupToken {
         scope: AccountScope,
         expected_epoch: Option<u64>,

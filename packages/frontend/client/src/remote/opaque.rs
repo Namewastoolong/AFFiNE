@@ -36,6 +36,7 @@ pub const MAX_QUEUED_OUTBOUND_ACKS: usize = 512;
 pub type ReservedEvent = fn(&str) -> bool;
 
 type Key = (AccountScope, String);
+type OutboundWake = Arc<dyn Fn(u64) + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
@@ -184,26 +185,31 @@ impl OpaqueEventHub {
             reply.resolve(Err(error));
             return emit;
         }
-        let refused = match self.shared.link(&(scope.clone(), workspace_id.to_owned())) {
-            Some(link) => {
-                let mut state = lock(&link.state);
-                if state.ready() == 0
-                    || state.queued(OutboundKind::Emit) == MAX_QUEUED_OUTBOUND_EMITS
-                {
-                    Some(reply)
-                } else {
-                    state.outbox.push(OpaqueOutbound::Emit {
-                        event: event.to_owned(),
-                        payload,
-                        reply,
-                    });
-                    None
-                }
-            }
-            None => Some(reply),
-        };
-        if let Some(reply) = refused {
+        let Some(link) = self.shared.link(&(scope.clone(), workspace_id.to_owned())) else {
             reply.resolve(Err(RemoteError::TransientNetwork));
+            return emit;
+        };
+        let mut state = lock(&link.state);
+        let connection = state.ready();
+        let queued = state.queued(OutboundKind::Emit);
+        if connection == 0 || queued == MAX_QUEUED_OUTBOUND_EMITS {
+            drop(state);
+            reply.resolve(Err(RemoteError::TransientNetwork));
+            return emit;
+        }
+        state.outbox.push(OpaqueOutbound::Emit {
+            event: event.to_owned(),
+            payload,
+            reply,
+        });
+        let wake = if queued == 0 {
+            state.outbound_wake.clone()
+        } else {
+            None
+        };
+        drop(state);
+        if let Some(wake) = wake {
+            wake(connection);
         }
         emit
     }
@@ -248,6 +254,7 @@ impl OpaqueEventHub {
                 enabled: true,
                 closed: false,
                 outbox: Vec::new(),
+                outbound_wake: None,
             }),
         });
         let replaced = lock(&self.shared.state)
@@ -333,6 +340,7 @@ struct LinkState {
     /// A closed link never opens again.
     closed: bool,
     outbox: Vec<OpaqueOutbound>,
+    outbound_wake: Option<OutboundWake>,
 }
 
 impl LinkState {
@@ -410,6 +418,13 @@ pub struct OpaqueEventLink {
 }
 
 impl OpaqueEventLink {
+    /// Set the host notification for the first queued emit in each batch.
+    /// The callback gets the ready connection number and must only schedule work.
+    pub fn with_outbound_wake(self, wake: impl Fn(u64) + Send + Sync + 'static) -> Self {
+        lock(&self.shared.state).outbound_wake = Some(Arc::new(wake));
+        self
+    }
+
     /// Report the ready connection of the peer, or `0` when it has none.
     pub fn set_ready(&self, connection: u64) {
         self.shared.update(|state| state.peer_ready = connection);
@@ -490,6 +505,13 @@ pub struct OpaqueLinkGuard {
 }
 
 impl OpaqueLinkGuard {
+    /// Set the outbound notification when the host attaches the replica to its worker.
+    pub fn set_outbound_wake(&self, wake: impl Fn(u64) + Send + Sync + 'static) {
+        if let Some(shared) = self.shared.upgrade() {
+            lock(&shared.state).outbound_wake = Some(Arc::new(wake));
+        }
+    }
+
     /// Turn the link off while the replica does not sync, and on again. An off link takes no
     /// event and no command, and its waiting sends fail.
     pub fn set_enabled(&self, enabled: bool) {
@@ -694,6 +716,37 @@ mod tests {
                 OpaqueOutbound::Ack { .. } => panic!("an ack"),
             })
             .collect()
+    }
+
+    #[test]
+    fn one_outbound_wake_per_batch_can_read_the_ready_connection() {
+        let hub = hub();
+        let (send, wakes) = std::sync::mpsc::channel();
+        let link = hub.link(&scope("a"), "ws").with_outbound_wake({
+            let hub = hub.clone();
+            move |connection| {
+                assert_eq!(hub.ready_connection(&scope("a"), "ws"), Some(connection));
+                send.send(connection).unwrap();
+            }
+        });
+        link.set_ready(7);
+
+        for batch in [1..=3, 4..=6] {
+            let pending: Vec<_> = batch
+                .clone()
+                .map(|value| hub.emit(&scope("a"), "ws", "custom", json!(value)))
+                .collect();
+            assert_eq!(wakes.try_recv(), Ok(7));
+            assert!(wakes.try_recv().is_err());
+            assert_eq!(
+                emits(&link)
+                    .into_iter()
+                    .map(|(_, value, _)| value)
+                    .collect::<Vec<_>>(),
+                batch.map(|value| json!(value)).collect::<Vec<_>>()
+            );
+            drop(pending);
+        }
     }
 
     #[test]
