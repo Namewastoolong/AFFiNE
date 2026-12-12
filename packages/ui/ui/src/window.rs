@@ -5756,33 +5756,35 @@ impl Window {
         let epoch = *self.touch_gesture_epoch.get_or_insert(now);
         let now_ms = now.saturating_duration_since(epoch).as_millis() as u64;
         let (dir, vw) = (self.root_layout_direction, self.viewport_size.width);
+        let contacts = self.active_touch_count();
         let gestures = self.touch_gestures.feed(event, now_ms, dir, vw);
-        if !gestures.is_empty() {
-            self.last_touch_gestures.extend(gestures.iter().copied());
-            for gesture in gestures {
-                match gesture {
-                    crate::TouchGesture::Tap { position, count } => {
-                        self.bridge_touch_tap(position, count as usize, cx);
-                    }
-                    crate::TouchGesture::PanUpdate {
-                        position, delta, ..
-                    } => {
-                        self.mouse_position = position;
-                        cx.propagate_event = true;
-                        let scroll = crate::ScrollEvent {
-                            position,
-                            delta: crate::ScrollDelta::Pixels(delta),
-                            modifiers: Modifiers::default(),
-                            touch_phase: crate::TouchPhase::Moved,
-                            source: crate::ScrollSource::Touch,
-                        };
-                        self.dispatch_mouse_event(&scroll, cx);
-                    }
-                    _ => {}
+        self.last_touch_gestures.extend(gestures.iter().copied());
+        for gesture in &gestures {
+            match *gesture {
+                crate::TouchGesture::Tap { position, count } => {
+                    self.bridge_touch_tap(position, count as usize, cx);
                 }
+                crate::TouchGesture::PanUpdate {
+                    position, delta, ..
+                } => {
+                    self.mouse_position = position;
+                    cx.propagate_event = true;
+                    let scroll = crate::ScrollEvent {
+                        position,
+                        delta: crate::ScrollDelta::Pixels(delta),
+                        modifiers: Modifiers::default(),
+                        touch_phase: crate::TouchPhase::Moved,
+                        source: crate::ScrollSource::Touch,
+                    };
+                    self.dispatch_mouse_event(&scroll, cx);
+                }
+                _ => {}
             }
-            self.refresh();
-        } else if event.phase == crate::TouchPhase::Cancelled {
+        }
+        if !gestures.is_empty()
+            || contacts != self.active_touch_count()
+            || event.phase == crate::TouchPhase::Cancelled
+        {
             self.refresh();
         }
         if event.phase == crate::TouchPhase::Started {
