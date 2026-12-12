@@ -10,7 +10,7 @@ These rules apply at the repository root on the `darksky/native-playground` bran
 
 - **Review council gate:** Each topic branch needs at least **3 of 4** review council approvals. Then it can squash-land onto `darksky/native-playground`.
 
-- **Performance regression gate:** A CI benchmark metric can regress by **more than 10%** against the rolling `N-3` baseline. In that case, the performance guardian reviews the change before it lands.
+- **Performance regression gate:** A CI benchmark metric can regress by **more than 10%** against the rolling `N-3` baseline. In that case, the performance guardian reviews the change before it lands. The same-job parent comparison does not affect this gate.
 
 - **Cargo rustflags isolation:** Root `.cargo/config.toml` adds NAPI linker flags (`-all_load`, `-undefined dynamic_lookup`, `-z nodelete`). Cargo joins these flags into nested workspaces. Always set `CARGO_ENCODED_RUSTFLAGS=""` when you build and test `packages/frontend/` and the standalone `packages/backend/` workspace.
 

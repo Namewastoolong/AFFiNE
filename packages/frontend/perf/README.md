@@ -39,6 +39,34 @@ Current commit metrics are compared against the completed push run from **3 dist
    - `benchmarks.*_ms` and `benchmarks.*_ns` exceeding `> 10.0%`, and `ci_wall_ms.*` exceeding both `> 10.0%` and `> 15000` ms (`--ci-wall-min-delta-ms`), are reported as `ADVISORY_SLOWDOWN` (`advisory: true`, `regressed: false`, sets `has_advisory_slowdown: true`).
    - Advisory timings are surfaced in the Markdown summary and `advisory_metrics` in `perf-verdict.json` for investigation on pinned hardware without failing shared-runner CI.
 
+## Same-job performance report
+
+The report uses the existing `harness-linux-x64-bs` artifact from integration branch pushes. The artifact expires after three days. The workflow skips the upload when Changed Paths reports `desktop-host-only` or `desktop-leaf-only`.
+
+If the first parent has no artifact, CI checks up to five earlier first-parent commits. It uses the native UI paths from the workflow. If CI finds no compatible binary, it records `no_parent_binary`.
+
+Each report uses one ABBA and one BAAB block. Each slot runs the same bench in a new process. When the stripped SHA-256 values match, both arms use the parent binary to measure noise.
+
+Both arms use runtime inputs from the candidate checkout and the system Mesa drivers. The comparison varies the executable. The 150-second budget covers the parent artifact lookup, download, and eight benchmark slots.
+
+If the job reaches 17 minutes, the script writes a skip reason to the summary and exits before it starts any subprocess. Each GitHub request has at most 20 seconds and each benchmark slot has at most 45 seconds, within the 150-second budget. Each Git call that checks the parent history has a 10-second limit.
+
+The report flags a slowdown only when all four pairs are slower and the relative median exceeds 10%. Smaller slowdowns can pass this rule. With four pairs, the smallest two-sided sign-test p is 0.125. Use p values for analysis across runs.
+
+The Headless job summary shows the report. The job log contains a `perf-paired.json` group with one compact JSON line. The JSON also records block statistics, candidate and parent image versions, and the CPU configuration. This report does not affect the rolling gate.
+
+Use the Headless job ID to read the JSON line between the two markers.
+
+```sh
+gh run view --log --job "$JOB_ID" | awk '
+  /PERF_PAIRED_JSON_BEGIN$/ { in_report = 1; next }
+  /PERF_PAIRED_JSON_END$/ { in_report = 0; next }
+  in_report { sub(/^[^{]*/, ""); print }
+'
+```
+
+The `readNativeUiPaths` test reads the workflow file directly. The test fails if the YAML path list no longer uses the format the report reads.
+
 ## Lifecycle & Regression Acknowledgements (`accepted.json`)
 
 Intentional increases, newly introduced metrics, and retired metrics are recorded in `perf/accepted.json` (loaded by default, or via `--accepted <path>`):
@@ -84,5 +112,5 @@ node packages/frontend/perf/compare-n3.mjs \
 ## Self-Tests
 
 ```sh
-node --test packages/frontend/perf/compare-n3.test.mjs
+node --test packages/frontend/perf/*.test.mjs
 ```

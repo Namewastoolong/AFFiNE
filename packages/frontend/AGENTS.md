@@ -27,6 +27,8 @@ It uses `resolver = "3"`, edition 2024, and its own `rust-toolchain.toml` (`1.98
 
 ### Performance guardrail and theme/style oracle
 
+- **`perf/compare-paired.mjs`**: Reports an ABBA and a BAAB block in the same CI job. It uses the published binary from the first parent or a compatible ancestor. If the stripped binaries match, both arms run the parent to measure noise. The Headless job log contains the `perf-paired.json` group.
+
 - **`perf/` (`schema.json`, `accepted.json`, `compare-n3.mjs`, `compare-n3.test.mjs`)**: Zero-dependency rolling `N-3` CI comparator with strict schema validation and rerun history anchoring (`--run-id` `created_at` cutoff + pagination). Deterministic byte sizes (`artifacts_bytes.*`), work counters (`benchmarks.*` keys without a `_ms` or `_ns` suffix), and unacknowledged `DROPPED` / `--require-n3` `BOOTSTRAP` metrics are hard-gated (`--fail-on-regression` exits `1`). The absolute ceiling `benchmarks.telemetry_emit_allocs == 0` applies also without a baseline. Shared-runner wall-clock timings (`benchmarks.*_ms` and `benchmarks.*_ns` at `> 10%`, `ci_wall_ms.*` at `> 10%` and `> 15_000 ms`) are report-only `ADVISORY_SLOWDOWN`. Intentional changes are acknowledged in `packages/frontend/perf/accepted.json` via `action: "ceiling"` (`{ metric, accepted_value, reason }`), `action: "bootstrap"` (newly added metrics under `--require-n3`), or `action: "drop"` (retired metrics), with report-only `stale_acceptances` once the rolling `N-3` baseline catches up. Unmeasured sub-keys are omitted or `null` (never padded with synthetic `0`s).
 
 ## Build & verification commands
@@ -51,7 +53,7 @@ CARGO_ENCODED_RUSTFLAGS="" cargo run --locked --bin bs-harness --features harnes
 CARGO_ENCODED_RUSTFLAGS="" cargo run --locked --bin bs-harness --features harness -- fps-check
 CARGO_ENCODED_RUSTFLAGS="" cargo run --locked --bin bs-harness --features harness -- record-demo artifacts/demo
 ./scripts/check-invariants.sh
-node --test perf/compare-n3.test.mjs
+node --test perf/*.test.mjs
 node ../ui/tokens/extract-tokens.mjs --check
 rustc --edition 2024 --test -D warnings ../ui/tokens/tokens.rs -o /tmp/tokens_test && /tmp/tokens_test
 rustc --edition 2024 --test -D warnings ../ui/tokens/icons.rs -o /tmp/icons_test && /tmp/icons_test
