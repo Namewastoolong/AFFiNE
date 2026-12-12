@@ -95,6 +95,17 @@ and replay so the first layout has the needed geometry. Reusing an open window
 requires rebuilding the layout and its cached block bodies. Programmatic
 `run_steps` has no host and emits the base fields.
 
+### Desktop document row controls
+
+Use `prefix: desktop.list.doc.` to list document rows. Use `prefix: desktop.explorer.`
+to find their hover controls.
+
+Hover `desktop.list.doc.<doc-id>` to show the controls. The favorite button uses
+`desktop.explorer.favorite.<doc-id>`. The More button uses `desktop.explorer.doc_menu.<doc-id>`.
+
+After the menu opens, click a menu item by its `desktop.explorer.menu.<action>` ID,
+such as `desktop.explorer.menu.favorite`.
+
 ## Profiling
 
 - `alloc.rs` counts the heap allocations of a thread. A harness binary expands `ui_harness::install_counting_allocator!()` once (the crate itself keeps `#![forbid(unsafe_code)]`). Counting runs only while a `CountingScope` is open; scopes nest. The hooks use `try_with`, so a free during thread teardown is not counted and never panics.
