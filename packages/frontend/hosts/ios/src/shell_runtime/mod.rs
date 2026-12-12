@@ -1915,6 +1915,50 @@ mod tests {
             );
         }
 
+        // An overlay that closes while its field holds the focus gives it straight to the page
+        // editor. The host gets a content change, so UIKit drops the text context, the composition,
+        // and the pending corrections of the field instead of applying them to the page.
+        assert!(
+            rt.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.text.sheet", cx))
+        );
+        let _ = rt.render_frame(4.0);
+        let child_focus = CHILD_FOCUS
+            .with(|c| c.borrow().clone())
+            .expect("child focus");
+        let shell = rt.root.shell().expect("shell");
+        let _ = rt
+            .app
+            .update(|cx| shell.update(cx, |_, window, cx| window.focus(&child_focus, cx)));
+        let _ = rt.render_frame(4.2);
+        assert!(rt.shell_search_focused());
+        rt.set_marked_text(
+            &"ni".encode_utf16().collect::<Vec<u16>>(),
+            AffineUtf16Range {
+                location: 0,
+                length: 0,
+            },
+        );
+        assert_eq!(rt.marked_range().length, 2);
+        rt.window
+            .state
+            .borrow_mut()
+            .pending_text_input_changes
+            .clear();
+        assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
+        let _ = rt.render_frame(4.4);
+        assert!(!rt.shell_blocks_text_input() && rt.wants_software_keyboard());
+        // The composition of the field does not reach the page.
+        assert_eq!(rt.marked_range().length, 0);
+        rt.unmark_text();
+        assert_eq!(rt.utf16_text(), page_before);
+        let changes = std::mem::take(&mut rt.window.state.borrow_mut().pending_text_input_changes);
+        assert!(
+            changes.contains(&ui::TextInputStateChange::ContentChanged)
+                && !changes.contains(&ui::TextInputStateChange::FocusLost),
+            "{changes:?}"
+        );
+
         // Ordinary contributed sheets without text input still block text input.
         assert!(
             rt.app

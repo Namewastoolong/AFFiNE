@@ -2,6 +2,8 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputConnection
 import app.affine.pro.host.AffineImeController
+import app.affine.pro.host.ImeSync
+import app.affine.pro.host.imeSyncAction
 import app.affine.pro.host.AffineSurfaceView
 import app.affine.pro.host.ExportFiles
 import app.affine.pro.host.ShareDiskInbox
@@ -370,7 +372,26 @@ private fun documentSelectionDragCrossoverAndCancelChecks() {
   }
 }
 
+private fun imeSyncActionChecks() {
+  // (seq, target, keyboard, code mode, wants keyboard) -> action
+  for ((inputs, expected) in listOf(
+    listOf(false, false, false, false, true) to null,
+    // Typing or composing in the same input: the selection updates, the connection stays.
+    listOf(true, false, false, false, true) to ImeSync.UPDATE_SELECTION,
+    // A shell field closes and the page editor takes the input back: restart once.
+    listOf(true, true, false, false, true) to ImeSync.RESTART,
+    listOf(false, true, false, false, true) to ImeSync.RESTART,
+    listOf(true, false, true, false, false) to ImeSync.RESTART,
+    listOf(true, false, false, true, true) to ImeSync.RESTART,
+    listOf(true, false, false, false, false) to ImeSync.NONE,
+  )) {
+    val (seq, target, keyboard, code, wants) = inputs
+    checkEq(imeSyncAction(seq, target, keyboard, code, wants), expected, "imeSyncAction $inputs")
+  }
+}
+
 fun main() {
+  imeSyncActionChecks()
   documentSelectionHandleGeometryChecks()
   documentSelectionDragCrossoverAndCancelChecks()
   checkExportTTLAndPathWhitelist()

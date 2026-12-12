@@ -3389,13 +3389,12 @@ impl Window {
                 } else {
                     TextInputStateChange::FocusLost
                 });
-        } else if cfg!(any(test, target_family = "wasm"))
-            && previous != focused_text_input
-            && focused_text_input.is_some()
-        {
-            // Keep a dismissed software keyboard closed when focus moves between text inputs.
+        } else if previous != focused_text_input && focused_text_input.is_some() {
+            // Focus moved from one text input straight to another. The platform drops the text
+            // context and pending corrections of the previous input, and a dismissed software
+            // keyboard stays closed.
             self.platform_window
-                .text_input_state_changed(TextInputStateChange::SelectionChanged);
+                .text_input_state_changed(TextInputStateChange::ContentChanged);
         }
 
         self.layout_engine.as_mut().unwrap().clear();

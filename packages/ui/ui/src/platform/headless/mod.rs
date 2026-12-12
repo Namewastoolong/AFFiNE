@@ -856,7 +856,7 @@ mod tests {
                 (None, &[][..]),
                 (Some(&inputs[0]), &[FocusGained]),
                 (Some(&inputs[0]), &[]),
-                (Some(&inputs[1]), &[SelectionChanged]),
+                (Some(&inputs[1]), &[ContentChanged]),
                 (None, &[FocusLost]),
             ] {
                 cx.update_window(handle.into(), |_, window, cx| {

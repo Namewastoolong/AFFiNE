@@ -1637,6 +1637,28 @@ class HostDocumentStore(
 
 internal const val DEFAULT_SURFACE_CLEAR_COLOR_ARGB: Int = 0xFFFA_FAFC.toInt()
 
+/** What the host asks of the input method after an editor change. */
+internal enum class ImeSync { NONE, RESTART, UPDATE_SELECTION }
+
+/**
+ * Decides the input method update after an editor change, or `null` when nothing changed.
+ * A new IME target (another focused block, or the page editor that takes the input back from a
+ * shell field) restarts the input connection once, so the IME drops the text, the composition,
+ * and the corrections of the old target. Other text changes only update the selection.
+ */
+internal fun imeSyncAction(
+  seqChanged: Boolean,
+  targetChanged: Boolean,
+  wantsKeyboardChanged: Boolean,
+  codeModeChanged: Boolean,
+  wantsKeyboard: Boolean,
+): ImeSync? = when {
+  !seqChanged && !targetChanged && !wantsKeyboardChanged && !codeModeChanged -> null
+  targetChanged || wantsKeyboardChanged || codeModeChanged -> ImeSync.RESTART
+  wantsKeyboard -> ImeSync.UPDATE_SELECTION
+  else -> ImeSync.NONE
+}
+
 internal fun isLightClearColor(argb: Int): Boolean {
   val r = ((argb ushr 16) and 0xFF) / 255.0
   val g = ((argb ushr 8) and 0xFF) / 255.0
@@ -4078,12 +4100,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     val nextBlockHash = NativeBridge.nativeGetFocusedBlockHash(nativeHandle)
     val wantsKeyboard = NativeBridge.nativeWantsSoftwareKeyboard(nativeHandle)
     val wantsCodeInput = NativeBridge.nativeWantsCodeInput(nativeHandle)
-    val wantsKeyboardChanged = wantsKeyboard != lastWantsKeyboard
-    val codeModeChanged = wantsCodeInput != lastWantsCodeInput
-    if (nextSeq == lastImeChangeSeq && nextBlockHash == lastFocusedBlockHash && !wantsKeyboardChanged && !codeModeChanged) {
-      return
-    }
-    val blockChanged = nextBlockHash != lastFocusedBlockHash
+    val action = imeSyncAction(
+      seqChanged = nextSeq != lastImeChangeSeq,
+      targetChanged = nextBlockHash != lastFocusedBlockHash,
+      wantsKeyboardChanged = wantsKeyboard != lastWantsKeyboard,
+      codeModeChanged = wantsCodeInput != lastWantsCodeInput,
+      wantsKeyboard = wantsKeyboard,
+    ) ?: return
     lastImeChangeSeq = nextSeq
     lastFocusedBlockHash = nextBlockHash
     lastWantsKeyboard = wantsKeyboard
@@ -4092,9 +4115,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     if (!wantsKeyboard) {
       imm.hideSoftInputFromWindow(surfaceView.windowToken, 0)
     }
-    if (blockChanged || wantsKeyboardChanged || codeModeChanged) {
+    if (action == ImeSync.RESTART) {
       imm.restartInput(surfaceView)
-    } else if (wantsKeyboard) {
+    } else if (action == ImeSync.UPDATE_SELECTION) {
       imm.updateSelection(
         surfaceView,
         imeController.selectionStart(),

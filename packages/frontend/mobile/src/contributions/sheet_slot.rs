@@ -219,7 +219,6 @@ impl SheetHandle {
                 return false;
             }
             let now_ms = shell.now_ms(cx);
-            let prev_captured = shell.state.active_sheet_captures_input();
             shell.state.contrib_sub_overlay_active = false;
             let resolved_title = sheet.title(shell.state.locale());
             shell.state.contrib_sheet_title = Some(resolved_title);
@@ -236,8 +235,6 @@ impl SheetHandle {
                 (!presentation.captures_input()).then_some(shell.last_safe_area.keyboard);
             if presentation.captures_input() {
                 shell.contrib_focus_sync = ContribFocusSync::Claim;
-            } else if prev_captured {
-                shell.contrib_focus_sync = ContribFocusSync::Release;
             }
             shell.contributions.active_sheet = Some(ActiveContributedSheet {
                 id: sheet.id,
@@ -297,7 +294,7 @@ impl SheetHandle {
     /// [`ContributedPresentation::BottomDock`]).
     ///
     /// When switching from an input-capturing presentation to `captures_input: false`, clears
-    /// sub-overlay state and schedules focus release before the non-capturing dock renders.
+    /// sub-overlay state. The next frame gives the focus back to the editor that had it.
     /// Callers must apply any document edits before switching into `captures_input: false`, so
     /// the recorded `local_commits` baseline does not treat the caller's own edit as a user edit.
     pub fn set_presentation(&self, presentation: ContributedPresentation, cx: &mut App) -> bool {
@@ -326,9 +323,6 @@ impl SheetHandle {
                 active.last_seen_keyboard_h = Some(current_keyboard_h);
                 shell.state.contrib_sub_overlay_active = false;
                 active.on_sub_overlay_cancel = None;
-                if prev.captures_input() {
-                    shell.contrib_focus_sync = ContribFocusSync::Release;
-                }
             } else if !prev.captures_input() {
                 active.bound_local_commits = None;
                 active.last_seen_keyboard_h = None;
@@ -547,7 +541,8 @@ mod tests {
     use super::*;
     use crate::{
         BackOutcome, KeyboardToolbarAction, MobileBackCoordinator, MobileRoute, MobileSheet,
-        contributions::{WindowContributions, tests::MobileTestHost},
+        contributions::{ShellNavigation, WindowContributions, tests::MobileTestHost},
+        state::DocMode,
     };
 
     struct StubOverlayView {
@@ -1363,5 +1358,307 @@ mod tests {
             "Edgeless viewport bottom ({}) must clear IME (584.0) when dock is closed",
             edgeless_vp.y + edgeless_vp.height
         );
+    }
+
+    const FOCUS_OVERLAYS: [&str; 3] = [
+        "contrib.focus.sheet",
+        "contrib.focus.full",
+        "contrib.focus.dock",
+    ];
+    const PASSIVE_DOCK: &str = "contrib.focus.passive";
+
+    /// Opens the first document of the active workspace and registers the three overlays that
+    /// capture input and one non-capturing dock.
+    fn open_page_with_focus_overlays() -> (MobileTestHost, SheetHandle, ShellNavigation, String) {
+        let host = MobileTestHost::open(None, None);
+        let (sheets, nav, other_doc) = host.update(|shell, _, cx| {
+            let docs = &shell.state.active_workspace().docs;
+            let (doc_id, other_doc) = (docs[0].id.clone(), docs[1].id.clone());
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            let mut slots = WindowContributions { shell };
+            for (id, presentation) in [
+                (FOCUS_OVERLAYS[0], ContributedPresentation::BottomSheet),
+                (FOCUS_OVERLAYS[1], ContributedPresentation::FullScreen),
+                (
+                    FOCUS_OVERLAYS[2],
+                    ContributedPresentation::BottomDock {
+                        captures_input: true,
+                    },
+                ),
+                (
+                    PASSIVE_DOCK,
+                    ContributedPresentation::BottomDock {
+                        captures_input: false,
+                    },
+                ),
+            ] {
+                slots.register_bottom_sheet(ContributedSheet {
+                    id,
+                    title: "Composer",
+                    title_in: None,
+                    takes_text: true,
+                    presentation,
+                    visible: None,
+                    build: Rc::new(|_, _, cx| {
+                        cx.new(|_| StubOverlayView {
+                            id: "contrib.focus.body",
+                            height: 120.0,
+                        })
+                        .into()
+                    }),
+                });
+            }
+            let handles = (slots.sheets(), slots.navigation(), other_doc);
+            cx.notify();
+            handles
+        });
+        host.pump();
+        (host, sheets, nav, other_doc)
+    }
+
+    /// Whether the page editor holds the focus, and its selection.
+    fn editor_focus_state(host: &MobileTestHost) -> (bool, Option<playground::EditorSelection>) {
+        host.update(|shell, window, cx| {
+            let editor = shell.page_editor_entity().expect("page editor").read(cx);
+            (
+                editor.editor_input_is_focused(window),
+                editor.editor_selection(cx),
+            )
+        })
+    }
+
+    #[test]
+    fn input_overlays_take_and_return_editor_focus_and_builtin_text_sheets_focus_their_field() {
+        let (host, sheets, _, _) = open_page_with_focus_overlays();
+        let doc_id = host.update(|shell, _, _| shell.state.page_doc_id().expect("page").to_owned());
+
+        // An overlay that captures input holds the focus on its wrapper, so no shell field and
+        // no page under it takes text, and the host keeps the keyboard down until a field inside
+        // the overlay takes the focus. When the overlay closes, the editor that had the focus gets
+        // it back with its selection; on Home, where no editor shows, no element keeps the focus.
+        let open_type_close = |id: &str| -> bool {
+            assert!(host.app.update(|cx| sheets.open_bottom_sheet(id, cx)));
+            host.pump();
+            let blocked = host.update(|shell, window, cx| {
+                shell.contrib_sheet_focus.is_focused(window)
+                    && !shell.sheet_text_field_focused(window, cx)
+            });
+            host.update(|shell, window, cx| {
+                let overlay = shell.contrib_sheet_focus.clone();
+                window.focus(&overlay, cx);
+            });
+            assert!(host.app.update(|cx| sheets.close_bottom_sheet(cx)));
+            host.pump();
+            blocked
+        };
+        type FocusSetup = fn(
+            &mut playground::PlaygroundView,
+            &mut Window,
+            &mut Context<playground::PlaygroundView>,
+        );
+        let caret_in_paragraph: FocusSetup =
+            |view, window, cx| view.focus_first_text_block(window, cx);
+        let caret_in_title: FocusSetup = |view, window, cx| {
+            let root = view
+                .shared_page_snapshot()
+                .and_then(|snap| snap.root.as_ref().map(|root| root.id.clone()))
+                .expect("page root");
+            let caret = playground::editor_session::DocumentSelection::caret(
+                playground::editor_session::DocPoint::new(root, 0),
+            );
+            view.select_document_range(caret, window, cx);
+        };
+        let edgeless_active_note: FocusSetup = |view, window, cx| {
+            let note = view
+                .shared_page_snapshot()
+                .and_then(|snap| {
+                    let root = snap.root.as_ref()?;
+                    root.children.first().map(|note| note.id.clone())
+                })
+                .expect("note");
+            assert!(view.edgeless_begin_inline_edit(&note, window, cx));
+        };
+        for (label, mode, setup) in [
+            ("paragraph", DocMode::Page, caret_in_paragraph),
+            ("title", DocMode::Page, caret_in_title),
+            (
+                "Edgeless Active Note",
+                DocMode::Edgeless,
+                edgeless_active_note,
+            ),
+        ] {
+            host.update(|shell, _, cx| {
+                shell.state.settings.enable_mobile_edgeless_editing = true;
+                shell.state.set_page_view_mode(&doc_id, mode, 0.0);
+                cx.notify();
+            });
+            host.pump();
+            for id in FOCUS_OVERLAYS {
+                host.update(|shell, window, cx| {
+                    let editor = shell.page_editor_entity().expect("page editor").clone();
+                    editor.update(cx, |view, cx| setup(view, window, cx));
+                });
+                host.pump();
+                let before = editor_focus_state(&host);
+                assert!(
+                    before.0 && before.1.as_ref().is_some_and(|s| s.focus.is_some()),
+                    "{label} {id}: focus and caret before open: {before:?}"
+                );
+                assert_eq!(
+                    before.1.as_ref().map(|s| s.edgeless),
+                    Some(mode == DocMode::Edgeless),
+                    "{label} {id}"
+                );
+                assert!(
+                    open_type_close(id),
+                    "{label} {id}: no shell field takes text on open"
+                );
+                assert_eq!(
+                    editor_focus_state(&host),
+                    before,
+                    "{label} {id}: editor focus and selection after close"
+                );
+            }
+        }
+        host.update(|shell, _, cx| {
+            shell.state.set_page_view_mode(&doc_id, DocMode::Page, 0.0);
+            cx.notify();
+        });
+        host.pump();
+        let back = host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            let out = MobileBackCoordinator::handle_back(&mut shell.state, now);
+            cx.notify();
+            out
+        });
+        assert_eq!(back, BackOutcome::NavigatedBack);
+        host.pump();
+        assert_eq!(
+            host.update(|shell, _, _| shell.state.route.clone()),
+            MobileRoute::Home
+        );
+        for id in FOCUS_OVERLAYS {
+            assert!(
+                open_type_close(id),
+                "{id} on Home: no shell field takes text on open"
+            );
+            assert!(
+                host.update(|_, window, cx| window.focused(cx).is_none()),
+                "{id} on Home: no focus after close"
+            );
+        }
+
+        // A built-in sheet with a text field focuses that field when it opens.
+        for sheet in [
+            MobileSheet::SignIn,
+            MobileSheet::AddServer,
+            MobileSheet::Members,
+        ] {
+            host.update(|shell, _, cx| {
+                let now = shell.clock_ms(cx);
+                shell.state.open_sheet(sheet, now);
+                cx.notify();
+            });
+            host.pump();
+            assert!(
+                host.update(|shell, window, _| shell.search_focus.is_focused(window)),
+                "{sheet:?}"
+            );
+            host.update(|shell, _, cx| {
+                let now = shell.clock_ms(cx);
+                shell.state.close_sheet(now);
+                cx.notify();
+            });
+            host.pump();
+        }
+    }
+
+    #[test]
+    fn overlay_focus_returns_at_the_end_of_an_update_only_to_the_page_that_had_it() {
+        let (host, sheets, nav, other_doc) = open_page_with_focus_overlays();
+        let focus_paragraph = || {
+            host.update(|shell, window, cx| {
+                let editor = shell.page_editor_entity().expect("page editor").clone();
+                editor.update(cx, |view, cx| view.focus_first_text_block(window, cx));
+            });
+            host.pump();
+            let before = editor_focus_state(&host);
+            assert!(before.0 && before.1.as_ref().is_some_and(|s| s.focus.is_some()));
+            before
+        };
+
+        // In one update, the overlay that captures input closes and a non-capturing dock opens,
+        // or the overlay stops capturing input. The next frame gives the editor its focus and
+        // selection back while the dock shows.
+        type Swap = fn(&SheetHandle, &mut ui::App);
+        let close_and_open_dock: Swap = |sheets, cx| {
+            assert!(sheets.close_bottom_sheet(cx));
+            assert!(sheets.open_bottom_sheet(PASSIVE_DOCK, cx));
+        };
+        let stop_capturing: Swap = |sheets, cx| {
+            assert!(sheets.set_presentation(
+                ContributedPresentation::BottomDock {
+                    captures_input: false,
+                },
+                cx,
+            ));
+        };
+        for (label, swap) in [
+            ("close and open a dock", close_and_open_dock),
+            ("stop capturing", stop_capturing),
+        ] {
+            for id in FOCUS_OVERLAYS {
+                let before = focus_paragraph();
+                assert!(host.app.update(|cx| sheets.open_bottom_sheet(id, cx)));
+                host.pump();
+                assert!(
+                    !editor_focus_state(&host).0,
+                    "{label} {id}: overlay holds the focus"
+                );
+                host.app.update(|cx| swap(&sheets, cx));
+                host.pump();
+                assert_eq!(
+                    host.update(|shell, _, _| shell.state.active_sheet_captures_input()),
+                    false,
+                    "{label} {id}: a non-capturing dock shows"
+                );
+                assert_eq!(editor_focus_state(&host), before, "{label} {id}");
+                assert!(host.app.update(|cx| sheets.close_bottom_sheet(cx)));
+                host.pump();
+            }
+        }
+
+        // A link from the overlay opens another document in the same editor. The editor of the
+        // new page gets no caret, so the keyboard stays down.
+        focus_paragraph();
+        let generation = host.update(|shell, _, cx| {
+            shell
+                .page_editor_entity()
+                .expect("page editor")
+                .read(cx)
+                .page_generation()
+        });
+        assert!(
+            host.app
+                .update(|cx| sheets.open_bottom_sheet(FOCUS_OVERLAYS[1], cx))
+        );
+        host.pump();
+        assert!(host.app.update(|cx| nav.open_doc(&other_doc, cx)));
+        host.pump();
+        let (page, new_generation, selection, keyboard) = host.update(|shell, _, cx| {
+            let editor = shell.page_editor_entity().expect("page editor").read(cx);
+            (
+                shell.state.page_doc_id().map(str::to_owned),
+                editor.page_generation(),
+                editor.editor_selection(cx).and_then(|s| s.focus),
+                editor.wants_software_keyboard(),
+            )
+        });
+        assert_eq!(page.as_deref(), Some(other_doc.as_str()));
+        assert_ne!(new_generation, generation);
+        assert_eq!(selection, None);
+        assert!(!keyboard);
     }
 }
