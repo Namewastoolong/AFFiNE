@@ -5,6 +5,118 @@ use super::*;
 use crate::rich_text::TextBiIndex;
 
 impl PlaygroundView {
+    pub(super) fn page_title_arrow(
+        &mut self,
+        event: &ui::KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DocResult> {
+        let key = event.keystroke.key.as_str();
+        if self.mode != crate::PlaygroundMode::Page
+            || self.page_readonly
+            || !matches!(key, "down" | "up")
+            || event.keystroke.modifiers.number_of_modifiers() != 0
+        {
+            return None;
+        }
+
+        let layout = self.flow_layout()?;
+        let title = layout.blocks.first().filter(|b| b.is_title_block)?;
+        let title_end = DocPoint::new(
+            &title.block_id,
+            self.block_text(&title.block_id)?.encode_utf16().count() as u64,
+        );
+        let first = layout.blocks.get(1);
+        let target = match self.editor.selection.as_ref() {
+            Some(sel) if sel.focus.block_id == title.block_id => {
+                if key == "down"
+                    && title.caret_rect(sel.focus.caret)?.y == title.caret_rect(title_end.caret)?.y
+                {
+                    return Some(self.focus_page_body_from_title(w, cx));
+                }
+                return None;
+            }
+            Some(sel) if key == "up" && sel.empty() => {
+                let first = first.filter(|b| b.block_id == sel.focus.block_id)?;
+                let start = DocPoint::new(&first.block_id, 0);
+                if first.caret_rect(sel.focus.caret)?.y != first.caret_rect(start.caret)?.y {
+                    return None;
+                }
+                if sel.focus.offset() == 0 {
+                    title_end
+                } else {
+                    start
+                }
+            }
+            None if key == "up"
+                && first.is_some_and(|b| {
+                    self.editor.block_selection.as_slice() == [b.block_id.as_str()]
+                }) =>
+            {
+                title_end
+            }
+            _ => return None,
+        };
+        self.change_selection(DocumentSelection::caret(target), w, cx);
+        Some(Ok(()))
+    }
+
+    fn focus_page_body_from_title(&mut self, w: &mut Window, cx: &mut Context<Self>) -> DocResult {
+        use blocksuite_playground_doc::{read::BlockContent, schema::BlockSpec};
+
+        let Some(snapshot) = self.snapshot.clone() else {
+            return Ok(());
+        };
+        let Some(root) = snapshot.root.as_ref() else {
+            return Ok(());
+        };
+        let note = root
+            .children
+            .iter()
+            .find(|node| node.is_page_visible_note());
+        if let Some(block) = note.and_then(|note| {
+            note.children.iter().find(|block| {
+                matches!(
+                    block.content,
+                    BlockContent::Paragraph { .. }
+                        | BlockContent::List { .. }
+                        | BlockContent::Code { .. }
+                )
+            })
+        }) {
+            self.change_selection(DocumentSelection::caret(DocPoint::new(&block.id, 0)), w, cx);
+            return Ok(());
+        }
+
+        let before = self.selection_snapshot();
+        let paragraph_id = self.fresh_block_id();
+        let now = self.now_ms(cx) as u64;
+        let note_id = note.map_or_else(|| self.fresh_block_id(), |note| note.id.clone());
+        let page = self.page_mut()?;
+        let commit = page.structural_edit(now, |page| {
+            if note.is_none() {
+                page.add_block(
+                    &note_id,
+                    BlockSpec::Note { xywh: None },
+                    Some(&root.id),
+                    Some(0),
+                    now,
+                )?;
+            }
+            page.add_block(&paragraph_id, paragraph(), Some(&note_id), Some(0), now)?;
+            Ok(())
+        })?;
+        if commit.is_some()
+            && let Some(before) = before
+        {
+            page.set_undo_selection_snapshot(before)?;
+        }
+        self.editor.selection = Some(DocumentSelection::caret(DocPoint::new(paragraph_id, 0)));
+        self.editor.last_typing = None;
+        self.did_edit(commit, None, w, cx);
+        Ok(())
+    }
+
     pub(super) fn navigate(
         &mut self,
         key: &str,

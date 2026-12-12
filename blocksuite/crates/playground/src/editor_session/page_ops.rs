@@ -852,6 +852,386 @@ mod tests {
     }
 
     #[test]
+    fn js_0275_page_title_vertical_keys_keep_native_horizontal_crossing() {
+        with_seeded_view(
+            |page, note| {
+                page.add_block(
+                    "first",
+                    BlockSpec::Paragraph {
+                        paragraph_type: ParagraphType::Text,
+                        text: "Body".into(),
+                    },
+                    Some(note),
+                    None,
+                    2000,
+                )
+                .unwrap();
+            },
+            |view, w, cx| {
+                let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                let title_id = root.id.clone();
+                let title_end = text_content(root).unwrap().encode_utf16().count() as u64;
+                assert!(title_end > 2);
+                for (id, offset, keys, dest, expected_offset) in [
+                    ("first", 2, &["up"][..], "first", 0),
+                    ("first", 4, &["up"], "first", 0),
+                    ("first", 2, &["up", "up"], title_id.as_str(), title_end),
+                    ("first", 0, &["up"], title_id.as_str(), title_end),
+                    ("first", 0, &["left"], title_id.as_str(), title_end),
+                    (&title_id, title_end, &["right"], "first", 0),
+                    (&title_id, 0, &["down"], "first", 0),
+                    (&title_id, 2, &["down"], "first", 0),
+                    (&title_id, title_end, &["down"], "first", 0),
+                ] {
+                    view.change_selection(
+                        DocumentSelection::caret(DocPoint::new(id, offset)),
+                        w,
+                        cx,
+                    );
+                    for key in keys {
+                        view.editor_key_down(&key_event(key, Modifiers::default()), w, cx);
+                    }
+                    let selection = view.editor.selection.as_ref().unwrap();
+                    assert!(selection.empty());
+                    assert_eq!(
+                        (selection.focus.block_id.as_str(), selection.focus.offset()),
+                        (dest, expected_offset),
+                        "{id}:{offset} {keys:?}",
+                    );
+                }
+
+                view.change_selection(DocumentSelection::caret(DocPoint::new(&title_id, 2)), w, cx);
+                view.replace_and_mark_text_in_range(None, "安", None, w, cx);
+                for key in ["up", "down", "left", "right"] {
+                    view.editor_key_down(&key_event(key, Modifiers::default()), w, cx);
+                    assert!(view.editor.preedit.is_some(), "{key}");
+                    let focus = &view.editor.selection.as_ref().unwrap().focus;
+                    assert_eq!(
+                        (focus.block_id.as_str(), focus.offset()),
+                        (title_id.as_str(), 2)
+                    );
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn js_0275_page_title_down_traverses_each_wrapped_line() {
+        with_seeded_view(
+            |page, note| {
+                let snapshot = page.read_page_snapshot().unwrap();
+                let root = snapshot.root.as_ref().unwrap();
+                let len = text_content(root).unwrap().encode_utf16().count();
+                page.splice_editable_text(
+                    &root.id,
+                    &[(0..len, &"A long title wraps to another line. ".repeat(8))],
+                    2000,
+                )
+                .unwrap();
+                page.add_block("first", paragraph(), Some(note), None, 2001)
+                    .unwrap();
+            },
+            |view, w, cx| {
+                let layout = view.flow_layout().unwrap();
+                let title = layout.blocks.first().unwrap();
+                assert!(title.is_title_block);
+                let start = DocPoint::new(&title.block_id, 0);
+                let len = title.body.plain.encode_utf16().count() as u64;
+                let end = DocPoint::new(&title.block_id, len);
+                let mut rows: Vec<_> = (0..=len)
+                    .map(|offset| {
+                        let point = DocPoint::new(&title.block_id, offset);
+                        title.caret_rect(point.caret).unwrap().y
+                    })
+                    .collect();
+                rows.dedup();
+                assert!(rows.len() >= 3);
+
+                view.change_selection(DocumentSelection::caret(end.clone()), w, cx);
+                view.editor_key_down(&key_event("up", Modifiers::default()), w, cx);
+                let focus = &view.editor.selection.as_ref().unwrap().focus;
+                assert_eq!(focus.block_id, title.block_id);
+                assert!(
+                    title.caret_rect(focus.caret).unwrap().y
+                        < title.caret_rect(end.caret).unwrap().y
+                );
+
+                view.change_selection(DocumentSelection::caret(start), w, cx);
+                for y in rows.into_iter().skip(1) {
+                    view.editor_key_down(&key_event("down", Modifiers::default()), w, cx);
+                    let focus = &view.editor.selection.as_ref().unwrap().focus;
+                    assert_eq!(focus.block_id, title.block_id);
+                    assert_eq!(title.caret_rect(focus.caret).unwrap().y, y);
+                }
+                view.editor_key_down(&key_event("down", Modifiers::default()), w, cx);
+                assert_eq!(
+                    view.editor.selection.as_ref().unwrap().focus,
+                    DocPoint::new("first", 0),
+                );
+
+                // The Active Edgeless Note handles Down on its own path.
+                view.set_mode_immediate(crate::PlaygroundMode::Edgeless, cx);
+                assert!(
+                    view.flow_layout()
+                        .unwrap()
+                        .block(&end.block_id)
+                        .unwrap()
+                        .is_title_block
+                );
+                view.editor.selection = Some(DocumentSelection::caret(end));
+                assert!(
+                    view.page_title_arrow(&key_event("down", Modifiers::default()), w, cx)
+                        .is_none()
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn js_0275_page_title_enter_splits_at_the_start_of_the_selection() {
+        let title = "ABCD";
+        for shift in [false, true] {
+            for (anchor, focus) in [(1, 3), (3, 1), (0, 0), (2, 2), (4, 4)] {
+                with_seeded_view(
+                    |page, note| {
+                        let snapshot = page.read_page_snapshot().unwrap();
+                        let root = snapshot.root.as_ref().unwrap();
+                        let len = text_content(root).unwrap().encode_utf16().count();
+                        page.splice_editable_text(&root.id, &[(0..len, title)], 2000)
+                            .unwrap();
+                        page.add_block("first", BlockSpec::Divider, Some(note), None, 2001)
+                            .unwrap();
+                    },
+                    |view, w, cx| {
+                        let title_id = view
+                            .page_snapshot()
+                            .unwrap()
+                            .root
+                            .as_ref()
+                            .unwrap()
+                            .id
+                            .clone();
+                        let before = DocumentSelection {
+                            anchor: DocPoint::new(&title_id, anchor),
+                            focus: DocPoint::new(&title_id, focus),
+                        };
+                        view.change_selection(before.clone(), w, cx);
+                        let modifiers = Modifiers {
+                            shift,
+                            ..Default::default()
+                        };
+                        view.editor_key_down(&key_event("enter", modifiers), w, cx);
+                        let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                        let note = root
+                            .children
+                            .iter()
+                            .find(|c| c.is_page_visible_note())
+                            .unwrap();
+                        let split = anchor.min(focus) as usize;
+                        assert_eq!(text_content(root).unwrap(), &title[..split]);
+                        assert_eq!(note.children.len(), 2);
+                        let added = &note.children[0];
+                        assert_eq!(added.flavour, "affine:paragraph");
+                        assert_eq!(text_content(added).unwrap(), &title[split..]);
+                        assert_eq!(note.children[1].id, "first");
+                        assert_eq!(
+                            view.editor.selection,
+                            Some(DocumentSelection::caret(DocPoint::new(&added.id, 0)))
+                        );
+
+                        view.history(false, w, cx).unwrap();
+                        assert_eq!(view.page_snapshot().unwrap().title(), title);
+                        assert_eq!(view.editor.selection.as_ref(), Some(&before));
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn js_0275_page_title_enter_keeps_title_sources_in_sync_without_a_visible_note() {
+        use crate::directory::{
+            EditorDocId, EditorDocMode, EditorDocSummary, InMemoryDocDirectory,
+        };
+
+        for (alt, shift) in [(true, false), (true, true), (false, false), (false, true)] {
+            for edgeless_only in [false, true] {
+                with_seeded_view(
+                    |page, note| {
+                        let snapshot = page.read_page_snapshot().unwrap();
+                        let root = snapshot.root.as_ref().unwrap();
+                        if edgeless_only {
+                            page.set_block_prop(
+                                note,
+                                "prop:displayMode",
+                                y_octo::SessionValue::Any(y_octo::Any::String("edgeless".into())),
+                                2000,
+                            )
+                            .unwrap();
+                        } else {
+                            page.delete_block_subtree(&root.id, note, 2000).unwrap();
+                        }
+                    },
+                    |view, w, cx| {
+                        let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                        let title = text_content(root).unwrap().to_owned();
+                        assert!(title.is_ascii() && title.len() > 1);
+                        assert!(
+                            !root
+                                .children
+                                .iter()
+                                .any(|child| child.is_page_visible_note())
+                        );
+                        let original_children: Vec<_> =
+                            root.children.iter().map(|child| child.id.clone()).collect();
+                        let before = DocumentSelection::caret(DocPoint::new(&root.id, 1));
+                        let page_id = EditorDocId::new(view.active_doc_id().unwrap());
+                        view.set_doc_directory(Box::new(InMemoryDocDirectory::with_docs([
+                            EditorDocSummary {
+                                id: page_id.clone(),
+                                title: title.clone(),
+                                mode: EditorDocMode::Page,
+                                updated_at_ms: 0,
+                            },
+                        ])));
+                        let assert_title = |view: &PlaygroundView, expected: &str| {
+                            assert_eq!(view.page_snapshot().unwrap().title(), expected);
+                            assert_eq!(
+                                view.doc_directory().doc_preview(&page_id).unwrap().title,
+                                expected,
+                                "directory title"
+                            );
+                            let pages = view.state.workspace.list_pages().unwrap();
+                            let meta = pages
+                                .iter()
+                                .find(|page| page.id == page_id.as_str())
+                                .unwrap();
+                            assert_eq!(meta.title, expected, "workspace metadata title");
+                            assert!(view.preflight_renamed_title.is_none());
+                        };
+                        assert_title(view, &title);
+                        view.change_selection(before.clone(), w, cx);
+                        let rev_before = view.doc_rev();
+                        let modifiers = Modifiers {
+                            alt,
+                            shift,
+                            ..Default::default()
+                        };
+                        view.editor_key_down(&key_event("enter", modifiers), w, cx);
+
+                        if alt {
+                            assert_title(view, &title);
+                            assert_eq!(view.doc_rev(), rev_before);
+                            let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                            assert!(
+                                root.children
+                                    .iter()
+                                    .map(|child| &child.id)
+                                    .eq(&original_children)
+                            );
+                            assert_eq!(view.editor.selection.as_ref(), Some(&before));
+                            return;
+                        }
+                        assert_title(view, &title[..1]);
+                        let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                        assert_eq!(root.children.len(), original_children.len() + 1);
+                        let note = &root.children[0];
+                        assert!(note.is_page_visible_note());
+                        assert_eq!(note.children.len(), 1);
+                        let paragraph = &note.children[0];
+                        assert_eq!(paragraph.flavour, "affine:paragraph");
+                        assert_eq!(text_content(paragraph).unwrap(), &title[1..]);
+                        assert_eq!(
+                            view.editor.selection,
+                            Some(DocumentSelection::caret(DocPoint::new(&paragraph.id, 0)))
+                        );
+
+                        view.history(false, w, cx).unwrap();
+                        assert_title(view, &title);
+                        let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                        assert!(
+                            root.children
+                                .iter()
+                                .map(|child| &child.id)
+                                .eq(&original_children)
+                        );
+                        assert_eq!(view.editor.selection.as_ref(), Some(&before));
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn js_0275_page_title_down_skips_media_or_inserts_undoable_paragraph() {
+        for has_text in [true, false] {
+            with_seeded_view(
+                |page, note| {
+                    page.add_block(
+                        "image",
+                        BlockSpec::Image {
+                            source_id: "image-fixture".into(),
+                            caption: String::new(),
+                            width: 180.0,
+                            height: 100.0,
+                            xywh: None,
+                        },
+                        Some(note),
+                        None,
+                        2000,
+                    )
+                    .unwrap();
+                    if has_text {
+                        page.add_block("text", paragraph(), Some(note), None, 2001)
+                            .unwrap();
+                    }
+                },
+                |view, w, cx| {
+                    let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                    let title_id = root.id.clone();
+                    view.change_selection(
+                        DocumentSelection::caret(DocPoint::new(&title_id, 1)),
+                        w,
+                        cx,
+                    );
+                    view.editor_key_down(&key_event("down", Modifiers::default()), w, cx);
+                    let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                    let note = root
+                        .children
+                        .iter()
+                        .find(|c| c.is_page_visible_note())
+                        .unwrap();
+                    assert_eq!(note.children.len(), 2);
+                    let (text, image) = if has_text {
+                        assert_eq!(note.children[1].id, "text");
+                        (&note.children[1], &note.children[0])
+                    } else {
+                        (&note.children[0], &note.children[1])
+                    };
+                    assert_eq!(text.flavour, "affine:paragraph");
+                    assert_eq!(text_content(text).unwrap(), "");
+                    assert_eq!(image.id, "image");
+                    let focus = &view.editor.selection.as_ref().unwrap().focus;
+                    assert_eq!(focus, &DocPoint::new(&text.id, 0));
+                    if !has_text {
+                        view.history(false, w, cx).unwrap();
+                        let root = view.page_snapshot().unwrap().root.as_ref().unwrap();
+                        let note = root
+                            .children
+                            .iter()
+                            .find(|c| c.is_page_visible_note())
+                            .unwrap();
+                        assert_eq!(note.children.len(), 1);
+                        assert_eq!(note.children[0].id, "image");
+                        let focus = &view.editor.selection.as_ref().unwrap().focus;
+                        assert_eq!(focus, &DocPoint::new(&title_id, 1));
+                    }
+                },
+            );
+        }
+    }
+
+    #[test]
     fn mod_backspace_dedents_block_selection_and_block_start_caret() {
         with_seeded_view(
             |page, note| {

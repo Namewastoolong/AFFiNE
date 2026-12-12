@@ -8,13 +8,14 @@ use std::{
 use blocksuite_editor::directory::{EditorDocId, WorkspaceDocDirectory};
 use blocksuite_playground_doc::{
     DocError, DocResult,
-    read::{BlockNode, PageSnapshot},
+    read::{BlockContent, BlockNode, PageSnapshot},
+    schema::BlockSpec,
     session::{PageDocSession, SelectionSnapshot},
 };
-use ui::Context;
+use ui::{Context, Modifiers, Window};
 use y_octo::{PathSegment, SessionCommit};
 
-use super::{DocPoint, DocumentSelection};
+use super::{DocPoint, DocumentSelection, input_handler::paragraph};
 use crate::{PlaygroundMode, PlaygroundView};
 
 /// Outcome of a committed [`PlaygroundView::edit_page`] compound edit.
@@ -257,6 +258,78 @@ impl PlaygroundView {
             value,
             changed_blocks,
         })
+    }
+
+    pub(super) fn handle_enter_key(
+        &mut self,
+        modifiers: Modifiers,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        if modifiers.secondary(cx) && !modifiers.alt {
+            return self.handle_mod_enter(w, cx);
+        }
+        let root = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.root.as_ref());
+        let title_selection = self.editor.selection.as_ref().filter(|selection| {
+            self.mode == PlaygroundMode::Page
+                && root.is_some_and(|title| title.id == selection.focus.block_id)
+        });
+        let modified = modifiers.number_of_modifiers() != u8::from(modifiers.shift);
+        if modified
+            && title_selection
+                .is_some_and(|selection| selection.anchor.block_id == selection.focus.block_id)
+        {
+            return Ok(());
+        }
+        // A range ending in the title follows the block split on plain Shift+Enter.
+        let soft_break = modifiers.shift && (modified || title_selection.is_none());
+        self.edit_key("enter", soft_break, w, cx)
+    }
+
+    pub(super) fn split_page_title(
+        &mut self,
+        selection: &DocumentSelection,
+        root: &BlockNode,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult<bool> {
+        if self.mode != PlaygroundMode::Page
+            || selection.anchor.block_id != selection.focus.block_id
+            || !matches!(root.content, BlockContent::Page { .. })
+        {
+            return Ok(false);
+        }
+        let offset = selection.anchor.offset().min(selection.focus.offset());
+        let note_id = (!root.children.iter().any(|node| node.is_page_visible_note()))
+            .then(|| self.fresh_block_id());
+        let paragraph_id = self.fresh_block_id();
+        let now = self.now_ms(cx) as u64;
+        self.edit_page(cx, |page| {
+            if let Some(note_id) = &note_id {
+                page.add_block(
+                    note_id,
+                    BlockSpec::Note { xywh: None },
+                    Some(&root.id),
+                    Some(0),
+                    now,
+                )?;
+            }
+            page.split_text_block(&root.id, &paragraph_id, offset, paragraph(), now)?;
+            Ok(())
+        })
+        .map_err(|err| match err {
+            EditRejected::Doc(err) => err,
+            other => DocError::InvalidState(other.to_string()),
+        })?;
+        self.change_selection(
+            DocumentSelection::caret(DocPoint::new(paragraph_id, 0)),
+            w,
+            cx,
+        );
+        Ok(true)
     }
 }
 

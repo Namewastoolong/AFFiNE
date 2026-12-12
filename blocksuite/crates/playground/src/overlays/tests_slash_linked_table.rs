@@ -2068,7 +2068,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_insert_text_slash_table_triggers_menu_and_rejects_urls_and_paths() {
+    fn batch_slash_offers_matching_commands_and_ignores_urls_and_unmatched_paths() {
         let enter = KeyDownEvent {
             keystroke: Keystroke {
                 key: "enter".to_string(),
@@ -2233,7 +2233,7 @@ mod tests {
             "foo/bar",
             "foo/table",
             "/ ",
-            "/etc",
+            "/proc",
         ] {
             let session = make_doc();
             session.app.update(|cx| {
@@ -2249,5 +2249,22 @@ mod tests {
                     .unwrap();
             });
         }
+
+        // The BlockSuite Equation searchAlias "mathBlock, equationBlock" matches "etc".
+        let session = make_doc();
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |view, w, cx| {
+                    view.replace_text_in_range(None, "/etc", w, cx)
+                })
+                .unwrap();
+        });
+        assert!(
+            session
+                .frame()
+                .elements
+                .contains_key("overlay.slash_menu.item.equation"),
+        );
     }
 }

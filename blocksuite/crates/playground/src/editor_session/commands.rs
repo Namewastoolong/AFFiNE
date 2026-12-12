@@ -334,6 +334,9 @@ impl PlaygroundView {
         let Some(node) = snapshot.block(&id) else {
             return Ok(());
         };
+        if key == "enter" && self.split_page_title(&sel, node, w, cx)? {
+            return Ok(());
+        }
         let text = text_content(node).unwrap_or("");
         let n = text.encode_utf16().count() as u64;
         let code = matches!(node.content, BlockContent::Code { .. });
@@ -464,12 +467,6 @@ impl PlaygroundView {
                 Ok(())
             })?
         } else if key == "enter" {
-            if matches!(node.content, BlockContent::Page { .. }) {
-                let split_byte = TextBiIndex::new(text).utf16_to_utf8_clamped(offset);
-                if !self.preflight_title_change(&text[..split_byte]) {
-                    return Ok(());
-                }
-            }
             let spec = match &node.content {
                 BlockContent::Paragraph {
                     kind, collapsed, ..
@@ -648,7 +645,10 @@ impl PlaygroundView {
                 };
                 self.align_editor_selection(align, w, cx)
             }
-            _ => Ok(false),
+            _ => self
+                .page_title_arrow(e, w, cx)
+                .transpose()
+                .map(|r| r.is_some()),
         };
         match shortcut {
             Ok(false) => {}
@@ -720,8 +720,8 @@ impl PlaygroundView {
                 Ok(false) => self.edit_key(key, m.shift, w, cx),
                 Err(err) => Err(err),
             },
-            "enter" if cmd && !m.alt => self.handle_mod_enter(w, cx),
-            "enter" | "tab" => self.edit_key(key, m.shift, w, cx),
+            "enter" => self.handle_enter_key(m, w, cx),
+            "tab" => self.edit_key(key, m.shift, w, cx),
             "a" if cmd => {
                 self.run_selection_select_all(None, w, cx);
                 Ok(())

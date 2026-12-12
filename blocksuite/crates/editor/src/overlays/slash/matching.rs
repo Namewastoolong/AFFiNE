@@ -531,6 +531,223 @@ mod tests {
     }
 
     #[test]
+    fn js_0275_slash_queries_keep_approved_native_aliases() {
+        let cases: [(&str, &[&str]); 59] = [
+            ("h1", &["h1"]),
+            ("head", &["h1", "h2", "h3", "h4", "h5", "h6"]),
+            ("todo", &["todo"]),
+            ("num", &["numbered"]),
+            ("bul", &["bulleted", "equation"]),
+            ("code", &["code"]),
+            ("quote", &["quote"]),
+            ("div", &["divider"]),
+            ("table", &["table", "database"]),
+            ("img", &["image"]),
+            ("image", &["image"]),
+            ("file", &["attachment", "pdf"]),
+            ("pdf", &["pdf"]),
+            (
+                "date",
+                &[
+                    "date_today",
+                    "action_duplicate",
+                    "date_yesterday",
+                    "database_calendar",
+                    "date_tomorrow",
+                    "database",
+                    "database_kanban",
+                    "date_now",
+                ],
+            ),
+            ("now", &["date_now"]),
+            ("today", &["date_today"]),
+            ("tomorrow", &["date_tomorrow"]),
+            ("yesterday", &["date_yesterday"]),
+            ("link", &["link", "linked_doc", "equation"]),
+            (
+                "embed",
+                &[
+                    "embed_iframe",
+                    "embed_youtube",
+                    "embed_figma",
+                    "embed_github",
+                    "link",
+                    "embed_loom",
+                ],
+            ),
+            ("youtube", &["embed_youtube"]),
+            ("github", &["embed_github"]),
+            ("figma", &["embed_figma"]),
+            ("loom", &["embed_loom"]),
+            ("math", &["equation", "inline_equation"]),
+            ("latex", &["equation", "inline_equation"]),
+            ("equation", &["equation", "inline_equation"]),
+            ("callout", &["callout"]),
+            ("toggle", &[]),
+            ("kanban", &["database_kanban"]),
+            (
+                "database",
+                &["database", "database_kanban", "database_calendar"],
+            ),
+            (
+                "db",
+                &["code", "database", "database_kanban", "database_calendar"],
+            ),
+            ("linked", &["linked_doc"]),
+            ("sync", &[]),
+            ("frame", &["edgeless_frame", "embed_iframe"]),
+            ("group", &[]),
+            ("mind", &["edgeless_mindmap"]),
+            ("copy", &["action_copy"]),
+            ("dup", &["action_duplicate"]),
+            ("delete", &["action_delete"]),
+            (
+                "move",
+                &["action_move_up", "action_move_down", "action_delete"],
+            ),
+            ("color", &[]),
+            ("align", &["align_left", "align_right", "align_center"]),
+            ("text", &["text"]),
+            ("bold", &["style_bold"]),
+            ("italic", &["style_italic"]),
+            ("strike", &["style_strike"]),
+            ("under", &["style_underline"]),
+            (
+                "ai",
+                &[
+                    "style_italic",
+                    "equation",
+                    "h1",
+                    "h2",
+                    "h3",
+                    "h4",
+                    "h5",
+                    "h6",
+                    "align_left",
+                    "linked_doc",
+                    "database",
+                    "align_right",
+                    "database_kanban",
+                    "align_center",
+                    "database_calendar",
+                    "inline_equation",
+                ],
+            ),
+            ("new", &["new_doc", "database_kanban", "database_calendar"]),
+            ("page", &["new_doc", "linked_doc"]),
+            ("edgeless", &["edgeless_mindmap", "edgeless_frame"]),
+            ("template", &[]),
+            ("attach", &["attachment"]),
+            ("book", &["link", "equation"]),
+            ("inline", &["inline_equation"]),
+            ("foot", &[]),
+            ("emoji", &[]),
+            ("zzz", &[]),
+        ];
+        let mut mismatches = Vec::new();
+        for (query, expected) in cases {
+            let entries = slash_entries_for(query, true);
+            let actual: Vec<_> = entries.iter().map(SlashEntry::id).collect();
+            if actual != expected {
+                mismatches.push(format!("{query:?}: got {actual:?}, expected {expected:?}"));
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn js_0275_slash_alignment_labels_match_the_format_toolbar_and_keep_default_order() {
+        use crate::overlays::toolbar::FormatAction;
+
+        let entries = slash_entries_for("", true);
+        let ids: Vec<_> = entries.iter().map(SlashEntry::id).collect();
+        assert_eq!(
+            ids,
+            [
+                "text",
+                "h1",
+                "h2",
+                "h3",
+                "other_headings",
+                "code",
+                "quote",
+                "divider",
+                "inline_equation",
+                "callout",
+                "bulleted",
+                "numbered",
+                "todo",
+                "align_left",
+                "align_center",
+                "align_right",
+                "style_bold",
+                "style_italic",
+                "style_underline",
+                "style_strike",
+                "new_doc",
+                "linked_doc",
+                "table",
+                "image",
+                "link",
+                "attachment",
+                "pdf",
+                "embed_iframe",
+                "embed_youtube",
+                "embed_github",
+                "embed_figma",
+                "embed_loom",
+                "equation",
+                "edgeless_frame",
+                "edgeless_mindmap",
+                "date_today",
+                "date_tomorrow",
+                "date_yesterday",
+                "date_now",
+                "database",
+                "database_calendar",
+                "database_kanban",
+                "action_move_up",
+                "action_move_down",
+                "action_copy",
+                "action_duplicate",
+                "action_delete"
+            ]
+        );
+        let mut groups: Vec<_> = entries.iter().map(SlashEntry::group).collect();
+        groups.dedup();
+        assert_eq!(
+            groups,
+            [
+                "Basic",
+                "List",
+                "Align",
+                "Style",
+                "Page",
+                "Content & Media",
+                "Edgeless Element",
+                "Date",
+                "Database",
+                "Actions",
+            ],
+        );
+        let alignment: Vec<_> = entries
+            .iter()
+            .filter(|item| item.group() == "Align")
+            .map(|item| item.title(Locale::En))
+            .collect();
+        assert_eq!(alignment, ["Align left", "Align center", "Align right"]);
+        assert_eq!(
+            alignment,
+            [
+                FormatAction::AlignLeft,
+                FormatAction::AlignCenter,
+                FormatAction::AlignRight
+            ]
+            .map(|action| action.label(Locale::En))
+        );
+    }
+
+    #[test]
     fn substring_match_score_matches_reference_bitwise() {
         let cases = [
             ("", ""),

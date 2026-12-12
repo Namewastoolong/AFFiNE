@@ -146,11 +146,11 @@ pub enum Key {
     EditorCodeToolbarWrap = 75,
     /// `editor.common.add`: Add
     EditorCommonAdd = 76,
-    /// `editor.common.align_center`: Align Center
+    /// `editor.common.align_center`: Align center
     EditorCommonAlignCenter = 77,
-    /// `editor.common.align_left`: Align Left
+    /// `editor.common.align_left`: Align left
     EditorCommonAlignLeft = 78,
-    /// `editor.common.align_right`: Align Right
+    /// `editor.common.align_right`: Align right
     EditorCommonAlignRight = 79,
     /// `editor.common.apply`: Apply
     EditorCommonApply = 80,
@@ -1987,9 +1987,9 @@ const TEXT_EN: &str = concat!(
     "Line number\0",
     "Wrap\0",
     "Add\0",
-    "Align Center\0",
-    "Align Left\0",
-    "Align Right\0",
+    "Align center\0",
+    "Align left\0",
+    "Align right\0",
     "Apply\0",
     "Back\0",
     "Background\0",
