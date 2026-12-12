@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     OverlayEvent, covering_collapsed_headings_for_slot, edge_auto_scroll_delta, find_parent,
-    is_valid_reparent_target,
+    is_valid_drop_parent,
 };
 
 impl PlaygroundView {
@@ -256,7 +256,7 @@ impl PlaygroundView {
             .root
             .as_ref()
             .ok_or_else(|| DocError::InvalidState("missing root".into()))?;
-        if !is_valid_reparent_target(root, &child_ids, parent_id) {
+        if !is_valid_drop_parent(root, &child_ids, parent_id) {
             return Ok(());
         }
         let dragged_set: HashSet<&str> = child_ids.iter().map(String::as_str).collect();

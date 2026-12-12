@@ -71,9 +71,9 @@ pub use drag::{
     ADD_BLOCK_BUTTON_GAP, ADD_BLOCK_BUTTON_SIZE, DATABASE_HEADER_HOVER_HEIGHT,
     DRAG_START_THRESHOLD_PX, DROP_INDICATOR_MOTION_MS, EDGE_AUTO_SCROLL_MAX_DELTA_PX,
     EDGE_AUTO_SCROLL_SPEED, EDGE_AUTO_SCROLL_THRESHOLD_PX, HANDLE_STRETCH_MS,
-    MARQUEE_START_THRESHOLD_PX, TreeDropTarget, can_accept_nested_child,
-    covering_collapsed_headings_for_slot, edge_auto_scroll_delta, is_valid_reparent_target,
-    resolve_marquee_selection, resolve_tree_drop_target,
+    MARQUEE_START_THRESHOLD_PX, TreeDropTarget, can_accept_nested_child, can_hold_children,
+    covering_collapsed_headings_for_slot, edge_auto_scroll_delta, is_valid_drop_parent,
+    is_valid_reparent_target, resolve_marquee_selection, resolve_tree_drop_target,
 };
 use drag::{BlockDrag, DropIndicatorMotion, PageMarquee};
 pub use embed_toolbar::{CardAliasEdit, CardAliasField, EmbedToolbarAction};

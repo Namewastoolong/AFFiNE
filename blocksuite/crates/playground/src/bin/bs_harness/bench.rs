@@ -445,10 +445,11 @@ pub(super) fn bench_selection_steady_frames(session: &HeadlessSession) -> Result
     for whole_blocks in [true, false] {
         let label = if whole_blocks { "block" } else { "text" };
         if whole_blocks {
-            // The first select-all takes the text of the block, the second every block.
+            // Select-all takes the text of the block, then the block, then every block.
             session.select("p0", 0)?;
-            session.key("a", false, true);
-            session.key("a", false, true);
+            for _ in 0..3 {
+                session.key("a", false, true);
+            }
         } else {
             session.update(|v, w, cx| {
                 v.select_document_range(

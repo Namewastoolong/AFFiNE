@@ -882,9 +882,11 @@ mod tests {
                 view.editor_key_down(&key_event("down", Modifiers::default()), w, cx);
                 assert_eq!(view.document_selection().unwrap().focus.offset(), 4);
 
-                // Move block shortcut: Ctrl+Shift+Up moves empty_p up one slot.
+                // Move block shortcut: Mod+Shift+Up moves empty_p up one slot.
+                let command = cx.platform_info().os == ui::OperatingSystem::Mac;
                 let ctrl_shift = Modifiers {
-                    control: true,
+                    platform: command,
+                    control: !command,
                     shift: true,
                     ..Default::default()
                 };

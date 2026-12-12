@@ -16,6 +16,9 @@ enum PasteMedia {
 
 enum PasteTarget {
     TextSelection,
+    /// `Enter` on a text selection across blocks: like [`Self::TextSelection`], but a range that
+    /// starts in code splits there too, instead of taking the pasted line break as code text.
+    EnterAcrossBlocks,
     BlockSelection {
         first_parent_id: String,
         first_slot: usize,
@@ -340,6 +343,21 @@ impl PlaygroundView {
         Some(self.paste_with_target(slice, true, PasteTarget::TextSelection, media, w, cx))
     }
 
+    /// `Enter` on a text selection across blocks: deletes the whole selection and splits at the
+    /// caret, whatever blocks the selection starts and ends in.
+    pub(super) fn split_selection_across_blocks(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult {
+        let slice = crate::clipboard::Slice::from_plain("\n");
+        let media = PasteMedia::Slice {
+            blobs: SliceBlobs::new(),
+            skipped: 0,
+        };
+        self.paste_with_target(slice, false, PasteTarget::EnterAcrossBlocks, media, w, cx)
+    }
+
     pub(crate) fn paste_slice(
         &mut self,
         slice: crate::clipboard::Slice,
@@ -381,9 +399,10 @@ impl PlaygroundView {
         if self.mode == crate::PlaygroundMode::Page && self.page_readonly {
             return Ok(());
         }
+        let split_code = matches!(target, PasteTarget::EnterAcrossBlocks);
         let (text_sel, start, end, single_block, first_editable, block_dest, extra_deletes) =
             match target {
-                PasteTarget::TextSelection => {
+                PasteTarget::TextSelection | PasteTarget::EnterAcrossBlocks => {
                     let Some(layout) = self.current_flow_layout(w) else {
                         return Ok(());
                     };
@@ -431,6 +450,7 @@ impl PlaygroundView {
             .block(&id)
             .ok_or_else(|| DocError::BlockNotFound(id.clone()))?;
         if first_editable
+            && !split_code
             && matches!(node.content, BlockContent::Code { .. })
             && !matches!(media, PasteMedia::Image { .. })
         {

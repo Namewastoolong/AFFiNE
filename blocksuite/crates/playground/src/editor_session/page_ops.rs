@@ -47,7 +47,7 @@ fn top_level_block_ids(
         .collect()
 }
 
-fn nests(node: &BlockNode) -> bool {
+pub(super) fn nests(node: &BlockNode) -> bool {
     matches!(
         node.content,
         BlockContent::Paragraph { .. } | BlockContent::List { .. }
@@ -132,7 +132,8 @@ fn plan_dedent_to_note<'a>(snapshot: &'a PageSnapshot, ids: &[String]) -> Vec<De
 }
 
 /// Whether `run`, a run of siblings, may move into `dest` (Tab indent): the same answer as
-/// `is_valid_reparent_target` on a tree with unique IDs, from the nodes in hand.
+/// `is_valid_reparent_target` on a tree with unique IDs, from the nodes in hand. As BlockSuite's
+/// `indentBlock` checks only the flavour schema, a heading takes children here, unlike a drop.
 fn can_indent_run_into(dest: &BlockNode, run: &[BlockNode]) -> bool {
     use BlockContent as C;
     let note = dest.is_page_visible_note();
@@ -152,7 +153,7 @@ fn can_indent_run_into(dest: &BlockNode, run: &[BlockNode]) -> bool {
             _ => false,
         },
     };
-    (note || crate::overlays::can_accept_nested_child(dest))
+    (note || crate::overlays::can_hold_children(dest))
         && run
             .iter()
             .all(|b| b.id != dest.id && fits(b) && !b.walk().any(|sub| sub.id == dest.id))
@@ -511,10 +512,20 @@ impl PlaygroundView {
         let Some(snapshot) = self.snapshot.clone() else {
             return Ok(());
         };
-        let id = sel.focus.block_id.clone();
+        let Some(layout) = self.flow_layout() else {
+            return Ok(());
+        };
+        let Some((start, ..)) = sel.ordered(&layout) else {
+            return Ok(());
+        };
+        let id = start.block_id.clone();
         let Some(node) = snapshot.block(&id) else {
             return Ok(());
         };
+        // BlockSuite binds `Mod-Enter` of a list item to the same `splitListCommand` as `Enter`.
+        if matches!(node.content, BlockContent::List { .. }) {
+            return self.edit_key("enter", false, w, cx);
+        }
         if matches!(
             node.content,
             BlockContent::Paragraph {

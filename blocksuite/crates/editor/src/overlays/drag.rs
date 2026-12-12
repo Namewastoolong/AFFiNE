@@ -60,9 +60,10 @@ pub fn edge_auto_scroll_delta(pointer_y: f32, viewport_top: f32, viewport_bottom
 
 /// Single source of truth for whether a content block may accept nested child blocks.
 ///
-/// Reused identically by `Tab` indentation (`indent_or_outdent_blocks`) and multi-level
-/// tree drag-and-drop (`TreeDropTarget`). Headings (`H1`–`H6`) never accept nested
-/// `node.children` in BlockSuite (their sections are sibling-based).
+/// A drop (`TreeDropTarget`) nests directly inside only these blocks: lists, callouts, and
+/// paragraphs other than headings (`H1`–`H6`), quotes included. BlockSuite allows that only for a
+/// list without children. A heading holds the children that `Tab` gives it
+/// ([`can_hold_children`]), and a drop lands only between them.
 pub fn can_accept_nested_child(node: &BlockNode) -> bool {
     match &node.content {
         BlockContent::List { .. } | BlockContent::Callout { .. } => true,
@@ -108,9 +109,16 @@ fn can_nest_under_parent(target: &BlockNode, dragged: &BlockNode) -> bool {
     }
 }
 
+/// Whether `node` may hold child blocks under BlockSuite's flavour schema: any paragraph, a
+/// heading too, a list, or a callout. `Tab` indentation (`indentBlock`) checks only this.
+pub fn can_hold_children(node: &BlockNode) -> bool {
+    matches!(node.content, BlockContent::Paragraph { .. }) || can_accept_nested_child(node)
+}
+
 /// Returns `true` when `target_parent_id` is a valid drop/reparent container for `dragged_ids`
-/// (must be a Page-visible `Note` or satisfy [`can_accept_nested_child`], satisfy BlockSuite's
+/// (must be a Page-visible `Note` or satisfy [`can_hold_children`], satisfy BlockSuite's
 /// parent-child flavour schema, and must not be one of `dragged_ids` or any descendant of them).
+/// `Tab` indentation uses it; a drop uses [`is_valid_drop_parent`].
 pub fn is_valid_reparent_target(
     root: &BlockNode,
     dragged_ids: &[String],
@@ -119,7 +127,7 @@ pub fn is_valid_reparent_target(
     let Some(target) = root.walk().find(|n| n.id == target_parent_id) else {
         return false;
     };
-    if !(target.is_page_visible_note() || can_accept_nested_child(target)) {
+    if !(target.is_page_visible_note() || can_hold_children(target)) {
         return false;
     }
     for dragged in dragged_ids {
@@ -136,6 +144,23 @@ pub fn is_valid_reparent_target(
         }
     }
     true
+}
+
+/// Whether a drop may put `dragged_ids` under `parent_id`: [`is_valid_reparent_target`], and
+/// the parent is a Page-visible `Note`, takes a drop directly inside
+/// ([`can_accept_nested_child`]), or keeps a child that is not dragged to land before or after,
+/// as BlockSuite gives the `in` position to no heading. The drop target and its commit both
+/// check it, so a remote edit that empties a heading under a held drop writes nothing.
+pub fn is_valid_drop_parent(root: &BlockNode, dragged_ids: &[String], parent_id: &str) -> bool {
+    is_valid_reparent_target(root, dragged_ids, parent_id)
+        && root
+            .walk()
+            .find(|n| n.id == parent_id)
+            .is_some_and(|parent| {
+                parent.is_page_visible_note()
+                    || can_accept_nested_child(parent)
+                    || (parent.children.iter()).any(|c| !dragged_ids.contains(&c.id))
+            })
 }
 
 /// Return all collapsed ancestor headings in `siblings[..insert_index]` (skipping any block for
@@ -388,7 +413,7 @@ pub fn resolve_tree_drop_target(
         None => {
             // Top of document: insert before the first row.
             let first = &rows[below_idx?];
-            if is_valid_reparent_target(root, dragged_ids, &first.parent_id) {
+            if is_valid_drop_parent(root, dragged_ids, &first.parent_id) {
                 candidates.push((first.depth, first.parent_id.clone(), first.child_index));
             }
         }
@@ -399,8 +424,7 @@ pub fn resolve_tree_drop_target(
             let mut cur_id = above.node.id.as_str();
             let mut cur_depth = above.depth;
             while let Some((parent, slot)) = find_parent(root, cur_id) {
-                if cur_depth >= min_depth && is_valid_reparent_target(root, dragged_ids, &parent.id)
-                {
+                if cur_depth >= min_depth && is_valid_drop_parent(root, dragged_ids, &parent.id) {
                     let insert_index = slot_after_collapsed_heading(parent, slot);
                     candidates.push((cur_depth, parent.id.clone(), insert_index));
                 }
@@ -411,9 +435,13 @@ pub fn resolve_tree_drop_target(
                 cur_depth -= 1;
             }
 
-            // 2. Deeper level: nest directly inside `above.node` if legal (reusing `Tab` predicate).
-            if can_accept_nested_child(above.node)
-                && is_valid_reparent_target(root, dragged_ids, &above.node.id)
+            // 2. Deeper level: nest directly inside `above.node` if a drop may (never a heading),
+            // or land before its first shown child, as BlockSuite drops `before` a child into
+            // the child's parent. A collapsed heading shows none, so nothing nests into it.
+            let before_first_child =
+                below_idx.is_some_and(|bi| rows[bi].parent_id == above.node.id);
+            if (can_accept_nested_child(above.node) || before_first_child)
+                && is_valid_drop_parent(root, dragged_ids, &above.node.id)
             {
                 let child_depth = above.depth + 1;
                 if child_depth >= min_depth {

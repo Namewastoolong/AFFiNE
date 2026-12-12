@@ -339,6 +339,10 @@ impl PlaygroundView {
         let code = matches!(node.content, BlockContent::Code { .. });
         let backwards = key == "backspace";
         let now = self.now_ms(cx) as u64;
+        // A range across blocks skips the quote and code rules, so both directions match.
+        if key == "enter" && !shift && sel.anchor.block_id != sel.focus.block_id {
+            return self.split_selection_across_blocks(w, cx);
+        }
         if key == "enter" && !shift && self.handle_quote_enter(&sel, w, cx)? {
             return Ok(());
         }
@@ -406,8 +410,7 @@ impl PlaygroundView {
         let nested_empty_list_enter = key == "enter"
             && text.is_empty()
             && matches!(node.content, BlockContent::List { .. })
-            && parent_of(&snapshot, &id)
-                .is_some_and(|(parent, _)| matches!(parent.content, BlockContent::List { .. }));
+            && parent_of(&snapshot, &id).is_some_and(|(parent, _)| super::page_ops::nests(parent));
         let demote = !nested_empty_list_enter
             && (matches!(
                 node.content,
@@ -688,11 +691,12 @@ impl PlaygroundView {
             "escape" => {
                 if let Some(sel) = self.editor.selection.as_ref()
                     && let Some(layout) = self.flow_layout()
+                    && let Some((start, ..)) = sel.ordered(&layout)
                     && layout
-                        .block(&sel.focus.block_id)
+                        .block(&start.block_id)
                         .is_some_and(|b| !matches!(b.body.kind, block_flow::FlowKind::Title))
                 {
-                    let block_id = sel.focus.block_id.clone();
+                    let block_id = start.block_id.clone();
                     self.set_block_selection(vec![block_id], false, w, cx);
                 }
                 Ok(())
