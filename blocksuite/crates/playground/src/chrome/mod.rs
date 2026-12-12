@@ -95,9 +95,6 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if window.focused(cx).is_none() {
-            self.editor_focus.focus(window, cx);
-        }
         let geometry = self.current_page_geometry(viewport_width);
         let surface = div()
             .id("page-viewport")
@@ -390,9 +387,6 @@ impl PlaygroundView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if window.focused(cx).is_none() {
-            self.editor_focus.focus(window, cx);
-        }
         let Some(snapshot) = self.snapshot.clone() else {
             return div()
                 .flex_1()
@@ -689,6 +683,10 @@ impl ui::Render for PlaygroundView {
 
         self.sync_embeds_shielded();
 
+        if window.focused(cx).is_none() {
+            self.editor_focus.focus(window, cx);
+        }
+        self.sync_caret_focus(window, cx);
         let content = match self.mode {
             PlaygroundMode::Page => self.render_page(
                 &palette,

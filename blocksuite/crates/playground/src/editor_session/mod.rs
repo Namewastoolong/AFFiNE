@@ -2,6 +2,7 @@
 
 mod awareness;
 mod block_selection;
+mod caret_blink;
 mod clipboard_ops;
 mod commands;
 mod composition;
@@ -18,6 +19,7 @@ mod paste_markdown;
 
 pub(crate) use awareness::EmbeddedAwareness;
 pub use blocksuite_editor::editor_session::*;
+pub(crate) use caret_blink::CaretFocus;
 #[cfg(test)]
 pub(crate) use commands::{
     HistoryRejectFault, set_history_reject_fault, take_history_reject_fallback_hits,

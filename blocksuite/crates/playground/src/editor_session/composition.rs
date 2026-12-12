@@ -15,9 +15,6 @@ use crate::block_flow::{FlowBlock, FlowRect, PAGE_SURFACE_ID, PageViewport, Scro
 use crate::rich_text::TextBiIndex;
 use crate::theme::Palette;
 
-/// Half-period of the editing text caret blink in milliseconds (`500ms` on / `500ms` off).
-pub const CARET_BLINK_HALF_PERIOD_MS: f64 = 500.0;
-
 fn empty_block_placeholder(
     kind: blocksuite_playground_doc::schema::ParagraphType,
     locale: Locale,
@@ -37,74 +34,6 @@ fn empty_block_placeholder(
 }
 
 impl PlaygroundView {
-    /// Closed-form scheduler-clock caret opacity (`1.0` for `0..500ms`, `0.0` for `500..1000ms`),
-    /// failing open to solid `1.0` whenever no periodic blink timer is active.
-    pub fn caret_blink_alpha(&self, now_ms: f64) -> f32 {
-        if self.caret_blink_task.is_none() {
-            return 1.0;
-        }
-        let elapsed = (now_ms - self.caret_active_since_ms).max(0.0);
-        if (elapsed % (2.0 * CARET_BLINK_HALF_PERIOD_MS)) < CARET_BLINK_HALF_PERIOD_MS {
-            1.0
-        } else {
-            0.0
-        }
-    }
-
-    /// Whether a visible collapsed caret is currently mounted in the page body or a table cell
-    /// (and not superseded by the link bar or an Edgeless label editor).
-    fn has_blinking_collapsed_caret(&self) -> bool {
-        if self.mode != PlaygroundMode::Page
-            || self.overlays.active_text_field().is_some()
-            || self.edgeless.authoring.label_editor().is_some()
-        {
-            return false;
-        }
-        if let Some(cell) = self.table_cell.as_ref() {
-            return cell.input.selection.is_empty();
-        }
-        if let Some(ed) = self.caption_editor.as_ref() {
-            return ed.input.selection.is_empty();
-        }
-        if let Some(db) = self.database_input.as_ref() {
-            return db.anchored.input.selection.is_empty();
-        }
-        self.editor.selection.as_ref().is_some_and(|s| s.empty())
-    }
-
-    /// Reset the caret blink phase so the caret is solid for the next `500ms` and schedule
-    /// scheduler-clock redraws on each `500ms` phase boundary while a collapsed caret remains active.
-    pub(crate) fn reset_caret_blink(&mut self, cx: &mut Context<Self>) {
-        self.caret_active_since_ms = self.now_ms(cx);
-        if !self.has_blinking_collapsed_caret() {
-            self.caret_blink_task = None;
-            return;
-        }
-        self.caret_blink_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(
-                        CARET_BLINK_HALF_PERIOD_MS as u64,
-                    ))
-                    .await;
-                let keep_going = this
-                    .update(cx, |this, cx| {
-                        let active = this.has_blinking_collapsed_caret();
-                        if active {
-                            cx.notify();
-                        } else {
-                            this.caret_blink_task = None;
-                        }
-                        active
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        }));
-    }
-
     pub(super) fn composition_selection(&self) -> Option<DocumentSelection> {
         let r = self
             .page()?
@@ -419,6 +348,7 @@ impl PlaygroundView {
                     .as_ref()
                     .is_some_and(|sel| !sel.empty()));
         if !suppress_caret
+            && self.caret_focus != CaretFocus::Lost
             && self.overlays.active_text_field().is_none()
             && self.table_cell.is_none()
             && self.caption_editor.is_none()

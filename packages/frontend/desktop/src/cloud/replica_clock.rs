@@ -366,6 +366,373 @@ impl DesktopShellView {
 }
 
 #[cfg(test)]
+mod frame_budget_tests {
+    //! Window frames that an idle shell draws on the scheduler clock (`FrameProbe` records).
+
+    use std::{
+        collections::BTreeMap,
+        rc::Rc,
+        sync::{Arc, Mutex, OnceLock, PoisonError},
+        time::Duration,
+    };
+
+    use affine_client::{AccountAccess, HostKind, WorkspaceSession, remote::RemoteWorkspace};
+    use affine_store::{
+        AccountScope, CanonicalOrigin,
+        workspace_db::{USERDATA_TABLE_NAMES, WORKSPACE_DB_TABLE_NAMES},
+    };
+    use blocksuite_playground_doc::{client_id_from_seed, session::PageDocSession};
+    use playground::{
+        PlaygroundView,
+        editor_session::{DocPoint, DocumentSelection},
+    };
+    use ui::{
+        ApplicationHandle, Entity, HeadlessPlatform, HeadlessWindow, RgbaImage, WindowHandle,
+        telemetry::{
+            self, Batch, DrainMode, FrameRecord, ManualClock, Pipeline, PruneTier, ScopeGuard,
+            ScopeId, ScopeKey, ScopeValue, Sink,
+        },
+    };
+    use ui_tokens::ThemeMode;
+    use y_octo::{TextDeltaOp, TextInsert};
+
+    use super::ProjectedRevisions;
+    use crate::{
+        DesktopAppState, DesktopShellView, WorkspaceKind,
+        cloud::{
+            CloudBinding, DesktopCloudAccount,
+            account_ops::tests::{Fake, Ports},
+        },
+        doc_store::PendingUpdates,
+        editor_host::tests::open_test_shell,
+        split_view::DocViewMode,
+    };
+
+    const VSYNC: Duration = Duration::from_millis(16);
+
+    #[derive(Clone, Default)]
+    struct Frames(Arc<Mutex<Vec<FrameRecord>>>);
+
+    impl Sink for Frames {
+        fn accept(&mut self, batch: &Batch<'_>) {
+            let mut frames = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            frames.extend_from_slice(&batch.frames);
+        }
+    }
+
+    impl Frames {
+        /// Takes the presented frames of `scope`. Other tests of this binary draw windows on their
+        /// own threads while the pipeline is installed; their frames carry another scope.
+        fn take(&self, scope: ScopeId) -> usize {
+            telemetry::flush();
+            let mut frames = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let (ours, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *frames)
+                .into_iter()
+                .partition(|frame| frame.window_scope == scope.0);
+            *frames = rest;
+            ours.len()
+        }
+    }
+
+    struct Shell {
+        platform: Rc<HeadlessPlatform>,
+        app: ApplicationHandle,
+        handle: WindowHandle<DesktopShellView>,
+        window: HeadlessWindow,
+    }
+
+    impl Shell {
+        fn open(state: DesktopAppState) -> Self {
+            let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+            let shell = Self {
+                platform,
+                app,
+                handle,
+                window,
+            };
+            shell.vsyncs(VSYNC * 60);
+            shell
+        }
+
+        fn update<T>(
+            &self,
+            f: impl FnOnce(
+                &mut DesktopShellView,
+                &mut ui::Window,
+                &mut ui::Context<DesktopShellView>,
+            ) -> T,
+        ) -> T {
+            self.app.update(|cx| self.handle.update(cx, f).unwrap())
+        }
+
+        /// One display refresh per 16 ms: the window draws only while it is dirty.
+        fn vsyncs(&self, span: Duration) {
+            for _ in 0..span.as_millis() / VSYNC.as_millis() {
+                self.platform.advance_clock(VSYNC);
+                self.platform.run_until_parked();
+                self.window.request_frame();
+            }
+        }
+
+        fn editor(&self, pane: usize) -> Entity<PlaygroundView> {
+            self.update(|shell, _, _| {
+                let id = shell.state.split.panes[pane].id;
+                shell.editor_host().pane_entity(id).unwrap()
+            })
+        }
+
+        /// Focus the editor of `pane` with a collapsed caret in `block`.
+        fn place_caret(&self, pane: usize, block: &str) {
+            let editor = self.editor(pane);
+            self.update(|_, window, cx| {
+                editor.update(cx, |view, cx| {
+                    let caret = DocumentSelection::caret(DocPoint::new(block, 3));
+                    view.select_document_range(caret, window, cx);
+                })
+            });
+            self.window.request_frame();
+        }
+
+        fn blink_running(&self, pane: usize) -> bool {
+            let editor = self.editor(pane);
+            self.app.update(|cx| editor.read(cx).caret_blink_running())
+        }
+
+        fn caret_bounds(&self) -> Option<[f32; 4]> {
+            self.update(|_, window, _| {
+                let snapshot = window.frame_snapshot();
+                let b = snapshot.elements.get("page.local_caret")?.bounds;
+                Some([b.x, b.y, b.width, b.height])
+            })
+        }
+
+        fn image(&self) -> RgbaImage {
+            self.update(|_, window, _| window.render_to_image().unwrap())
+        }
+    }
+
+    /// The pixels of `image` inside `[x, y, width, height]` (logical pixels at scale 1), widened
+    /// by 2 px on each side.
+    fn crop(image: &RgbaImage, [x, y, width, height]: [f32; 4]) -> Vec<[u8; 4]> {
+        let x0 = (x - 2.0).max(0.0) as u32;
+        let y0 = y.max(0.0) as u32;
+        let x1 = ((x + width + 2.0) as u32).min(image.width());
+        let y1 = ((y + height) as u32).min(image.height());
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| image.get_pixel(x, y).0))
+            .collect()
+    }
+
+    /// A shell whose active workspace is bound to a cloud session holding the shown page, with
+    /// every revision marked as projected and the replica clock running.
+    fn bind_cloud(shell: &Shell) -> (Arc<Mutex<WorkspaceSession>>, String) {
+        let doc = shell.update(|shell, _, _| {
+            let pane = shell.state.split.active();
+            pane.active_route().doc_id().unwrap().to_owned()
+        });
+        let session = shell.update(|view, _, cx| {
+            let scope = AccountScope {
+                origin: CanonicalOrigin::parse("https://app.affine.pro").unwrap(),
+                user_id: "lin".into(),
+            };
+            let shell_id = view.state.store.active_workspace().id.clone();
+            let idx = view.state.store.active_workspace_idx;
+            view.state.store.workspaces[idx].kind = WorkspaceKind::Cloud;
+            let mut session = WorkspaceSession::new(
+                "ws-frames",
+                "lin",
+                1,
+                HostKind::Native,
+                "frames",
+                "https://app.affine.pro",
+                1,
+            )
+            .unwrap();
+            let bytes = view.state.store.docs[&doc]
+                .session
+                .encode_update_v1()
+                .unwrap();
+            let mut page = PageDocSession::new(&doc, client_id_from_seed(7)).unwrap();
+            page.apply_remote_update_v1(&bytes).unwrap();
+            session.register_loaded_doc(doc.clone(), page);
+            session.open_document(&doc).unwrap();
+            let root = {
+                let directory = session.directory().lock_directory();
+                let db = directory.db();
+                let tables = (WORKSPACE_DB_TABLE_NAMES.iter())
+                    .map(|&table| db.db_table(table).map(|t| t.revision()))
+                    .chain(
+                        (USERDATA_TABLE_NAMES.iter())
+                            .map(|&table| db.userdata_table(table).map(|t| t.revision())),
+                    )
+                    .collect();
+                (db.root().revision(), tables)
+            };
+            view.cloud.projected = ProjectedRevisions {
+                shell_id: shell_id.clone(),
+                root: Some(root),
+                docs: BTreeMap::from([(doc.clone(), session.doc_revision(&doc).unwrap())]),
+            };
+            view.cloud
+                .access
+                .insert(scope.clone(), AccountAccess::Active);
+            view.cloud.session_epochs.insert(scope.clone(), 1);
+            view.cloud.accounts.insert(
+                scope.clone(),
+                DesktopCloudAccount {
+                    profile: None,
+                    workspaces: vec![RemoteWorkspace {
+                        id: "ws-frames".into(),
+                        name: "Cloud".into(),
+                        read_only: false,
+                    }],
+                },
+            );
+            let session = Arc::new(Mutex::new(session));
+            view.cloud.binding = Some(CloudBinding {
+                scope,
+                remote_id: "ws-frames".into(),
+                shell_id,
+                session: session.clone(),
+                editor_updates: PendingUpdates::default(),
+                doc_id: None,
+                collaborators: Vec::new(),
+            });
+            let pump = Box::new(Ports(Rc::new(Fake::default())));
+            view.start_cloud_replica_clock(pump, Default::default(), || 0, cx);
+            session
+        });
+        (session, doc)
+    }
+
+    /// Another client inserts `text` at the start of `block` of the shown page.
+    fn remote_insert(session: &Mutex<WorkspaceSession>, doc: &str, block: &str, text: &str) {
+        let mut session = session.lock().unwrap();
+        let mut peer = PageDocSession::new(doc, client_id_from_seed(9_001)).unwrap();
+        peer.apply_remote_update_v1(&session.doc_update_v1(doc).unwrap())
+            .unwrap();
+        let before = peer.encode_state_vector_v1().unwrap();
+        let insert = TextDeltaOp::Insert {
+            insert: TextInsert::Text(text.into()),
+            format: None,
+        };
+        peer.apply_text_delta(block, "prop:text", &[insert], 1)
+            .unwrap();
+        let delta = peer.encode_diff_v1(&before).unwrap();
+        let page = session.active_doc_mut().unwrap();
+        page.apply_remote_update_v1(&delta).unwrap();
+    }
+
+    /// The frame records of this thread's windows, under a scope named `name`. The pipeline
+    /// stays installed for the whole test binary, so tests on other threads keep their frames.
+    fn probe(name: &str) -> (&'static Frames, ScopeId, ScopeGuard) {
+        static FRAMES: OnceLock<Frames> = OnceLock::new();
+        let frames = FRAMES.get_or_init(|| {
+            let frames = Frames::default();
+            let mut pipeline = Pipeline::new(Arc::new(ManualClock::new(7, 9)), frames.clone());
+            pipeline.drain = DrainMode::Manual;
+            telemetry::install(pipeline);
+            telemetry::set_prune_tier(PruneTier::TierC);
+            frames
+        });
+        let scope =
+            telemetry::scopes().intern(ScopeId::ROOT, [(ScopeKey::Pane, ScopeValue::from(name))]);
+        (frames, scope, telemetry::enter_scope(scope))
+    }
+
+    const TWO_SECONDS: Duration = Duration::from_millis(2000);
+
+    #[test]
+    fn caret_blinks_only_in_the_focused_editor_and_a_blurred_editor_draws_no_frame() {
+        let (frames, scope, _scope) = probe("caret focus");
+        let shell = Shell::open(DesktopAppState::seed_showcase(
+            ThemeMode::Light,
+            "2026-12-12",
+        ));
+        shell.place_caret(0, "p-1");
+        // The caret was placed at a vsync boundary: it is on for 500 ms, then off.
+        shell.vsyncs(VSYNC * 2);
+        let caret = shell
+            .caret_bounds()
+            .expect("focused editor paints its caret");
+        let caret_on = crop(&shell.image(), caret);
+        shell.vsyncs(VSYNC * 32);
+        let caret_off = crop(&shell.image(), caret);
+        assert_ne!(caret_on, caret_off, "the blink turns the caret off");
+        let editor = shell.editor(0);
+        // The focus moves to a handle outside the editor, then back without a selection change.
+        let outside = shell.update(|_, _, cx| cx.focus_handle());
+        // (case, focus change, frames in 2 s, the first frame's caret pixels)
+        let cases: [(&str, &dyn Fn(), usize, Option<&Vec<[u8; 4]>>); 3] = [
+            ("focused", &|| {}, 4, None),
+            (
+                "blurred",
+                &|| shell.update(|_, w, cx| w.focus(&outside, cx)),
+                0,
+                Some(&caret_off),
+            ),
+            (
+                "focused again",
+                &|| shell.update(|_, w, cx| editor.update(cx, |v, cx| v.focus_editor(w, cx))),
+                4,
+                Some(&caret_on),
+            ),
+        ];
+        for (case, act, expected, first_frame) in cases {
+            act();
+            shell.window.request_frame();
+            let shown = expected > 0;
+            assert_eq!(shell.caret_bounds().is_some(), shown, "{case}");
+            assert_eq!(shell.blink_running(0), shown, "{case}");
+            if let Some(pixels) = first_frame {
+                assert_eq!(&crop(&shell.image(), caret), pixels, "{case}: first frame");
+            }
+            frames.take(scope);
+            shell.vsyncs(TWO_SECONDS);
+            assert_eq!(frames.take(scope), expected, "{case}: frames in 2 s");
+        }
+
+        // Split view: both panes keep a collapsed caret, and only the focused pane blinks.
+        let mut state = DesktopAppState::seed_showcase(ThemeMode::Light, "2026-12-12");
+        state.open_split_edgeless_for_active_doc();
+        state.split.focus_pane(1);
+        state.open_doc_in_active_pane_with_mode("doc-sync", Some(DocViewMode::Page));
+        let shell = Shell::open(state);
+        shell.place_caret(1, "p-sync");
+        shell.place_caret(0, "p-1");
+        shell.vsyncs(VSYNC * 4);
+        let running = (shell.blink_running(0), shell.blink_running(1));
+        assert_eq!(running, (true, false), "split view");
+        frames.take(scope);
+        shell.vsyncs(TWO_SECONDS);
+        assert_eq!(frames.take(scope), 4, "split view: frames in 2 s");
+    }
+
+    #[test]
+    fn one_remote_edit_to_the_shown_page_draws_exactly_one_frame() {
+        let (frames, scope, _scope) = probe("remote edit");
+        let shell = Shell::open(DesktopAppState::seed_showcase(
+            ThemeMode::Light,
+            "2026-12-12",
+        ));
+        let (session, doc) = bind_cloud(&shell);
+        shell.vsyncs(VSYNC * 60);
+        frames.take(scope);
+        shell.vsyncs(VSYNC * 60);
+        assert_eq!(frames.take(scope), 0, "a bound idle shell draws nothing");
+        remote_insert(&session, &doc, "p-1", "R");
+        shell.vsyncs(VSYNC * 60);
+        assert_eq!(frames.take(scope), 1, "one remote edit draws one frame");
+        let editor = shell.editor(0);
+        let text = shell.app.update(|cx| {
+            let page = editor.read(cx).document().workspace.page(&doc).unwrap();
+            page.read_editable_text("p-1").unwrap().0.plain
+        });
+        assert!(text.starts_with('R'), "{text}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::{
         collections::BTreeMap,
