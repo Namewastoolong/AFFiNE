@@ -13,6 +13,7 @@ pub mod micro_icon;
 pub mod motion;
 pub mod presence_motion;
 pub mod progress_ring;
+pub mod rotated;
 pub mod safe_area;
 pub mod sheet;
 pub mod virtual_list;
@@ -36,6 +37,7 @@ pub use motion::{
 };
 pub use presence_motion::{DelayedHoverPresence, ScrollbarFadeState, ToastQueueState, ToastView};
 pub use progress_ring::{ProgressRing, ProgressRingArc, ProgressRingMode, ProgressRingState};
+pub use rotated::{Rotated, rotated};
 pub use safe_area::{SafeArea, SafeAreaEdges};
 pub use sheet::{
     SWIPE_DIALOG_CLOSE_MS, SWIPE_DIALOG_OPEN_MS, Sheet, SwipeDialog, SwipeDialogSnapshot,

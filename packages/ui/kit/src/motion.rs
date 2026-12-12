@@ -46,9 +46,15 @@ pub const TOGGLE_KNOB: MotionPreset = MotionPreset {
         y2: 1.51,
     },
 };
+/// A disclosure arrow turns over 200 ms with the CSS default `ease` curve.
 pub const CHEVRON_ROTATE: MotionPreset = MotionPreset {
     duration_ms: 200.0,
     curve: EASE,
+};
+/// A tree row arrow turns over 200 ms with the CSS `ease-in-out` curve.
+pub const ROW_CHEVRON_ROTATE: MotionPreset = MotionPreset {
+    duration_ms: 200.0,
+    curve: EASE_IN_OUT,
 };
 pub const MODAL_FADE_SCALE: MotionPreset = MotionPreset {
     duration_ms: 150.0,
@@ -405,6 +411,7 @@ mod tests {
             (SEGMENT_SLIDE, 250.0, [0.18, 0.22, 0.0, 1.0]),
             (TOGGLE_KNOB, 200.0, [0.27, 0.2, 0.25, 1.51]),
             (CHEVRON_ROTATE, 200.0, [0.25, 0.1, 0.25, 1.0]),
+            (ROW_CHEVRON_ROTATE, 200.0, [0.42, 0.0, 0.58, 1.0]),
             (MODAL_FADE_SCALE, 150.0, [0.42, 0.0, 0.58, 1.0]),
             (QUICK_PANEL_FADE_SCALE, 120.0, [0.42, 0.0, 0.58, 1.0]),
             (POPOVER_SLIDE_FADE, 150.0, [0.42, 0.0, 0.58, 1.0]),
