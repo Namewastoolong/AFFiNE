@@ -67,7 +67,11 @@ fn attachment_file_icon(
 ) -> Prim {
     let svg = attachment_icon_svg(name, mime_type);
     match svg_render_image_at_size(svg, rect.w, rect.h, scale_factor) {
-        Some(image) => Prim::Image { rect, image },
+        Some(image) => Prim::Image {
+            rect,
+            image,
+            clip: None,
+        },
         None => Prim::Icon {
             rect,
             icon: IconPaint::named("FileIcon"),
@@ -182,6 +186,7 @@ impl FlowPass<'_> {
                     Prim::Image {
                         rect: img_rect,
                         image: pdf.image.clone(),
+                        clip: None,
                     },
                 ];
 

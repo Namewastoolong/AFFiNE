@@ -6,6 +6,10 @@
 //! strictly zero CRDT writeback.
 
 mod external;
+mod vertical;
+
+use vertical::VERTICAL_BANNER_SPACE;
+pub(super) use vertical::vertical_preview_nodes;
 
 use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
 
@@ -149,7 +153,10 @@ impl FlowPass<'_> {
             display.unwrap_or_default(),
         );
 
-        let snippet: Option<Cow<'_, str>> = (card_style != Some("list"))
+        let vertical = card_style == Some("vertical");
+        let vertical_card = vertical
+            .then(|| self.vertical_card(&doc_id, preview.as_ref(), alias("prop:description")));
+        let snippet: Option<Cow<'_, str>> = (card_style != Some("list") && !vertical)
             .then(|| {
                 alias("prop:description")
                     .map(Cow::Borrowed)
@@ -164,13 +171,16 @@ impl FlowPass<'_> {
                     })
             })
             .flatten();
-        let date_label = preview.as_ref().and_then(|p| {
-            format_updated_local_datetime(
-                p.updated_at_ms,
-                self.input.utc_offset_for(p.updated_at_ms),
-                self.input.locale,
-            )
-        });
+        let date_label = preview
+            .as_ref()
+            .filter(|_| !vertical_card.as_ref().is_some_and(|c| c.deleted))
+            .and_then(|p| {
+                format_updated_local_datetime(
+                    p.updated_at_ms,
+                    self.input.utc_offset_for(p.updated_at_ms),
+                    self.input.locale,
+                )
+            });
 
         let inline = card_style.is_none();
         let card_style = card_style.unwrap_or_default();
@@ -181,11 +191,13 @@ impl FlowPass<'_> {
             embed_card_size(card_style).unwrap_or((width, if inline { inline_h } else { 80.0 }));
         let compact = card_style == "list";
         let cube = card_style == "cube";
-        let vertical = card_style == "vertical";
-        let card_w = if cube || vertical {
-            width.min(standard_w)
+        // A `vertical` card fills its container like every other style
+        // (`embed-block-element.ts:96-104`, `width: 100%`).
+        let card_w = if cube { width.min(standard_w) } else { width };
+        let content_top = if vertical_card.as_ref().is_some_and(|c| c.has_banner()) {
+            VERTICAL_BANNER_SPACE
         } else {
-            width
+            0.0
         };
         let pad = 12.0;
         let inner_w = if inline {
@@ -223,7 +235,11 @@ impl FlowPass<'_> {
             };
             (
                 pad + 24.0,
-                if compact { (card_h - 22.0) / 2.0 } else { pad },
+                if compact {
+                    (card_h - 22.0) / 2.0
+                } else {
+                    content_top + pad
+                },
                 (inner_w - 24.0 - date_space).max(1.0),
                 22.0,
             )
@@ -238,7 +254,12 @@ impl FlowPass<'_> {
         let mut prims = vec![
             Prim::Quad {
                 rect: FlowRect::new(0.0, 0.0, card_w, card_h),
-                fill: Some(self.palette.background),
+                // A deleted document's card takes the secondary background (`styles.ts:220-223`).
+                fill: Some(if vertical_card.as_ref().is_some_and(|c| c.deleted) {
+                    self.palette.background_secondary
+                } else {
+                    self.palette.background
+                }),
                 border: Some(self.palette.card_border),
                 radius: 8.0,
                 dashed: false,
@@ -266,11 +287,18 @@ impl FlowPass<'_> {
             },
         ];
 
+        if let Some(card) = &vertical_card {
+            // The note area grows between the title row and the date row, 4px from each
+            // (`styles.ts:27-36`, `gap: 4px`).
+            let y = title_y + 26.0;
+            let bottom = date_label.as_ref().map_or(card_h - pad, |_| footer_y - 4.0);
+            let area = FlowRect::new(pad, y, inner_w, (bottom - y).max(0.0));
+            prims.extend(self.vertical_note_prims(card, area));
+        }
         if !cube && let Some(snippet) = snippet.as_deref() {
             let y = title_y + 26.0;
             let bottom = date_label.as_ref().map_or(card_h - pad, |_| footer_y);
-            let line_limit = if vertical { 320.0 } else { 40.0 };
-            let clip_h = (bottom - y).clamp(0.0, line_limit);
+            let clip_h = (bottom - y).clamp(0.0, 40.0);
             let style = InlineStyle::new(
                 FONT_SANS,
                 TYPOGRAPHY.font_xs_px,
@@ -292,7 +320,17 @@ impl FlowPass<'_> {
             });
         }
         if let Some(date_text) = date_label.as_deref() {
-            let style = InlineStyle::new(FONT_SANS, 11.0, 400.0, self.palette.placeholder);
+            // The `vertical` date row is `font-xs` in the secondary text color (`styles.ts:152-167`).
+            let style = if vertical {
+                InlineStyle::new(
+                    FONT_SANS,
+                    TYPOGRAPHY.font_xs_px,
+                    400.0,
+                    self.palette.text_secondary,
+                )
+            } else {
+                InlineStyle::new(FONT_SANS, 11.0, 400.0, self.palette.placeholder)
+            };
             let truncated;
             let label = if inline {
                 date_text
@@ -537,8 +575,13 @@ fn translate_prim_in_place(prim: &mut Prim, dx: f32, dy: f32) {
         Prim::Quad { rect, .. }
         | Prim::Icon { rect, .. }
         | Prim::Chevron { rect, .. }
-        | Prim::Image { rect, .. }
         | Prim::Surface { rect, .. } => *rect = rect.translated(dx, dy),
+        Prim::Image { rect, clip, .. } => {
+            *rect = rect.translated(dx, dy);
+            if let Some(r) = clip {
+                *r = r.translated(dx, dy);
+            }
+        }
         Prim::Text { x, y, clip, .. } | Prim::Rich { x, y, clip, .. } => {
             *x += dx;
             *y += dy;

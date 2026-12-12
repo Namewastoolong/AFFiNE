@@ -515,6 +515,7 @@ impl super::FlowPass<'_> {
                     prims: vec![Prim::Image {
                         rect: FlowRect::new(img_x, img_y, img_w, img_h),
                         image: math.image,
+                        clip: None,
                     }],
                     text: None,
                     prefix: None,

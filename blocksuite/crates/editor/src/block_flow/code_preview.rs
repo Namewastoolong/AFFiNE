@@ -333,6 +333,7 @@ impl<'a> FlowPass<'a> {
                     prims.push(Prim::Image {
                         rect: FlowRect::new(img_x, header_h, img_w, img_h),
                         image: slot.image,
+                        clip: None,
                     });
                     img_h
                 }

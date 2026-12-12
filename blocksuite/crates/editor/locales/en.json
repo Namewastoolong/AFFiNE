@@ -523,6 +523,8 @@
   "editor.element_toolbar.text_align_right": "Text align: Right",
   "editor.element_toolbar.text_color": "Text color",
   "editor.element_toolbar.ungroup": "Ungroup",
+  "editor.embed_linked_doc.deleted": "This linked doc is deleted.",
+  "editor.embed_linked_doc.preview_empty": "Preview of the doc will be displayed here.",
   "editor.embed_linked_doc.updated": "Updated {date}",
   "editor.equation.error": "Error equation",
   "editor.equation.placeholder": "Equation",

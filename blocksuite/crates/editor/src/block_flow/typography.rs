@@ -1,7 +1,7 @@
 use blocksuite_playground_doc::schema::ParagraphType;
 use ui::SharedString;
 
-use super::{TextSpec, paragraph_spec};
+use super::{LIST_PREFIX_WIDTH, TextSpec, paragraph_spec};
 use crate::theme::{FONT_CODE, FONT_SANS};
 
 pub const EDITOR_FONT_SIZE_MIN: f32 = 12.0;
@@ -50,7 +50,12 @@ pub struct EditorTypography {
     style: EditorFontStyle,
     family_override: Option<SharedString>,
     size_px: f32,
+    embed_card_preview: bool,
 }
+
+/// Line height of every block in the preview of a linked document card
+/// (`embed-note-content-styles.ts:20-27`, `line-height: 20px`).
+const EMBED_PREVIEW_LINE_HEIGHT: f32 = 20.0;
 
 impl Default for EditorTypography {
     fn default() -> Self {
@@ -64,6 +69,7 @@ impl EditorTypography {
             style,
             family_override: None,
             size_px: EDITOR_FONT_SIZE_DEFAULT,
+            embed_card_preview: false,
         }
         .with_size(size_px)
     }
@@ -113,11 +119,26 @@ impl EditorTypography {
         self.size_px
     }
 
+    /// The same font family with the block metrics of the preview inside a linked document
+    /// card (`embedNoteContentStyles`).
+    pub(super) fn embed_card_preview(mut self) -> Self {
+        self.embed_card_preview = true;
+        self
+    }
+
     pub fn paragraph_spec(&self, kind: ParagraphType) -> TextSpec {
+        if self.embed_card_preview {
+            return embed_preview_spec(kind);
+        }
         self.scale_spec(paragraph_spec(kind))
     }
 
+    /// Scale of the list prefixes. In a card preview the prefix is 20px tall
+    /// (`embed-note-content-styles.ts:28-30`).
     pub(super) fn scale(&self) -> f32 {
+        if self.embed_card_preview {
+            return EMBED_PREVIEW_LINE_HEIGHT / LIST_PREFIX_WIDTH;
+        }
         self.size_px / EDITOR_FONT_SIZE_DEFAULT
     }
 
@@ -128,5 +149,21 @@ impl EditorTypography {
         spec.baseline *= scale;
         spec.letter_spacing *= scale;
         spec
+    }
+}
+
+/// Block metrics of the preview inside a linked document card (`embed-note-content-styles.ts`):
+/// every paragraph and list is `font-xs` (12px) on 20px lines with 4px margins (`:14-27`);
+/// headings are weight 600 with a 6px top margin (`:36-57`).
+fn embed_preview_spec(kind: ParagraphType) -> TextSpec {
+    let heading = !matches!(kind, ParagraphType::Text | ParagraphType::Quote);
+    TextSpec {
+        font_size: crate::theme::TYPOGRAPHY.font_xs_px,
+        font_weight: if heading { 600.0 } else { 400.0 },
+        line_height: EMBED_PREVIEW_LINE_HEIGHT,
+        baseline: 14.0,
+        letter_spacing: 0.0,
+        margin_top: if heading { 6.0 } else { 4.0 },
+        margin_bottom: 4.0,
     }
 }

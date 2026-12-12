@@ -33,7 +33,7 @@ impl FlowPass<'_> {
             self.input
                 .typography
                 .as_ref()
-                .map(|t| (t.family(), t.size_px().to_bits())),
+                .map(|t| (t.family(), t.size_px().to_bits(), t.scale().to_bits())),
             self.direction.is_rtl(),
             self.input.form_factor,
             self.input.default_code_line_numbers,

@@ -68,6 +68,8 @@ struct ShownReferences {
     instance_id: u64,
     revision: u64,
     synced: Vec<Rc<str>>,
+    /// Targets of `vertical` linked cards, which preview the blocks of their target.
+    vertical: Vec<Rc<str>>,
     unresolved_surfaces: Vec<Rc<str>>,
     links: HashSet<String>,
 }
@@ -354,6 +356,10 @@ impl DesktopDirectory {
                     }
                 }
             }
+            // A vertical card shows one level of its target and never loads further.
+            for target in &shown.vertical {
+                probes.load_synced_doc(store, &mut checked_stamp, target);
+            }
         }
 
         visited_synced.clear();
@@ -436,6 +442,15 @@ impl DesktopDirectory {
                 }
                 if depth < MAX_SYNCED_DEPTH {
                     pending.push_back((target.to_string(), depth + 1));
+                }
+            }
+            // A vertical card shows the blocks of its target and the references in them.
+            for target in shown.vertical.clone() {
+                if (target.as_ref() != doc_id && content_changed.contains(target.as_ref()))
+                    || shown_references(scanned, store, &target)
+                        .is_some_and(|t| t.links.iter().any(|l| display_changed.contains(l)))
+                {
+                    return true;
                 }
             }
         }
@@ -706,12 +721,16 @@ fn shown_references<'a>(
             instance_id,
             revision: entry.revision,
             synced: Vec::new(),
+            vertical: Vec::new(),
             unresolved_surfaces: Vec::new(),
             links: HashSet::new(),
         };
         for node in snapshot.root.iter().flat_map(|root| root.walk()) {
             match &node.content {
-                BlockContent::EmbedLinkedDoc { page_id, .. } => {
+                BlockContent::EmbedLinkedDoc { page_id, style, .. } => {
+                    if style == "vertical" {
+                        shown.vertical.push(Rc::from(page_id.as_str()));
+                    }
                     shown.links.insert(page_id.clone());
                 }
                 BlockContent::EmbedSyncedDoc { page_id, .. } => {
@@ -1657,6 +1676,119 @@ mod tests {
             });
             image.save(out.join("synced-cold-parent.png")).unwrap();
         }
+        drop((platform, app, handle, window));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cold_page_loads_its_vertical_card_target_and_follows_its_body_edits() {
+        let mut store = DesktopDocStore::seed_showcase(DATE);
+        let workspace = store.active_workspace().id.clone();
+        let sqlite = SqliteWorkspace::open("vertical-cold", &workspace).await;
+        store.bind_writer(sqlite.writer(&workspace));
+        let mut directory = DesktopDirectory::new(workspace.clone());
+        directory.refresh(&store);
+        let child = directory
+            .create_linked_doc("Child", EditorDocMode::Page, None)
+            .unwrap();
+        let child_blocks = [("c-1", paragraph("Child line one"))];
+        directory
+            .seed_created_doc(
+                &child.id,
+                page_update(child.id.as_str(), "Child", &child_blocks),
+            )
+            .unwrap();
+        let parent = directory
+            .create_linked_doc("Parent", EditorDocMode::Page, None)
+            .unwrap();
+        let card = BlockSpec::EmbedLinkedDoc {
+            page_id: child.id.as_str().into(),
+            style: "vertical".into(),
+            caption: String::new(),
+        };
+        let parent_blocks = [("p-intro", paragraph("Parent intro")), ("card", card)];
+        directory
+            .seed_created_doc(
+                &parent.id,
+                page_update(parent.id.as_str(), "Parent", &parent_blocks),
+            )
+            .unwrap();
+        assert!(directory.commit_creates(&mut store));
+        store.unbind_writer();
+
+        let (reopened, dir) = sqlite.reopen().await;
+        assert!(!reopened.get_doc(child.id.as_str()).unwrap().is_hydrated());
+        let mut state = DesktopAppState::from_doc_store_in_memory(reopened, ThemeMode::Light, DATE);
+        state.sidebar.open = false;
+        state.open_doc_in_active_pane(parent.id.as_str());
+        let (platform, app, handle, window) = open_test_shell(state, 1280, 800);
+        let settle = || {
+            for _ in 0..3 {
+                window.request_frame();
+                platform.run_until_parked();
+            }
+        };
+        settle();
+        // The card body and the pixels of its band in the window.
+        let read_card = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, window, cx| {
+                        let editor = shell
+                            .editor_host()
+                            .pane_entity(shell.state.split.active().id)
+                            .unwrap();
+                        let view = editor.read(cx);
+                        let layout = view.flow_layout().unwrap();
+                        let card = layout.block("card").unwrap();
+                        let (origin, _) = view.canvas_rect(window);
+                        let top = (f32::from(origin.y) + card.y).max(0.0) as u32;
+                        let image = window.render_to_image().unwrap();
+                        let band: Vec<_> = (top..(top + 390).min(image.height()))
+                            .flat_map(|y| (0..image.width()).map(move |x| (x, y)))
+                            .map(|(x, y)| *image.get_pixel(x, y))
+                            .collect();
+                        (card.body.clone(), band)
+                    })
+                    .unwrap()
+            })
+        };
+        let child_id = child.id.as_str().to_owned();
+        let hydrated = app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    shell.state.store.get_doc(&child_id).unwrap().is_hydrated()
+                })
+                .unwrap()
+        });
+        assert!(hydrated, "showing the vertical card loads its cold target");
+        let (before, band_before) = read_card();
+        assert_eq!(before.height, 390.0);
+
+        // An edit of the child body alone (title and mode unchanged) refreshes the preview.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let store = &mut shell.state.store;
+                    let diff = doc_edit(store, &child_id, 77, |page| {
+                        page.add_block(
+                            "c-2",
+                            paragraph("Child line two"),
+                            Some("seed-note"),
+                            None,
+                            5_000,
+                        )
+                        .unwrap();
+                    });
+                    assert!(store.apply_remote_doc_update(&child_id, &diff));
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        settle();
+        let (after, band_after) = read_card();
+        assert!(!Rc::ptr_eq(&before, &after), "the card is laid out again");
+        assert_ne!(band_before, band_after, "the preview shows the new line");
         drop((platform, app, handle, window));
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -12,7 +12,7 @@ use y_octo::{Any, TextDeltaOp};
 use crate::directory::{EditorDocId, WorkspaceDocDirectory};
 
 use super::{
-    embed_blocks::MAX_SYNCED_RECURSION_DEPTH,
+    embed_blocks::{MAX_SYNCED_RECURSION_DEPTH, vertical_preview_nodes},
     inline::{ImageSlot, image_slot_fingerprint},
 };
 
@@ -79,8 +79,30 @@ fn hash_node_refs(
     hasher: &mut Option<DefaultHasher>,
 ) {
     match &node.content {
-        BlockContent::EmbedLinkedDoc { page_id, .. } => {
+        BlockContent::EmbedLinkedDoc { page_id, style, .. } => {
             hash_doc_ref(page_id, nested, dir, hasher);
+            // A `vertical` card draws the blocks that it previews, with their references. It
+            // also shows whether the snapshot has arrived, so its presence keys the card too.
+            if style == "vertical" {
+                let id = EditorDocId::from(page_id.as_str());
+                let target = dir.doc_snapshot(&id);
+                let h = hasher.get_or_insert_with(DefaultHasher::new);
+                (dir.doc_preview(&id).map(|p| p.revision), target.is_some()).hash(h);
+                for previewed in target
+                    .iter()
+                    .flat_map(|target| vertical_preview_nodes(target))
+                {
+                    hash_node_refs(
+                        previewed,
+                        true,
+                        dir,
+                        page_id,
+                        embed_depth + 1,
+                        visited_embeds,
+                        hasher,
+                    );
+                }
+            }
         }
         BlockContent::Paragraph { text, .. } | BlockContent::List { text, .. } => {
             hash_rich_text_refs(text, dir, hasher);
@@ -225,6 +247,20 @@ fn hash_node_images(
             source_id.hash(h);
             image_slot_fingerprint(images, source_id).hash(h);
         }
+        BlockContent::EmbedLinkedDoc { page_id, style, .. } if style == "vertical" => {
+            let Some(target) = doc_directory
+                .and_then(|dir| dir.doc_snapshot(&EditorDocId::from(page_id.as_str())))
+            else {
+                return;
+            };
+            for previewed in vertical_preview_nodes(&target) {
+                if let BlockContent::Image { source_id, .. } = &previewed.content {
+                    let h = hasher.get_or_insert_with(DefaultHasher::new);
+                    source_id.hash(h);
+                    image_slot_fingerprint(images, source_id).hash(h);
+                }
+            }
+        }
         BlockContent::EmbedSyncedDoc { page_id, .. } => {
             let Some(dir) = doc_directory else {
                 return;
@@ -366,10 +402,31 @@ fn synced_doc_uses_any_image(
             {
                 return true;
             }
+            BlockContent::EmbedLinkedDoc { page_id, style, .. }
+                if style == "vertical"
+                    && vertical_preview_uses_any_image(page_id, Some(dir), dirty_sources) =>
+            {
+                return true;
+            }
             _ => {}
         }
     }
     false
+}
+
+/// Whether a `vertical` card to `page_id` previews an image of `dirty_sources`.
+fn vertical_preview_uses_any_image(
+    page_id: &str,
+    dir: Option<&dyn WorkspaceDocDirectory>,
+    dirty_sources: &BTreeSet<String>,
+) -> bool {
+    dir.and_then(|dir| dir.doc_snapshot(&EditorDocId::from(page_id)))
+        .is_some_and(|target| {
+            vertical_preview_nodes(&target).iter().any(|previewed| {
+                matches!(&previewed.content, BlockContent::Image { source_id, .. }
+                    if dirty_sources.contains(source_id))
+            })
+        })
 }
 
 /// Find every Page-visible block id in `snapshot` that references a `source_id` in `dirty_sources`,
@@ -420,6 +477,17 @@ pub fn collect_image_affected_blocks(
                         visited,
                         dirty_sources,
                     ) =>
+                {
+                    affected.insert(node.id.clone());
+                    *can_fast_patch = false;
+                }
+                BlockContent::EmbedLinkedDoc { page_id, style, .. }
+                    if style == "vertical"
+                        && vertical_preview_uses_any_image(
+                            page_id,
+                            doc_directory,
+                            dirty_sources,
+                        ) =>
                 {
                     affected.insert(node.id.clone());
                     *can_fast_patch = false;
@@ -525,7 +593,10 @@ pub fn block_drawn_link_snapshot(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::{
+        collections::{BTreeMap, HashMap},
+        sync::Arc,
+    };
 
     use blocksuite_playground_doc::read::{
         NoteDisplayMode, PageSnapshot, TableCell, TableColumn, TableData, TableRow,
@@ -739,5 +810,106 @@ mod tests {
             block_doc_display_signature(&plain, &dir, "host", 0, &visited),
             None
         );
+    }
+
+    #[test]
+    fn synced_embed_keys_and_image_set_follow_a_nested_vertical_card_target() {
+        let page = |doc_id: &str, blocks: Vec<BlockNode>| PageSnapshot {
+            doc_id: doc_id.into(),
+            surface_ref_registration: Default::default(),
+            root: Some(node(
+                &format!("root-{doc_id}"),
+                BlockContent::Page {
+                    title: RichText::default(),
+                },
+                vec![node(
+                    &format!("note-{doc_id}"),
+                    BlockContent::Note {
+                        xywh: "[0,0,800,100]".into(),
+                        display_mode: NoteDisplayMode::Both,
+                        background: serde_json::Value::Null,
+                        hidden: false,
+                    },
+                    blocks,
+                )],
+            )),
+            detached: Vec::new(),
+        };
+        let text = |id: &str, plain: &str| {
+            let content = BlockContent::Paragraph {
+                kind: ParagraphType::Text,
+                text: RichText {
+                    plain: plain.into(),
+                    delta: vec![],
+                },
+                collapsed: false,
+                text_align: None,
+            };
+            node(id, content, vec![])
+        };
+        let image = node(
+            "img-c",
+            BlockContent::Image {
+                source_id: "blob-c".into(),
+                width: None,
+                height: None,
+                caption: String::new(),
+                text_align: None,
+            },
+            vec![],
+        );
+        let card = node(
+            "card-b",
+            BlockContent::EmbedLinkedDoc {
+                page_id: "c".into(),
+                style: "vertical".into(),
+                caption: String::new(),
+            },
+            vec![],
+        );
+        let synced = node(
+            "embed-b",
+            BlockContent::EmbedSyncedDoc {
+                page_id: "b".into(),
+                caption: String::new(),
+            },
+            vec![],
+        );
+        let preview = |revision| crate::directory::EditorDocPreview {
+            title: "C".into(),
+            snippet: String::new(),
+            updated_at_ms: 1,
+            revision,
+        };
+        let mut dir = InMemoryDocDirectory::new();
+        dir.upsert_snapshot(EditorDocId::new("b"), Arc::new(page("b", vec![card])));
+        dir.upsert_preview(EditorDocId::new("c"), preview(1));
+        let visited = BTreeSet::new();
+        let sig = |dir: &InMemoryDocDirectory| {
+            block_doc_display_signature(&synced, dir, "a", 0, &visited)
+        };
+
+        // C arrives, then changes only its text, then goes away again.
+        let without_c = sig(&dir);
+        let c = page("c", vec![text("t-c", "Body"), image]);
+        dir.upsert_snapshot(EditorDocId::new("c"), Arc::new(c.clone()));
+        let with_c = sig(&dir);
+        assert_ne!(without_c, with_c);
+        dir.upsert_preview(EditorDocId::new("c"), preview(2));
+        let edited_c = sig(&dir);
+        assert_ne!(with_c, edited_c);
+        dir.clear_doc_snapshot("c");
+        assert_ne!(edited_c, sig(&dir));
+
+        // A late image of C reaches the synced card in A that shows it through B.
+        dir.upsert_snapshot(EditorDocId::new("c"), Arc::new(c));
+        let host = page("a", vec![synced.clone()]);
+        let dirty = BTreeSet::from(["blob-c".to_owned()]);
+        let (affected, fast) = collect_image_affected_blocks(&host, Some(&dir), &dirty);
+        assert_eq!(affected, BTreeSet::from(["embed-b".to_owned()]));
+        assert!(!fast);
+        let images = HashMap::new();
+        let loading = block_image_signature(&synced, &images, Some(&dir), "a", 0, &visited);
+        assert!(loading.is_some());
     }
 }

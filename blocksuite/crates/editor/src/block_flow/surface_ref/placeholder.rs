@@ -86,6 +86,7 @@ impl FlowPass<'_> {
                     BANNER_HEIGHT,
                 ),
                 image,
+                clip: None,
             });
         }
         schedule_dropped_polychrome_svgs(self.window);

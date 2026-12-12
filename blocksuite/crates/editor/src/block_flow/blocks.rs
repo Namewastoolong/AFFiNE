@@ -213,8 +213,8 @@ impl FlowPass<'_> {
             kind: FlowKind::List(kind),
             width,
             height,
-            margin_top: TEXT_BLOCK_MARGIN,
-            margin_bottom: TEXT_BLOCK_MARGIN,
+            margin_top: spec.margin_top,
+            margin_bottom: spec.margin_bottom,
             plain: text.plain.clone(),
             prims,
             text: Some(FlowText {
@@ -552,6 +552,7 @@ impl FlowPass<'_> {
                 prims.push(Prim::Image {
                     rect: FlowRect::new(x, 0.0, w, h),
                     image: image.clone(),
+                    clip: None,
                 });
             }
             Some(ImageSlot::Unavailable) => {

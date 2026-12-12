@@ -575,9 +575,11 @@ pub(super) enum Prim {
         icon: IconPaint,
         color: Hsla,
     },
+    /// A bitmap scaled into `rect`; only its part inside `clip` shows.
     Image {
         rect: FlowRect,
         image: Arc<RenderImage>,
+        clip: Option<FlowRect>,
     },
     Surface {
         rect: FlowRect,

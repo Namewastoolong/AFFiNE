@@ -285,10 +285,10 @@ impl BlockBody {
             Prim::Icon { rect, icon, color } => {
                 icon.paint(rect.bounds(origin), *color, window, cx);
             }
-            Prim::Image { rect, image } => {
+            Prim::Image { rect, image, clip } => {
                 let bounds = rect.bounds(origin);
                 let _ = window.paint_image(
-                    bounds,
+                    clip.map_or(bounds, |clip| clip.bounds(origin)),
                     bounds,
                     Corners::all(px(0.0)),
                     image.clone(),
