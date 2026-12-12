@@ -265,6 +265,7 @@
   "desktop.selection.collection_count.other": "{count} collection(s) selected",
   "desktop.selection.tag_count.one": "{count} tag selected",
   "desktop.selection.tag_count.other": "{count} tag(s) selected",
+  "desktop.split_view.folder_warning": "Split view does not support folders.",
   "desktop.tab_menu.close": "Close tab",
   "desktop.tab_menu.close_others": "Close other tabs",
   "desktop.tab_menu.duplicate": "Duplicate tab",

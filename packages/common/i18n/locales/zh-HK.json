@@ -263,6 +263,7 @@
   "desktop.menu.template": "模板",
   "desktop.selection.collection_count.other": "{count} 個精選已選",
   "desktop.selection.tag_count.other": "{count} 個標籤已選",
+  "desktop.split_view.folder_warning": "拆分視圖不支援資料夾。",
   "desktop.tab_menu.close": "關閉標籤頁",
   "desktop.tab_menu.close_others": "關閉其他標籤頁",
   "desktop.tab_menu.duplicate": "複製標籤頁",

@@ -67,7 +67,7 @@ impl DesktopDocStore {
         self.toggle_favorite_target(&FavoriteRef::new(FavoriteKind::Doc, doc_id))
     }
 
-    /// Add `source` to the favorites next to the favorite at `position`, or move it there
+    /// Add `source` to the favorites at `position`, or move it there
     /// when it is a favorite already. The order of the Organize tree stays as it is.
     pub fn place_favorite(&mut self, source: &FavoriteRef, position: FavoritePosition<'_>) -> bool {
         self.can_place_favorite(source, position)
@@ -86,10 +86,14 @@ impl DesktopDocStore {
         source: &FavoriteRef,
         position: FavoritePosition<'_>,
     ) -> bool {
-        let (FavoritePosition::Before(anchor) | FavoritePosition::After(anchor)) = position else {
-            return false;
-        };
-        !self.is_readonly_sqlite() && anchor != source && self.is_favorite(anchor)
+        !self.is_readonly_sqlite()
+            && match position {
+                FavoritePosition::First => true,
+                FavoritePosition::Before(anchor) | FavoritePosition::After(anchor) => {
+                    anchor != source && self.is_favorite(anchor)
+                }
+                FavoritePosition::Last => false,
+            }
     }
 
     /// Write to the active session or local directory and refresh the favorite projection.
@@ -315,7 +319,7 @@ mod tests {
         let source = FavoriteRef::new(FavoriteKind::Doc, "doc-journal-today");
         assert!(store.toggle_favorite_target(&folder));
         for (target, position, expected) in [
-            (&source, First, false),
+            (&source, First, true),
             (&source, Last, false),
             (&source, Before(&doc), true),
             (&source, After(&folder), true),
@@ -330,6 +334,12 @@ mod tests {
         assert!(!store.can_place_favorite(&source, After(&folder)));
         assert!(!store.toggle_favorite_target(&doc));
         assert!(!store.can_place_favorite(&source, Before(&doc)));
+        store.sqlite_backing = Some(crate::sqlite_loader::SqliteLazyBacking::new(
+            std::path::PathBuf::from("readonly.affine"),
+            "ws-ro",
+            0,
+        ));
+        assert!(!store.can_place_favorite(&source, First));
     }
 
     #[test]

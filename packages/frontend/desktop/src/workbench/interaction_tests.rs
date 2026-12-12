@@ -513,7 +513,7 @@ fn floating_sidebar_resizes_and_recovers_hover_after_vertical_exit() {
 }
 
 #[test]
-fn organize_drag_resolves_drop_position_and_escape_cancels() {
+fn organize_drag_row_placement_cycle_cancel_and_header_behavior() {
     let app = Workbench::new(1280, 800);
     let (a, b, c) = app.shell(|view, _, cx| {
         let state = &mut view.state;
@@ -580,6 +580,7 @@ fn organize_drag_resolves_drop_position_and_escape_cancels() {
         assert_eq!(app.bounds(&beta).top() < app.bounds(&alpha).top(), before);
     }
     let root = app.bounds("desktop.sidebar.sec.folders").center();
+    let writes = app.shell(|view, _, _| view.dnd.writes);
     drag(&format!("desktop.sidebar.fdoc.{b}.doc-arch"), root, false);
     app.shell(|view, _, _| {
         assert_eq!(view.state.store.docs_in_folder(&b)[0].id, "doc-arch");
@@ -593,7 +594,8 @@ fn organize_drag_resolves_drop_position_and_escape_cancels() {
             .iter()
             .find(|row| row.id == c)
             .unwrap();
-        assert!(moved.parent_id.is_none());
+        assert_eq!(moved.parent_id.as_deref(), Some(b.as_str()));
+        assert_eq!(view.dnd.writes, writes);
     });
 }
 

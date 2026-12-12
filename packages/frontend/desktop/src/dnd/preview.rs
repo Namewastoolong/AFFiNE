@@ -292,6 +292,9 @@ pub(crate) fn render_split_indicator(
 ) -> Option<AnyElement> {
     let session = dnd.session.as_ref()?;
     let target = session.target.as_ref()?;
+    if matches!(session.source.entity, DragEntity::Folder(_)) {
+        return None;
+    }
     let (DropZone::Pane(_), Some(edge)) = (&target.zone, target.split) else {
         return None;
     };

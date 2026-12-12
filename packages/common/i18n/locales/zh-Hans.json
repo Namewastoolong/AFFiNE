@@ -263,6 +263,7 @@
   "desktop.menu.template": "模板",
   "desktop.selection.collection_count.other": "已选择 {count} 个精选",
   "desktop.selection.tag_count.other": "已选择 {count} 个标签",
+  "desktop.split_view.folder_warning": "拆分视图不支持文件夹。",
   "desktop.tab_menu.close": "关闭标签页",
   "desktop.tab_menu.close_others": "关闭其他标签页",
   "desktop.tab_menu.duplicate": "复制标签页",

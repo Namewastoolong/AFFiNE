@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
-use crate::error::StoreResult;
+use crate::{error::StoreResult, id_converter::merge_crdt_updates_v1};
 
 /// Pending encoded v1 update produced by a local `WorkspaceDb` mutation, ready for host
 /// persistence and sync enqueueing.
@@ -356,6 +356,31 @@ impl WorkspaceDb {
         let diff = self.db_table_mut(table).upsert_row(row)?;
         self.record_update(doc_id, diff.clone());
         Ok(diff)
+    }
+
+    /// Upsert a row and patch its neighbors. Queue the same update that the caller pushes.
+    pub fn upsert_db_row_with_patches<'a, T: Serialize>(
+        &mut self,
+        table: WorkspaceDbTableName,
+        row: &T,
+        patches: impl IntoIterator<Item = (&'a str, &'a [(&'a str, Option<JsonValue>)])>,
+    ) -> StoreResult<Vec<u8>> {
+        let doc_id = table.local_doc_id();
+        let table = self.db_table_mut(table);
+        let inserted = table.upsert_row(row)?;
+        let patched = table.patch_rows_fields(patches).inspect_err(|_| {
+            self.record_update(doc_id.clone(), inserted.clone());
+        })?;
+        let update = if let Some(patched) = patched {
+            merge_crdt_updates_v1(&[&inserted, &patched]).inspect_err(|_| {
+                self.record_update(doc_id.clone(), inserted.clone());
+                self.record_update(doc_id.clone(), patched.clone());
+            })?
+        } else {
+            inserted
+        };
+        self.record_update(doc_id, update.clone());
+        Ok(update)
     }
 
     /// Partially patch fields on an existing non-deleted `db$` row and record any emitted update.

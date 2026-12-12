@@ -39,6 +39,7 @@ mod tests;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod wasm_external_drop;
 
+pub(crate) use dispatch::app_tab_insert_index;
 pub(crate) use preview::{DragPreview, render_split_indicator};
 pub(crate) use targets::{HitRegistry, pane_drop_zone, prepare_sidebar_dnd, wrap_sidebar_dnd};
 
@@ -124,14 +125,16 @@ pub(crate) enum DropZone {
     /// An Organize tree row that links a collection or a tag. It takes a drop before or after
     /// it only.
     GroupLink(String),
-    /// The header of the Organize section.
-    Root,
     Tag(String),
     Collection(String),
     /// A top-level row of the Favorites section.
     Favorite(FavoriteRef),
-    /// The empty Favorites section.
-    EmptyFavorites,
+    /// The Favorites header or its empty section.
+    Favorites,
+    /// An app tab in the top strip. The pointer picks the left or right edge.
+    AppTab(u64),
+    /// The space after the app tabs.
+    AppTabsSpacer,
     /// A document row that takes only a child link.
     Doc(String),
     Trash,
@@ -656,7 +659,7 @@ impl DesktopShellView {
         let effect = target
             .as_ref()
             .and_then(|target| dispatch::plan(&session.source, target, &self.state, readonly))
-            .map(|plan| plan.effect());
+            .and_then(|plan| plan.effect());
         let expand = target
             .as_ref()
             .filter(|target| target.edge == Edge::Inside)

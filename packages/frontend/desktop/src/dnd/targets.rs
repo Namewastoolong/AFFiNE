@@ -44,7 +44,7 @@ impl HitRegistry {
         self.0.borrow_mut().clear();
     }
 
-    pub(super) fn push(
+    pub(crate) fn push(
         &self,
         bounds: Bounds<Pixels>,
         clip: Bounds<Pixels>,
@@ -103,6 +103,14 @@ impl HitRegistry {
                 (hit.zone.clone(), Edge::Before, None)
             }
             DropZone::Favorite(_) | DropZone::GroupLink(_) => (hit.zone.clone(), Edge::After, None),
+            DropZone::AppTab(_) => {
+                let edge = if point.x < hit.bounds.center().x {
+                    Edge::Before
+                } else {
+                    Edge::After
+                };
+                (hit.zone.clone(), edge, None)
+            }
             DropZone::Pane(pane) => {
                 let width = f32::from(hit.bounds.size.width);
                 let reach = (width * 0.25).min(SPLIT_EDGE_MAX);
@@ -238,10 +246,8 @@ fn row_drop_zone(
             favorite_path,
             ..
         } if favorite_path.is_empty() => Some((DropZone::GroupLink(link_id.clone()), None)),
-        SidebarRow::Section(SidebarSection::Folders) => Some((DropZone::Root, None)),
-        SidebarRow::EmptySection(SidebarSection::Favorites) => {
-            Some((DropZone::EmptyFavorites, None))
-        }
+        SidebarRow::Section(SidebarSection::Favorites)
+        | SidebarRow::EmptySection(SidebarSection::Favorites) => Some((DropZone::Favorites, None)),
         SidebarRow::Trash => Some((DropZone::Trash, None)),
         SidebarRow::Tag(index) => views.tags.get(*index).map(|tag| {
             let id = tag.definition.id.clone();
@@ -339,7 +345,7 @@ pub(crate) fn wrap_sidebar_dnd(
             .and_then(|session| session.target.as_ref())
             .filter(|target| target.zone == zone)
             .map(|target| target.edge);
-        let top = if zone == DropZone::Root { 4.0 } else { 0.0 };
+        let edge = edge.filter(|_| zone != DropZone::Favorites);
         let hits = dnd.hits.clone();
         wrapper = wrapper.child(
             canvas(
@@ -349,7 +355,7 @@ pub(crate) fn wrap_sidebar_dnd(
                 },
             )
             .absolute()
-            .top(px(top))
+            .top_0()
             .bottom(px(0.0))
             .left(px(0.0))
             .right(px(0.0)),
@@ -361,10 +367,10 @@ pub(crate) fn wrap_sidebar_dnd(
                 .right(px(4.0))
                 .rounded(px(3.0));
             wrapper = wrapper.child(match edge {
-                Edge::Before => indicator.top(px(top)).h(px(2.0)).bg(palette.accent),
+                Edge::Before => indicator.top_0().h(px(2.0)).bg(palette.accent),
                 Edge::After => indicator.bottom(px(0.0)).h(px(2.0)).bg(palette.accent),
                 Edge::Inside => indicator
-                    .top(px(top))
+                    .top_0()
                     .bottom(px(0.0))
                     .border(px(1.0))
                     .border_color(palette.accent),

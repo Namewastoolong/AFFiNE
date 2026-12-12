@@ -9,12 +9,15 @@ use affine_store::{
     PushIntent,
     workspace_db::{
         FavoriteKind, FavoritePosition, FavoriteRecord, FavoriteRef, FolderRow, UserdataTableName,
-        WorkspaceDbTableName,
+        WorkspaceDb, WorkspaceDbTableName,
     },
 };
 
 use crate::{
-    ClientError, ClientResult, doc_sync::driver::is_non_empty_update, session::WorkspaceSession,
+    ClientError, ClientResult,
+    doc_sync::driver::is_non_empty_update,
+    organize::{FolderDrop, FolderLinkDrop, LinkKind, plan_link_drop},
+    session::WorkspaceSession,
 };
 
 impl WorkspaceSession {
@@ -186,29 +189,50 @@ impl WorkspaceSession {
             if changed.is_empty() {
                 return Ok(Some(changed));
             }
-            let originals: HashMap<_, _> = rows.iter().map(|row| (row.id.as_str(), row)).collect();
-            let patches: Vec<_> = changed
-                .iter()
-                .filter_map(|row| {
-                    let previous = originals.get(row.id.as_str())?;
-                    let mut fields = Vec::new();
-                    if row.parent_id != previous.parent_id {
-                        fields.push((
-                            "parentId",
-                            Some(row.parent_id.as_deref().map_or(Value::Null, Value::from)),
-                        ));
-                    }
-                    if row.index != previous.index {
-                        fields.push(("index", Some(Value::from(row.index.as_str()))));
-                    }
-                    Some((row.id.as_str(), fields))
-                })
-                .collect();
-            let diff = db.patch_db_rows_fields(
-                table,
-                patches.iter().map(|(id, fields)| (*id, fields.as_slice())),
-            )?;
+            let diff = write_folder_placements(db, &rows, &changed, None)?;
             (changed, diff)
+        };
+        if let Some(diff) = diff {
+            self.push_db_table_update(table, diff, now_ms)?;
+        }
+        Ok(Some(changed))
+    }
+
+    /// Replan a link drop on the live table and require the same destination and link.
+    pub fn drop_folder_link(
+        &mut self,
+        kind: LinkKind,
+        target: &str,
+        link_id: &str,
+        expected: &FolderLinkDrop,
+        drop: FolderDrop<'_>,
+        now_ms: i64,
+    ) -> ClientResult<Option<Vec<FolderRow>>> {
+        let table = WorkspaceDbTableName::Folders;
+        let (changed, diff) = {
+            let mut dir = self.directory.lock_directory();
+            let db = dir.db_mut();
+            let rows = db
+                .db_table(table)
+                .map(|folders| folders.list_rows::<FolderRow>())
+                .transpose()?
+                .unwrap_or_default();
+            let Some(plan) = plan_link_drop(&rows, kind, target, link_id, drop) else {
+                return Ok(None);
+            };
+            if plan.parent != expected.parent || plan.existing != expected.existing {
+                return Ok(None);
+            }
+            let insert = if plan.existing.is_none() {
+                let Some(row) = plan.rows.iter().find(|row| row.id == link_id) else {
+                    return Ok(None);
+                };
+                Some(row)
+            } else {
+                None
+            };
+            let diff = write_folder_placements(db, &rows, &plan.rows, insert)?;
+            (plan.rows, diff)
         };
         if let Some(diff) = diff {
             self.push_db_table_update(table, diff, now_ms)?;
@@ -374,6 +398,38 @@ fn subtree_row_ids(rows: &[FolderRow], folder_id: &str) -> Vec<String> {
         .collect()
 }
 
+fn write_folder_placements(
+    db: &mut WorkspaceDb,
+    rows: &[FolderRow],
+    changed: &[FolderRow],
+    insert: Option<&FolderRow>,
+) -> ClientResult<Option<Vec<u8>>> {
+    let originals: HashMap<_, _> = rows.iter().map(|row| (row.id.as_str(), row)).collect();
+    let patches: Vec<_> = changed
+        .iter()
+        .filter_map(|row| {
+            let previous = originals.get(row.id.as_str())?;
+            let mut fields = Vec::new();
+            if row.parent_id != previous.parent_id {
+                fields.push((
+                    "parentId",
+                    Some(row.parent_id.as_deref().map_or(Value::Null, Value::from)),
+                ));
+            }
+            if row.index != previous.index {
+                fields.push(("index", Some(Value::from(row.index.as_str()))));
+            }
+            Some((row.id.as_str(), fields))
+        })
+        .collect();
+    let table = WorkspaceDbTableName::Folders;
+    let patches = patches.iter().map(|(id, fields)| (*id, fields.as_slice()));
+    match insert {
+        Some(row) => Ok(Some(db.upsert_db_row_with_patches(table, row, patches)?)),
+        None => Ok(db.patch_db_rows_fields(table, patches)?),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,11 +532,7 @@ mod tests {
                     .is_none()
             );
         }
-        for drop in [
-            FolderDrop::Root,
-            FolderDrop::Before("second"),
-            FolderDrop::After("second"),
-        ] {
+        for drop in [FolderDrop::Before("second"), FolderDrop::After("second")] {
             assert!(
                 session
                     .move_folder_row("link", drop, 1_020)
@@ -494,9 +546,9 @@ mod tests {
         reopened.load_db_table(table, &base).unwrap();
         for (id, drop, parent) in [
             ("link", FolderDrop::Inside("second"), Some("second")),
-            ("link", FolderDrop::Before("existing"), Some("second")),
             ("link", FolderDrop::After("existing"), Some("second")),
-            ("child", FolderDrop::Root, None),
+            ("link", FolderDrop::Before("existing"), Some("second")),
+            ("child", FolderDrop::Before("second"), None),
         ] {
             let changed = session.move_folder_row(id, drop, 1_030).unwrap().unwrap();
             let [result] = changed.as_slice() else {
@@ -512,16 +564,15 @@ mod tests {
             reopened.load_db_table(table, &update.update).unwrap();
             let folders = reopened.db_table(table).unwrap();
             let stored: FolderRow = folders.get_row(id).unwrap().unwrap();
-            let existing: FolderRow = folders.get_row("existing").unwrap().unwrap();
             assert_eq!(&stored, result);
-            match drop {
-                FolderDrop::Before(_) => assert!(stored.index < existing.index),
-                FolderDrop::Inside(_) | FolderDrop::After(_) => {
-                    assert!(stored.index > existing.index)
-                }
-                FolderDrop::Root => assert!(stored.parent_id.is_none()),
+            let (anchor, before) = match drop {
+                FolderDrop::Inside(_) => ("existing", true),
+                FolderDrop::Before(anchor) => (anchor, true),
+                FolderDrop::After(anchor) => (anchor, false),
                 FolderDrop::Tag(_) => unreachable!("the table holds no tag drop"),
-            }
+            };
+            let anchor: FolderRow = folders.get_row(anchor).unwrap().unwrap();
+            assert_eq!(stored.index < anchor.index, before);
             assert_eq!(
                 session.move_folder_row(id, drop, 1_040).unwrap(),
                 Some(Vec::new())
@@ -689,6 +740,85 @@ mod tests {
                 .map(|row| row.id.as_str())
                 .eq(["A", "D", "B", "C"])
         );
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    #[test]
+    fn new_link_between_tied_rows_persists_one_proven_frame_and_preserves_pending_updates() {
+        use affine_store::workspace_db::WorkspaceDb;
+
+        use crate::session_ops::RowProof;
+
+        let table = WorkspaceDbTableName::Folders;
+        let mut session = cloud_session(42);
+        for (id, parent, index) in [
+            ("parent", None, "a0"),
+            ("A", Some("parent"), "a1"),
+            ("B", Some("parent"), "a1"),
+        ] {
+            session
+                .upsert_folder_row(
+                    &FolderRow {
+                        index: index.into(),
+                        ..row(id, parent, "folder")
+                    },
+                    1_010,
+                )
+                .unwrap();
+        }
+        session.drain_stamped_persist_updates();
+        let drop = FolderDrop::After("A");
+        let (base, previous, expected) = {
+            let mut dir = session.directory().lock_directory();
+            let db = dir.db_mut();
+            let folders = db.db_table(table).unwrap();
+            let rows = folders.list_rows::<FolderRow>().unwrap();
+            let base = folders.encode_update_v1().unwrap();
+            let expected = plan_link_drop(&rows, LinkKind::Doc, "doc-D", "D", drop).unwrap();
+            let previous = db
+                .upsert_db_row(
+                    WorkspaceDbTableName::DocProperties,
+                    &json!({"id": "doc-D", "primaryMode": "page"}),
+                )
+                .unwrap();
+            (base, previous, expected)
+        };
+        assert!(expected.rows.iter().any(|row| row.id != "D"));
+        assert!(
+            session
+                .drop_folder_link(LinkKind::Doc, "doc-D", "D", &expected, drop, 1_020,)
+                .unwrap()
+                .is_some()
+        );
+
+        let writes = session.drain_stamped_persist_updates();
+        let [(older, older_stamp), (update, stamp)] = writes.as_slice() else {
+            panic!(
+                "Expected the previous update and one folder update, got {}",
+                writes.len()
+            );
+        };
+        assert_eq!(
+            older.doc_id,
+            WorkspaceDbTableName::DocProperties.local_doc_id()
+        );
+        assert_eq!(older.update, previous);
+        assert_eq!(older_stamp.proof, RowProof::Unproven);
+        assert_eq!(update.doc_id, table.local_doc_id());
+        assert!(matches!(stamp.proof, RowProof::Pushed(_)));
+
+        let mut peer = WorkspaceDb::new("workspace", "user", 43);
+        peer.load_db_table(table, &base).unwrap();
+        peer.load_db_table(table, &update.update).unwrap();
+        let mut rows = peer
+            .db_table(table)
+            .unwrap()
+            .list_rows::<FolderRow>()
+            .unwrap();
+        rows.retain(|row| row.parent_id.as_deref() == Some("parent"));
+        rows.sort_unstable_by(|a, b| (&a.index, &a.id).cmp(&(&b.index, &b.id)));
+        assert!(rows.iter().map(|row| row.id.as_str()).eq(["A", "D", "B"]));
+        assert!(rows.windows(2).all(|pair| pair[0].index < pair[1].index));
     }
 
     #[cfg(feature = "cloud-sync")]

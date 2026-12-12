@@ -7,7 +7,8 @@ use ui::{Context, Window};
 use super::{DragEntity, DragOrigin, DragSource, DropTarget, DropZone, Edge};
 use crate::{
     DesktopAppState,
-    split_view::{DesktopRoute, PaneId, SplitEdge},
+    sidebar::SidebarSection,
+    split_view::{DesktopRoute, DocViewMode, PaneId, SplitEdge, TabItem},
     workbench::DesktopShellView,
 };
 
@@ -32,20 +33,34 @@ pub(crate) enum DropPlan {
         anchor: FavoriteRef,
         after: bool,
     },
-    /// Add a favorite to the empty Favorites section.
-    AddFavorite(FavoriteRef),
+    /// Add or move a favorite to the start of the section.
+    FirstFavorite(FavoriteRef),
     /// Add a document to the documents of a collection. The rules stay.
-    Collection { collection: String, doc: String },
+    Collection {
+        collection: String,
+        doc: String,
+    },
     /// Link `child` from `parent` as a linked document.
-    LinkChild { parent: String, child: String },
+    LinkChild {
+        parent: String,
+        child: String,
+    },
     /// Ask to move a document to the trash.
     Trash(String),
-    /// Open a document in a new split view beside a pane.
+    /// Open a workspace route in a new app tab.
+    AppTab {
+        at: usize,
+        route: DesktopRoute,
+        mode: DocViewMode,
+    },
+    /// Open a workspace route in a new split view beside a pane.
     Split {
         pane: PaneId,
         edge: SplitEdge,
-        doc: String,
+        route: DesktopRoute,
+        mode: DocViewMode,
     },
+    SplitFolderWarning,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,7 +76,6 @@ pub(crate) enum Placement {
     Before(String),
     After(String),
     Inside(String),
-    Root,
     Tag(String),
 }
 
@@ -71,7 +85,6 @@ impl Placement {
             Self::Before(id) => FolderDrop::Before(id),
             Self::After(id) => FolderDrop::After(id),
             Self::Inside(id) => FolderDrop::Inside(id),
-            Self::Root => FolderDrop::Root,
             Self::Tag(id) => FolderDrop::Tag(id),
         }
     }
@@ -88,19 +101,23 @@ impl OrganizeSource {
 }
 
 impl DropPlan {
-    pub(crate) fn effect(&self) -> DropEffect {
-        match self {
+    pub(crate) fn effect(&self) -> Option<DropEffect> {
+        Some(match self {
             Self::Organize {
                 source: OrganizeSource::Row(_),
                 drop,
             } if !matches!(drop, Placement::Tag(_)) => DropEffect::Move,
-            Self::Favorite { .. } | Self::Trash(_) => DropEffect::Move,
+            Self::Favorite { .. } | Self::Trash(_) | Self::AppTab { .. } => DropEffect::Move,
+            Self::SplitFolderWarning => return None,
             _ => DropEffect::Link,
-        }
+        })
     }
 
     pub(crate) fn writes(&self) -> bool {
-        !matches!(self, Self::Split { .. })
+        !matches!(
+            self,
+            Self::Split { .. } | Self::AppTab { .. } | Self::SplitFolderWarning
+        )
     }
 }
 
@@ -114,6 +131,21 @@ impl DragSource {
                 Some(OrganizeSource::Group(LinkKind::Collection, id.clone()))
             }
             (_, DragEntity::Tag(id)) => Some(OrganizeSource::Group(LinkKind::Tag, id.clone())),
+            _ => None,
+        }
+    }
+
+    fn open_route(&self, state: &DesktopAppState) -> Option<(DesktopRoute, DocViewMode)> {
+        match &self.entity {
+            DragEntity::Doc(id) => {
+                Some((DesktopRoute::Doc(id.clone()), state.openable_doc_mode(id)?))
+            }
+            DragEntity::Tag(id) if state.store.views().tag(id).is_some() => {
+                Some((DesktopRoute::Tag(id.clone()), DocViewMode::Page))
+            }
+            DragEntity::Collection(id) if state.store.collection_record(id).is_some() => {
+                Some((DesktopRoute::Collection(id.clone()), DocViewMode::Page))
+            }
             _ => None,
         }
     }
@@ -133,6 +165,13 @@ impl DragSource {
     }
 }
 
+/// An entity drop inserts an unpinned tab beside the target.
+pub(crate) fn app_tab_insert_index(tabs: &[TabItem], tab: u64, edge: Edge) -> Option<usize> {
+    let index = tabs.iter().position(|item| item.id == tab)?;
+    let pinned = tabs.iter().take_while(|item| item.pinned).count();
+    Some((index + usize::from(edge == Edge::After)).max(pinned))
+}
+
 /// The drop of `source` on `target`, or `None` when the target refuses it or the drop would
 /// change nothing.
 pub(crate) fn plan(
@@ -143,16 +182,38 @@ pub(crate) fn plan(
 ) -> Option<DropPlan> {
     let store = &state.store;
     let doc = source.doc_id();
-    if let (DropZone::Pane(pane), _) = (&target.zone, target.edge) {
-        let doc = doc.filter(|_| !matches!(source.origin, DragOrigin::AppTab { .. }))?;
-        let edge = target.split?;
-        return (state.is_openable_doc(doc)
-            && state.split.split_insert_index(*pane, edge).is_some())
-        .then(|| DropPlan::Split {
-            pane: *pane,
-            edge,
-            doc: doc.to_owned(),
-        });
+    match &target.zone {
+        DropZone::Pane(pane) => {
+            if matches!(source.origin, DragOrigin::AppTab { .. }) {
+                return None;
+            }
+            let edge = target.split?;
+            state.split.split_insert_index(*pane, edge)?;
+            if matches!(source.entity, DragEntity::Folder(_)) && !state.web_chrome {
+                return Some(DropPlan::SplitFolderWarning);
+            }
+            let (route, mode) = source.open_route(state)?;
+            return Some(DropPlan::Split {
+                pane: *pane,
+                edge,
+                route,
+                mode,
+            });
+        }
+        DropZone::AppTab(_) | DropZone::AppTabsSpacer => {
+            if state.web_chrome || matches!(source.origin, DragOrigin::AppTab { .. }) {
+                return None;
+            }
+            let (route, mode) = source.open_route(state)?;
+            let pane = &state.split.panes[0];
+            let at = if let DropZone::AppTab(tab) = target.zone {
+                app_tab_insert_index(&pane.tabs, tab, target.edge)?
+            } else {
+                pane.tabs.len()
+            };
+            return Some(DropPlan::AppTab { at, route, mode });
+        }
+        _ => {}
     }
     if readonly {
         return None;
@@ -178,15 +239,13 @@ pub(crate) fn plan(
             .then_some(DropPlan::Organize { source, drop })
     };
     match (&target.zone, target.edge) {
-        (DropZone::Pane(_), _) => return None,
+        (DropZone::Pane(_) | DropZone::AppTab(_) | DropZone::AppTabsSpacer, _) => None,
         (DropZone::Trash, _) => doc
             .filter(|doc| state.is_openable_doc(doc))
             .map(|doc| DropPlan::Trash(doc.to_owned())),
-        (DropZone::EmptyFavorites, _) => {
-            let favorite = source.favorite_ref();
-            let exists = doc.is_none_or(|doc| state.is_openable_doc(doc));
-            (exists && !store.is_favorite(&favorite)).then_some(DropPlan::AddFavorite(favorite))
-        }
+        (DropZone::Favorites, _) => doc
+            .is_none_or(|doc| state.is_openable_doc(doc))
+            .then(|| DropPlan::FirstFavorite(source.favorite_ref())),
         (DropZone::Favorite(anchor), Edge::Inside) if anchor.kind == FavoriteKind::Doc => {
             link_child(&anchor.id)
         }
@@ -228,7 +287,6 @@ pub(crate) fn plan(
         // A collection or tag link takes no child.
         (DropZone::GroupLink(_), Edge::Inside) => None,
         (DropZone::Folder(id), Edge::Inside) => organize(Placement::Inside(id.clone())),
-        (DropZone::Root, _) => organize(Placement::Root),
         (DropZone::Tag(id), _) => {
             let tagged = |doc: &str| {
                 store
@@ -286,7 +344,14 @@ impl DesktopShellView {
                 };
                 store.place_favorite(source, position)
             }
-            DropPlan::AddFavorite(target) => store.toggle_favorite_target(target),
+            DropPlan::FirstFavorite(target) => {
+                let changed = store.place_favorite(target, FavoritePosition::First);
+                self.state
+                    .sidebar
+                    .expanded_sections
+                    .insert(SidebarSection::Favorites)
+                    || changed
+            }
             DropPlan::Collection { collection, doc } => store
                 .add_doc_to_collection(collection, doc)
                 .unwrap_or(false),
@@ -295,16 +360,29 @@ impl DesktopShellView {
                 self.state.store.link_child_doc(parent, child, now)
             }
             DropPlan::Trash(doc) => return self.confirm_drag_to_trash(doc, window, cx),
-            DropPlan::Split { pane, edge, doc } => {
-                let Some(mode) = self.state.openable_doc_mode(doc) else {
-                    return false;
-                };
+            DropPlan::AppTab { at, route, mode } => {
+                self.open_dragged_app_tab(*at, route.clone(), *mode);
+                window.focus(&self.focus_handle, cx);
+                true
+            }
+            DropPlan::SplitFolderWarning => {
+                self.show_toast(
+                    affine_i18n::Key::DesktopSplitViewFolderWarning.t(self.state.locale()),
+                    cx,
+                );
+                return true;
+            }
+            DropPlan::Split {
+                pane,
+                edge,
+                route,
+                mode,
+            } => {
                 let scope = self.state.current_scope();
-                let route = DesktopRoute::Doc(doc.clone());
-                let opened = self
-                    .state
-                    .split
-                    .open_in_split_at(scope, *pane, *edge, route, mode);
+                let opened =
+                    self.state
+                        .split
+                        .open_in_split_at(scope, *pane, *edge, route.clone(), *mode);
                 if opened.is_some() {
                     window.focus(&self.peek_focus.active_pane_focus, cx);
                 }

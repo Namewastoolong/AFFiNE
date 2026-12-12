@@ -265,6 +265,7 @@
   "desktop.selection.collection_count.other": "{count} collection(s) sélectionnée(s)",
   "desktop.selection.tag_count.one": "{count} tag sélectionné",
   "desktop.selection.tag_count.other": "{count} tag(s) sélectionné(s)",
+  "desktop.split_view.folder_warning": "La vue fractionnée ne prend pas en charge les dossiers.",
   "desktop.tab_menu.close": "Fermer l’onglet",
   "desktop.tab_menu.close_others": "Fermer les autres onglets",
   "desktop.tab_menu.duplicate": "Dupliquer l’onglet",

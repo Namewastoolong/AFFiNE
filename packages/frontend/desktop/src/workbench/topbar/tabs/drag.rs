@@ -5,14 +5,19 @@
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use ui::{
-    AnyElement, App, DispatchPhase, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Styled, Window, div, px,
+    AnyElement, App, Bounds, DispatchPhase, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Styled, Window, canvas,
+    div, point, px, size,
 };
 
-use crate::split_view::{PaneId, SplitLayout, TabItem};
+use crate::{
+    dnd::{DropTarget, DropZone, app_tab_insert_index},
+    split_view::{DesktopRoute, DocViewMode, PaneId, SplitLayout, TabItem},
+};
 
 use super::{
-    DesktopPalette, DesktopShellView, StripLayout, TAB_GAP, TAB_HEIGHT, TAB_RING, TabStripScroll,
+    APP_TABS_HEIGHT, DesktopPalette, DesktopShellView, StripLayout, TAB_GAP, TAB_HEIGHT, TAB_RING,
+    TabStripScroll,
 };
 
 const DRAG_THRESHOLD: f32 = 6.0;
@@ -120,8 +125,7 @@ pub(super) fn drop_insertion_index(
 pub(super) fn drop_indicator_x(layout: &StripLayout, from_pinned: bool, insert_at: usize) -> f32 {
     let total = layout.count();
     let pinned_count = layout.pinned.len();
-    if insert_at == 0 || (insert_at == pinned_count && !from_pinned && layout.separator().is_none())
-    {
+    if insert_at == 0 {
         0.0
     } else if insert_at == total {
         let (x, width) = layout.span(total - 1);
@@ -185,21 +189,135 @@ pub(super) fn render_drop_indicator(
     } else {
         left
     };
+    Some(drop_indicator(left, 0.0, palette))
+}
+
+fn drop_indicator(left: f32, top: f32, palette: DesktopPalette) -> AnyElement {
+    div()
+        .id("desktop.app_tabs.drop_indicator")
+        .snapshot(
+            ui::snap_id!("desktop.app_tabs.drop_indicator"),
+            Some("desktop.app_tabs"),
+        )
+        .absolute()
+        .top(px(top))
+        .left(px(left))
+        .w(px(DROP_INDICATOR_WIDTH))
+        .h(px(TAB_HEIGHT + 2.0 * TAB_RING))
+        .rounded(px(DROP_INDICATOR_WIDTH))
+        .bg(palette.accent)
+        .into_any_element()
+}
+
+impl DesktopShellView {
+    pub(crate) fn open_dragged_app_tab(
+        &mut self,
+        index: usize,
+        route: DesktopRoute,
+        mode: DocViewMode,
+    ) {
+        let scope = self.state.current_scope();
+        let pane = &mut self.state.split.panes[0];
+        pane.push_tab(scope, route, mode);
+        let source = (pane.id, pane.active_tab().id);
+        move_app_tab(&mut self.state.split, source, index);
+        self.state.split.sync_app_tab();
+    }
+}
+
+pub(super) fn entity_drop_hits(
+    shell: &DesktopShellView,
+    layout: &StripLayout,
+    range: Range<usize>,
+    scroll_x: f32,
+) -> Option<impl IntoElement + use<>> {
+    if !shell.dnd.is_dragging() {
+        return None;
+    }
+    let pane = &shell.state.split.panes[0];
+    let tabs: Vec<_> = range
+        .map(|index| (pane.tabs[index].id, layout.span(index)))
+        .collect();
+    let hits = shell.dnd.hits.clone();
+    Some(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let clip = bounds.intersect(&window.content_mask().bounds);
+                for (tab, (x, width)) in tabs {
+                    let bounds = Bounds::new(
+                        point(
+                            bounds.left() + px(TAB_RING + x - scroll_x - TAB_GAP / 2.0),
+                            bounds.top(),
+                        ),
+                        size(px(width + TAB_GAP), bounds.size.height),
+                    );
+                    hits.push(bounds, clip, DropZone::AppTab(tab), None);
+                }
+            },
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+pub(super) fn entity_drop_indicator(
+    shell: &DesktopShellView,
+    layout: &StripLayout,
+    scroll_x: f32,
+    palette: DesktopPalette,
+) -> Option<AnyElement> {
+    let DropTarget {
+        zone: DropZone::AppTab(id),
+        edge,
+        ..
+    } = shell.dnd.session.as_ref()?.target.as_ref()?
+    else {
+        return None;
+    };
+    let pane = &shell.state.split.panes[0];
+    let at = app_tab_insert_index(&pane.tabs, *id, *edge)?;
+    let left = drop_indicator_x(layout, false, at) - scroll_x;
+    Some(drop_indicator(left, 0.0, palette))
+}
+
+pub(super) fn entity_drop_spacer(
+    shell: &DesktopShellView,
+    palette: DesktopPalette,
+) -> Option<impl IntoElement + use<>> {
+    if !shell.dnd.is_dragging() {
+        return None;
+    }
+    let hits = shell.dnd.hits.clone();
+    let targeted = shell
+        .dnd
+        .session
+        .as_ref()
+        .and_then(|session| session.target.as_ref())
+        .is_some_and(|target| target.zone == DropZone::AppTabsSpacer);
     Some(
         div()
-            .id("desktop.app_tabs.drop_indicator")
-            .snapshot(
-                ui::snap_id!("desktop.app_tabs.drop_indicator"),
-                Some("desktop.app_tabs"),
-            )
             .absolute()
-            .top(px(0.0))
-            .left(px(left))
-            .w(px(DROP_INDICATOR_WIDTH))
-            .h(px(TAB_HEIGHT + 2.0 * TAB_RING))
-            .rounded(px(DROP_INDICATOR_WIDTH))
-            .bg(palette.accent)
-            .into_any_element(),
+            .inset_0()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        hits.push(
+                            bounds,
+                            window.content_mask().bounds,
+                            DropZone::AppTabsSpacer,
+                            None,
+                        );
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(targeted.then(|| {
+                let top = (APP_TABS_HEIGHT - TAB_HEIGHT - 2.0 * TAB_RING) / 2.0;
+                drop_indicator(-TAB_GAP, top, palette)
+            })),
     )
 }
 

@@ -284,6 +284,186 @@ fn sidebar_drop_matrix_writes_once_dedupes_and_survives_a_cold_open() {
 }
 
 #[test]
+fn drop_parity_favorites_header_adds_first_and_keeps_one_row_per_entity() {
+    let ui = Ui::new();
+    for (source, target) in [
+        (
+            list("doc-board"),
+            FavoriteRef::new(FavoriteKind::Doc, "doc-board"),
+        ),
+        (
+            row("tag", "release"),
+            FavoriteRef::new(FavoriteKind::Tag, "release"),
+        ),
+        (
+            row("col", "col-rust-core"),
+            FavoriteRef::new(FavoriteKind::Collection, "col-rust-core"),
+        ),
+        (
+            row("folder", "f-eng"),
+            FavoriteRef::new(FavoriteKind::Folder, "f-eng"),
+        ),
+    ] {
+        for _ in 0..2 {
+            let header = ui.bounds("desktop.sidebar.sec.favorites").center();
+            ui.drag(&source, header);
+            ui.shell(|shell, _, _| {
+                let views = shell.state.store.views();
+                assert_eq!(views.favorites.first(), Some(&target));
+                assert_eq!(
+                    views.favorites.iter().filter(|row| **row == target).count(),
+                    1
+                );
+            });
+        }
+    }
+    assert_eq!(ui.writes(), 4);
+    assert_eq!(ui.reopen().store.views().favorites[0].id, "f-eng");
+}
+
+#[test]
+fn drop_parity_organize_header_does_not_move_nested_folders() {
+    let ui = Ui::new();
+    let at = ui.bounds("desktop.sidebar.sec.folders").center();
+    ui.drag(&row("folder", "f-desktop"), at);
+    assert_eq!(ui.writes(), 0);
+    ui.shell(|shell, _, _| {
+        let child = shell
+            .state
+            .store
+            .folder_rows
+            .iter()
+            .find(|row| row.id == "f-desktop")
+            .unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some("f-eng"));
+    });
+}
+
+#[test]
+fn folder_row_edges_move_a_nested_folder_back_to_root() {
+    for only_parent in [false, true] {
+        for before in [false, true] {
+            let ui = Ui::new();
+            if only_parent {
+                ui.shell(|shell, _, cx| {
+                    shell.state.store.delete_folder_subtree("f-specs");
+                    cx.notify();
+                });
+                ui.frame();
+            }
+            let target = if only_parent { "f-eng" } else { "f-specs" };
+            let anchor = ui.bounds(&row("folder", target));
+            let y = if before {
+                anchor.top() + px(3.0)
+            } else {
+                anchor.bottom() - px(3.0)
+            };
+            ui.drag(&row("folder", "f-desktop"), point(anchor.center().x, y));
+            let reopened = ui.reopen();
+            let find = |id: &str| {
+                reopened
+                    .store
+                    .folder_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .unwrap()
+            };
+            let moved = find("f-desktop");
+            assert!(moved.parent_id.is_none());
+            assert_eq!(moved.index < find(target).index, before);
+        }
+    }
+}
+
+#[test]
+fn drop_parity_tab_strip_opens_and_selects_each_supported_entity_at_the_pointer() {
+    for (source, route) in [
+        (list("doc-sync"), DesktopRoute::Doc("doc-sync".into())),
+        (row("tag", "release"), DesktopRoute::Tag("release".into())),
+        (
+            row("col", "col-rust-core"),
+            DesktopRoute::Collection("col-rust-core".into()),
+        ),
+    ] {
+        for (target, expected) in [(0, 0), (1, 1), (2, 1), (3, 2)] {
+            let ui = Ui::new();
+            ui.shell(|shell, _, cx| {
+                shell
+                    .state
+                    .open_app_tab(crate::split_view::DocViewMode::Page);
+                cx.notify();
+            });
+            let first = ui.bounds("desktop.app_tabs.tab.0");
+            let strip = ui.bounds("desktop.app_tabs");
+            let at = match target {
+                0 => point(first.left() + px(10.0), first.center().y),
+                1 => point(first.right() - px(10.0), first.center().y),
+                2 => point(first.right() + px(2.0), first.center().y),
+                _ => point(strip.right() - px(60.0), strip.center().y),
+            };
+            ui.hover_drag(&source, at);
+            assert!(ui.has("desktop.app_tabs.drop_indicator"));
+            ui.up(at);
+            ui.shell(|shell, _, _| {
+                let pane = &shell.state.split.panes[0];
+                assert_eq!(pane.tabs.len(), 3, "{source} at {target}");
+                assert_eq!(pane.active_tab, expected);
+                assert_eq!(pane.active_route(), &route);
+            });
+        }
+    }
+}
+
+#[test]
+fn drop_parity_split_edges_open_groups_and_warn_for_folders() {
+    for (source, route) in [
+        (
+            row("tag", "release"),
+            Some(DesktopRoute::Tag("release".into())),
+        ),
+        (
+            row("col", "col-rust-core"),
+            Some(DesktopRoute::Collection("col-rust-core".into())),
+        ),
+        (row("folder", "f-eng"), None),
+    ] {
+        for left in [true, false] {
+            let ui = Ui::new();
+            let pane = ui.bounds("desktop.pane.0");
+            let x = if left {
+                pane.left() + px(10.0)
+            } else {
+                pane.right() - px(10.0)
+            };
+            let at = point(x, pane.center().y);
+            ui.hover_drag(&source, at);
+            assert_eq!(ui.has("desktop.dnd.split_indicator"), route.is_some());
+            ui.up(at);
+            ui.shell(|shell, _, _| {
+                if let Some(route) = &route {
+                    assert_eq!(shell.state.split.panes.len(), 2, "{source}");
+                    assert_eq!(shell.state.split.active_pane, usize::from(!left));
+                    assert_eq!(shell.state.split.active().active_route(), route);
+                } else {
+                    assert_eq!(shell.state.split.panes.len(), 1);
+                }
+            });
+            assert_eq!(ui.has("desktop.workbench.toast"), route.is_none());
+            if route.is_none() {
+                ui.shell(|_, window, _| {
+                    assert_eq!(
+                        window.frame_snapshot().elements["desktop.workbench.toast"]
+                            .text
+                            .as_deref(),
+                        Some("Split view does not support folders.")
+                    );
+                });
+            }
+        }
+    }
+}
+
+#[test]
 fn split_edges_open_views_beside_the_target_pane_and_stop_at_three() {
     // Layout: insert left of the first pane, right of a pane, and refuse a fourth pane.
     let scope = affine_client::Scope::new("u", "https://app.affine.pro", "ws");
@@ -375,7 +555,7 @@ fn split_edges_open_views_beside_the_target_pane_and_stop_at_three() {
 }
 
 #[test]
-fn folders_and_app_tabs_never_open_split_views() {
+fn folders_warn_and_app_tabs_do_not_open_split_views() {
     let state = DesktopAppState::seed_showcase(ThemeMode::Light, DATE);
     let pane = state.split.panes[0].id;
     let target = DropTarget {
@@ -390,13 +570,15 @@ fn folders_and_app_tabs_never_open_split_views() {
     };
     let tab = DragSource::doc("doc-arch", DragOrigin::AppTab { pane, tab: 1 });
     let list = DragSource::doc("doc-arch", DragOrigin::List);
-    for (source, accepted) in [(folder, false), (tab, false), (list, true)] {
-        assert_eq!(
-            dispatch::plan(&source, &target, &state, false).is_some(),
-            accepted,
-            "{source:?}"
-        );
-    }
+    assert_eq!(
+        dispatch::plan(&folder, &target, &state, false),
+        Some(dispatch::DropPlan::SplitFolderWarning),
+    );
+    assert_eq!(dispatch::plan(&tab, &target, &state, false), None);
+    assert!(matches!(
+        dispatch::plan(&list, &target, &state, false),
+        Some(dispatch::DropPlan::Split { .. })
+    ));
 }
 
 #[test]

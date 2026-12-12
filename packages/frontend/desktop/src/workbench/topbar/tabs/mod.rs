@@ -153,6 +153,8 @@ fn render_strip(
     let count = shell.state.split.panes[0].tabs.len();
     let escape_state = state.clone();
     let escape_shell = cx.entity();
+    let spacer = drag::entity_drop_spacer(shell, palette);
+    let fill_spacer = inset > 0.0 || spacer.is_some();
     strip
         .track_focus(&drag_focus)
         .capture_key_down(move |event, window, app| {
@@ -224,24 +226,34 @@ fn render_strip(
         .child(labels)
         .children(menu)
         .child(
-            icon_button(
-                "desktop.app_tabs.new",
-                PLUS_ICON_SVG,
-                false,
-                palette,
-                cx.listener(|shell, _, window, cx| {
-                    shell.sync_editors(cx);
-                    shell.state.open_app_tab(DocViewMode::Page);
-                    window.focus(&shell.focus_handle, cx);
-                    cx.notify();
+            div()
+                .relative()
+                .when(fill_spacer, |spacer| spacer.flex_1())
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(px(STRIP_GAP))
+                .children(spacer)
+                .child(
+                    icon_button(
+                        "desktop.app_tabs.new",
+                        PLUS_ICON_SVG,
+                        false,
+                        palette,
+                        cx.listener(|shell, _, window, cx| {
+                            shell.sync_editors(cx);
+                            shell.state.open_app_tab(DocViewMode::Page);
+                            window.focus(&shell.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .track_focus(&new_button_focus)
+                    .snapshot_focused(new_is_focused),
+                )
+                .when(inset > 0.0, |spacer| {
+                    spacer.child(window_drag_region("desktop.app_tabs.drag_region").flex_1())
                 }),
-            )
-            .track_focus(&new_button_focus)
-            .snapshot_focused(new_is_focused),
         )
-        .when(inset > 0.0, |strip| {
-            strip.child(window_drag_region("desktop.app_tabs.drag_region").flex_1())
-        })
 }
 
 impl DesktopShellView {
@@ -554,9 +566,14 @@ fn render_tab_labels(
         .as_ref()
         .filter(|drag| drag.is_active())
         .map(|drag| drag.tab_id);
-    let drop_indicator = stored.drag.as_ref().and_then(|drag| {
-        drag::render_drop_indicator(&layout, drag, &pane.tabs, scroll_x, viewport, palette)
-    });
+    let drop_indicator = stored
+        .drag
+        .as_ref()
+        .and_then(|drag| {
+            drag::render_drop_indicator(&layout, drag, &pane.tabs, scroll_x, viewport, palette)
+        })
+        .or_else(|| drag::entity_drop_indicator(shell, &layout, scroll_x, palette));
+    let entity_drop_hits = drag::entity_drop_hits(shell, &layout, range.clone(), scroll_x);
     let labels = render_tab_range(
         shell,
         &layout,
@@ -659,6 +676,7 @@ fn render_tab_labels(
         })
         .children(labels)
         .children(drop_indicator)
+        .children(entity_drop_hits)
         .child(measure)
 }
 

@@ -4,7 +4,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use affine_client::organize::{
-    DropSource, FolderDrop, LinkKind, plan_create_link, plan_folder_drop, plan_link_drop,
+    DropSource, FolderDrop, FolderLinkDrop, LinkKind, plan_create_link, plan_folder_drop,
+    plan_link_drop,
 };
 use affine_store::workspace_db::FolderRow;
 
@@ -16,7 +17,7 @@ enum DropPlan {
     Move(Vec<FolderRow>),
     /// Add or move the link of a document, collection, or tag from outside the organization
     /// tree.
-    Link(Vec<FolderRow>),
+    Link(LinkKind, String, FolderLinkDrop),
     /// Add a tag to a document. `None` keeps a document that already has the tag.
     Tag {
         doc: String,
@@ -43,7 +44,12 @@ impl DesktopDocStore {
         }
         let source = source.into();
         let link = match source {
-            DropSource::Doc(_) | DropSource::Group(..) => self.next_folder_row_id("link"),
+            DropSource::Doc(_) | DropSource::Group(..) => {
+                let Ok(id) = blocksuite_playground_doc::try_random_client_id() else {
+                    return false;
+                };
+                format!("link-{id:x}")
+            }
             DropSource::Row(_) => String::new(),
         };
         let Some(plan) = self.plan_drop(source, &link, drop) else {
@@ -61,14 +67,14 @@ impl DesktopDocStore {
                     None => rows,
                 }
             }
-            DropPlan::Link(rows) => {
-                if let Some(Err(_)) = self.with_session(now, |session| {
-                    rows.iter()
-                        .try_for_each(|row| session.upsert_folder_row(row, now))
+            DropPlan::Link(kind, entity, expected) => {
+                match self.with_session(now, |session| {
+                    session.drop_folder_link(kind, &entity, &link, &expected, drop, now)
                 }) {
-                    return false;
+                    Some(Ok(Some(rows))) => rows,
+                    Some(_) => return false,
+                    None => expected.rows,
                 }
-                rows
             }
             DropPlan::Tag { doc, tags } => {
                 return tags.is_none_or(|tags| self.write_doc_tags(&doc, tags, now));
@@ -106,11 +112,12 @@ impl DesktopDocStore {
                 DropSource::Doc(doc) => {
                     self.get_doc(doc).filter(|entry| !entry.meta.trashed)?;
                     plan_link_drop(&self.folder_rows, LinkKind::Doc, doc, link, drop)
-                        .map(DropPlan::Link)
+                        .map(|plan| DropPlan::Link(LinkKind::Doc, doc.to_owned(), plan))
                 }
                 DropSource::Group(kind, target) => {
                     self.has_link_target(kind, target).then_some(())?;
-                    plan_link_drop(&self.folder_rows, kind, target, link, drop).map(DropPlan::Link)
+                    plan_link_drop(&self.folder_rows, kind, target, link, drop)
+                        .map(|plan| DropPlan::Link(kind, target.to_owned(), plan))
                 }
             };
         };
@@ -225,6 +232,152 @@ mod tests {
     use super::*;
     use crate::doc_store::SessionWriter;
 
+    #[test]
+    fn drop_parity_organize_folder_creation_and_drops_prepend() {
+        for nested in [false, true] {
+            let mut store = DesktopDocStore::seed_showcase("2026-12-02");
+            let parent = nested.then(|| store.create_folder("Parent", None));
+            let existing = store.create_folder("Existing", parent.clone());
+            let folder = store.create_folder("Destination", parent.clone());
+            let index = |store: &DesktopDocStore, id: &str| {
+                store
+                    .folder_rows
+                    .iter()
+                    .find(|row| row.id == id)
+                    .unwrap()
+                    .index
+                    .clone()
+            };
+            assert!(index(&store, &folder) < index(&store, &existing));
+
+            let tail = store.create_folder("Existing child", Some(folder.clone()));
+            let moved = store.create_folder("Moved folder", None);
+            assert!(store.drop_folder_row(DropSource::Row(&moved), FolderDrop::Inside(&folder)));
+            assert!(index(&store, &moved) < index(&store, &tail));
+            assert!(
+                store.drop_folder_row(DropSource::Doc("doc-sync"), FolderDrop::Inside(&folder))
+            );
+            let doc = store
+                .folder_rows
+                .iter()
+                .find(|row| {
+                    row.parent_id.as_deref() == Some(folder.as_str()) && row.data == "doc-sync"
+                })
+                .unwrap();
+            assert!(doc.index < index(&store, &moved));
+        }
+    }
+
+    #[test]
+    fn folder_link_drop_uses_the_live_link_without_reviving_or_moving_stale_rows() {
+        use affine_store::workspace_db::WorkspaceDbTableName;
+
+        #[derive(Debug)]
+        enum Case {
+            New,
+            Existing,
+            Deleted,
+            Moved,
+        }
+        let table = WorkspaceDbTableName::Folders;
+        for case in [Case::New, Case::Existing, Case::Deleted, Case::Moved] {
+            let (mut state, sessions) = crate::DesktopAppState::open_local(
+                &Default::default(),
+                ui_tokens::ThemeMode::Light,
+                "2026-12-02",
+                1_000,
+            )
+            .unwrap();
+            let store = &mut state.store;
+            let workspace = store.active_workspace().id.clone();
+            let (_, session) = sessions
+                .into_iter()
+                .find(|(id, _)| id == &workspace)
+                .unwrap();
+            let session = Arc::new(Mutex::new(session));
+            store.bind_writer(SessionWriter::new(
+                workspace,
+                session.clone(),
+                Default::default(),
+                1_010,
+            ));
+            let folder = FolderDrop::Inside("f-desktop");
+            let (doc, existing) = match case {
+                Case::New => ("doc-board", None),
+                _ => ("doc-sync", Some("link-sync-1")),
+            };
+            let rows = |session: &affine_client::WorkspaceSession| {
+                session
+                    .directory()
+                    .lock_directory()
+                    .db()
+                    .db_table(table)
+                    .unwrap()
+                    .list_rows::<FolderRow>()
+                    .unwrap()
+            };
+            let (before, pending) = {
+                let mut session = session.lock().unwrap();
+                match case {
+                    Case::Deleted => {
+                        assert!(
+                            session
+                                .soft_delete_folder_row(existing.unwrap(), 1_011)
+                                .unwrap()
+                        );
+                    }
+                    Case::Moved => {
+                        assert!(
+                            session
+                                .move_folder_row(
+                                    existing.unwrap(),
+                                    FolderDrop::Inside("f-specs"),
+                                    1_011,
+                                )
+                                .unwrap()
+                                .is_some()
+                        );
+                    }
+                    _ => {}
+                }
+                session.drain_persist_updates();
+                (rows(&session), session.pending_persist_count())
+            };
+            if let Some(id) = existing {
+                assert!(
+                    store
+                        .folder_rows
+                        .iter()
+                        .any(|row| row.id == id && row.parent_id.as_deref() == Some("f-desktop"))
+                );
+            }
+
+            let changed = store.drop_folder_row(DropSource::Doc(doc), folder);
+            let session = session.lock().unwrap();
+            let after = rows(&session);
+            if matches!(case, Case::Deleted | Case::Moved) {
+                assert!(!changed, "{case:?}");
+                assert_eq!(after, before, "{case:?}");
+                assert_eq!(session.pending_persist_count(), pending);
+            } else {
+                assert!(changed, "{case:?}");
+                let mut children: Vec<_> = after
+                    .iter()
+                    .filter(|row| row.parent_id.as_deref() == Some("f-desktop"))
+                    .collect();
+                children.sort_unstable_by(|a, b| a.index.cmp(&b.index));
+                assert_eq!(children[0].data, doc);
+                assert_eq!(children.iter().filter(|row| row.data == doc).count(), 1);
+                if let Some(id) = existing {
+                    let mut previous = before.iter().find(|row| row.id == id).unwrap().clone();
+                    previous.index = children[0].index.clone();
+                    assert_eq!(*children[0], previous);
+                }
+                assert_eq!(session.pending_persist_count(), pending + 1);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn organize_reopens_sqlite_with_new_parent_and_order_and_rejects_readonly_drops() {
         let mut store = DesktopDocStore::seed_showcase("2026-12-02");
@@ -279,8 +432,8 @@ mod tests {
         assert_eq!(moved.parent_id.as_deref(), Some(beta.as_str()));
         assert!(moved.index < anchor.index);
         let before = reopened.folder_rows.clone();
-        assert!(!reopened.can_drop_folder_row(&child, FolderDrop::Root));
-        assert!(!reopened.drop_folder_row(&child, FolderDrop::Root));
+        assert!(!reopened.can_drop_folder_row(&child, FolderDrop::Before(&alpha)));
+        assert!(!reopened.drop_folder_row(&child, FolderDrop::Before(&alpha)));
         assert_eq!(reopened.folder_rows, before);
         drop(reopened);
         std::fs::remove_dir_all(dir).unwrap();
@@ -345,7 +498,7 @@ mod tests {
         assert!(store.drop_folder_row(&link, FolderDrop::Tag(&later)));
         for (source, drop) in [
             (DropSource::Doc(&doc), FolderDrop::Tag("missing")),
-            (DropSource::Doc(&doc), FolderDrop::Root),
+            (DropSource::Doc(&doc), FolderDrop::Before(&other)),
             (DropSource::Doc("missing"), FolderDrop::Inside(&folder)),
             (DropSource::Row(&folder), FolderDrop::Tag(&review)),
         ] {

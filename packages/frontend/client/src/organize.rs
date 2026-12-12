@@ -377,7 +377,6 @@ pub enum FolderDrop<'a> {
     Before(&'a str),
     After(&'a str),
     Inside(&'a str),
-    Root,
     /// Add the tag to the dragged document. No folder row changes.
     Tag(&'a str),
 }
@@ -427,7 +426,6 @@ pub fn plan_folder_drop(
             (row.parent_id.as_deref(), Some(target))
         }
         FolderDrop::Inside(target) => (Some(target), None),
-        FolderDrop::Root => (None, None),
         FolderDrop::Tag(_) => return None,
     };
     if parent.is_none() && source.folder_type != "folder" {
@@ -477,7 +475,7 @@ pub fn plan_folder_drop(
             let at = siblings.iter().position(|row| row.id == anchor)?;
             at + usize::from(matches!(drop, FolderDrop::After(_)))
         }
-        None => siblings.len(),
+        None => 0,
     };
     let (before, after) = siblings.split_at(at);
     let lower = before.last().map(|row| row.index.as_str());
@@ -522,40 +520,58 @@ pub fn plan_folder_drop(
     }])
 }
 
-/// Return the changed rows that link the `kind` target `target` at `drop`. When the destination
-/// folder already links the target, that link moves. Otherwise the plan adds the link row
-/// `link_id`.
+/// The destination and row changes of a drop from outside the organization tree.
+#[derive(Debug, PartialEq)]
+pub struct FolderLinkDrop {
+    pub parent: String,
+    pub existing: Option<String>,
+    pub rows: Vec<FolderRow>,
+}
+
+/// Move the live link already in the destination, or insert the new row `link_id`.
 pub fn plan_link_drop(
     rows: &[FolderRow],
     kind: LinkKind,
     target: &str,
     link_id: &str,
     drop: FolderDrop<'_>,
-) -> Option<Vec<FolderRow>> {
+) -> Option<FolderLinkDrop> {
     let parent = match drop {
         FolderDrop::Before(anchor) | FolderDrop::After(anchor) => rows
             .iter()
             .find(|row| row.id == anchor)?
             .parent_id
-            .as_deref(),
-        FolderDrop::Inside(folder) => Some(folder),
-        FolderDrop::Root | FolderDrop::Tag(_) => return None,
+            .as_deref()?,
+        FolderDrop::Inside(folder) => folder,
+        FolderDrop::Tag(_) => return None,
     };
-    if let Some(existing) = rows.iter().find(|row| {
-        row.folder_type == kind.as_str() && row.data == target && row.parent_id.as_deref() == parent
-    }) {
-        return plan_folder_drop(rows, &existing.id, drop);
-    }
-    let mut linked = Vec::with_capacity(rows.len() + 1);
-    linked.extend_from_slice(rows);
-    linked.push(FolderRow {
-        id: link_id.to_owned(),
-        parent_id: None,
-        data: target.to_owned(),
-        folder_type: kind.as_str().to_owned(),
-        index: String::new(),
+    let existing = rows.iter().find(|row| {
+        row.folder_type == kind.as_str()
+            && row.data == target
+            && row.parent_id.as_deref() == Some(parent)
     });
-    plan_folder_drop(&linked, link_id, drop)
+    let changed = if let Some(existing) = existing {
+        plan_folder_drop(rows, &existing.id, drop)?
+    } else {
+        if rows.iter().any(|row| row.id == link_id) {
+            return None;
+        }
+        let mut linked = Vec::with_capacity(rows.len() + 1);
+        linked.extend_from_slice(rows);
+        linked.push(FolderRow {
+            id: link_id.to_owned(),
+            parent_id: None,
+            data: target.to_owned(),
+            folder_type: kind.as_str().to_owned(),
+            index: String::new(),
+        });
+        plan_folder_drop(&linked, link_id, drop)?
+    };
+    Some(FolderLinkDrop {
+        parent: parent.to_owned(),
+        existing: existing.map(|row| row.id.clone()),
+        rows: changed,
+    })
 }
 
 /// Return the new link row `link_id` that appends the `kind` target `target` to `folder_id`
@@ -577,7 +593,16 @@ pub fn plan_create_link(
     {
         return None;
     }
-    let mut plan = plan_link_drop(rows, kind, target, link_id, FolderDrop::Inside(folder_id))?;
+    let drop = rows
+        .iter()
+        .filter(|row| {
+            row.parent_id.as_deref() == Some(folder_id) && is_organize_type(&row.folder_type)
+        })
+        .max_by(|a, b| (&a.index, &a.id).cmp(&(&b.index, &b.id)))
+        .map_or(FolderDrop::Inside(folder_id), |last| {
+            FolderDrop::After(&last.id)
+        });
+    let mut plan = plan_link_drop(rows, kind, target, link_id, drop)?.rows;
     plan.pop()
         .filter(|row| row.id == link_id && plan.is_empty())
 }
@@ -843,11 +868,14 @@ mod tests {
         // A new link goes inside, before, or after a row of the destination folder.
         for (drop, after, before) in [
             (FolderDrop::Inside("f-b"), None, None),
+            (FolderDrop::Inside("f-a"), None, Some("a0")),
             (FolderDrop::Before("l-1"), None, Some("a0")),
             (FolderDrop::After("l-1"), Some("a0"), Some("a1")),
             (FolderDrop::After("l-2"), Some("a1"), None),
         ] {
-            let plan = plan_link_drop(&rows, LinkKind::Doc, "doc-3", "l-new", drop).unwrap();
+            let plan = plan_link_drop(&rows, LinkKind::Doc, "doc-3", "l-new", drop)
+                .unwrap()
+                .rows;
             let (parent, index) = parent_and_index(&plan, "l-new").unwrap();
             let expected = match drop {
                 FolderDrop::Inside(id) => id,
@@ -870,12 +898,12 @@ mod tests {
             FolderDrop::After("l-2"),
         )
         .unwrap();
-        assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].id, "l-1");
-        assert!(parent_and_index(&plan, "l-new").is_none());
+        assert_eq!(plan.existing.as_deref(), Some("l-1"));
+        assert_eq!(plan.rows.len(), 1);
+        assert_eq!(plan.rows[0].id, "l-1");
+        assert!(parent_and_index(&plan.rows, "l-new").is_none());
         // The root, a tag, an unknown anchor, and the link itself are no destinations.
         for drop in [
-            FolderDrop::Root,
             FolderDrop::Tag("tag"),
             FolderDrop::Before("missing"),
             FolderDrop::Before("f-a"),
@@ -998,7 +1026,6 @@ mod tests {
             // The other folder already links the tag.
             ("t-1", FolderDrop::Inside("f-b"), None),
             // Links never mount at the root.
-            ("c-1", FolderDrop::Root, None),
             // An unknown row is neither a source nor an anchor.
             ("x-1", FolderDrop::Inside("f-a"), None),
             ("c-1", FolderDrop::Before("x-1"), None),

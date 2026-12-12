@@ -630,9 +630,26 @@ impl DesktopDocStore {
 
     /// Create a new folder node in the sidebar tree with a valid fractional index.
     pub fn create_folder(&mut self, name: impl Into<String>, parent_id: Option<String>) -> String {
+        if self.is_readonly_sqlite() {
+            return String::new();
+        }
+        let first = self
+            .folder_rows
+            .iter()
+            .filter(|row| {
+                row.parent_id == parent_id
+                    && affine_client::organize::is_organize_type(&row.folder_type)
+            })
+            .map(|row| row.index.as_str())
+            .min();
+        let Ok(index) =
+            blocksuite_playground_doc::fractional_index::generate_key_between(None, first)
+        else {
+            return String::new();
+        };
         let row = FolderRow {
             id: self.next_folder_row_id("f"),
-            index: self.next_folder_index(parent_id.as_deref(), None),
+            index,
             parent_id,
             data: name.into(),
             folder_type: "folder".into(),

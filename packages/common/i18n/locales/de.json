@@ -265,6 +265,7 @@
   "desktop.selection.collection_count.other": "{count} Sammlung(en) ausgewählt",
   "desktop.selection.tag_count.one": "{count} Tag ausgewählt",
   "desktop.selection.tag_count.other": "{count} Tag(s) ausgewählt",
+  "desktop.split_view.folder_warning": "Geteilte Ansicht unterstützt keine Ordner.",
   "desktop.tab_menu.close": "Tab schließen",
   "desktop.tab_menu.close_others": "Andere Tabs schließen",
   "desktop.tab_menu.duplicate": "Tab duplizieren",
