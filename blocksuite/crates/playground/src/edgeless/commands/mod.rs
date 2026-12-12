@@ -752,9 +752,12 @@ mod tests {
         // Auto-width EdgelessText (hasMaxWidth=false) stays compact under left/center/right alignment and RTL.
         let mut aligned_et_id = String::new();
         let mut aligned_para_id = String::new();
+        let mut aligned_x = 0.0;
         app.update(|cx| {
             win.update(cx, |view, window, cx| {
                 view.create_edgeless_text_at(260.0, 220.0, window, cx);
+                let half = crate::edgeless::EDGELESS_TEXT_BLOCK_MIN_WIDTH / 2.0;
+                aligned_x = 260.0 - half * view.edgeless.camera.zoom;
                 let (et_id, _) = view
                     .edgeless
                     .authoring
@@ -818,7 +821,7 @@ mod tests {
                         info.rect.w
                     );
                     assert!(
-                        (info.rect.x - 260.0).abs() < 1.0,
+                        (info.rect.x - aligned_x).abs() < 1.0,
                         "EdgelessText x must not drift for align={align}, rtl={rtl}, got {}",
                         info.rect.x
                     );

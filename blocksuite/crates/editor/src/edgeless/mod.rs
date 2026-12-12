@@ -44,11 +44,13 @@ pub use camera::{
     ShapePickerPresence, WorldRect, bg_grid_gap, parse_xywh,
 };
 pub use canvas::{
+    DEFAULT_NOTE_OFFSET_X, DEFAULT_NOTE_OFFSET_Y, EDGELESS_TEXT_AUTO_MIN_WIDTH,
+    EDGELESS_TEXT_BLOCK_MIN_HEIGHT, EDGELESS_TEXT_BLOCK_MIN_WIDTH, EDGELESS_TEXT_LINE_HEIGHT,
     EDGELESS_VIEWPORT_ID, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, EdgelessRenderInput,
-    NOTE_CARD_PADDING, NOTE_MIN_WIDTH, canvas_caption_shift, embed_synced_pre_fold_height,
-    note_border_radius, note_border_style, note_collapse, note_collapsed_height, note_scale,
-    note_shadow_type, prop_bool, prop_f32, resolve_edgeless_color, rotated_bounds, spatial_blocks,
-    world_bounds, world_rect,
+    NOTE_CARD_PADDING, NOTE_MIN_HEIGHT, NOTE_MIN_WIDTH, canvas_caption_shift,
+    embed_synced_pre_fold_height, note_border_radius, note_border_style, note_collapse,
+    note_collapsed_height, note_scale, note_shadow_type, prop_bool, prop_f32,
+    resolve_edgeless_color, rotated_bounds, spatial_blocks, world_bounds, world_rect,
 };
 
 impl EdgelessCanvasState {

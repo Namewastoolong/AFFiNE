@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use blocksuite_playground_doc::{
     DocResult,
     read::{BlockContent, SurfaceElementKind},
-    schema::SurfaceElementSpec,
+    schema::{DEFAULT_NOTE_HEIGHT, DEFAULT_NOTE_WIDTH, SurfaceElementSpec},
     session::PageDocSession,
 };
 use ui::{Context, MouseUpEvent, Window};
@@ -19,8 +19,9 @@ use crate::{
 };
 
 use super::{
-    EdgelessGesture, EdgelessInlineEdit, EdgelessPropsKey, EdgelessTool, SpatialItemKind,
-    WorldRect, compute_frame_membership_updates, constrain_shift_drag, constrain_shift_square,
+    DEFAULT_NOTE_OFFSET_X, DEFAULT_NOTE_OFFSET_Y, EdgelessGesture, EdgelessInlineEdit,
+    EdgelessPropsKey, EdgelessTool, NOTE_MIN_HEIGHT, SpatialItemKind, WorldRect,
+    compute_frame_membership_updates, constrain_shift_drag, constrain_shift_square,
     creation_style::{style_block, style_surface_element},
     mindmap_ops::{eligible_mindmap_drag_nodes, page_group_parents},
     next_index_after, next_spatial_index, normalized_rect, rotated_bounds,
@@ -400,13 +401,17 @@ impl PlaygroundView {
                 start_world,
                 current_world,
             } => {
-                let mut r = normalized_rect(start_world, current_world);
-                if r.w < 40.0 {
-                    r = WorldRect::new(start_world.0 - 200.0, start_world.1 - 60.0, 440.0, 140.0);
-                } else {
-                    r.w = r.w.max(240.0);
-                    r.h = r.h.max(92.0);
-                }
+                // BlockSuite `0.27.5` `NoteTool`: a click and a drag both place the top-left
+                // corner at the pointer (the drag's top-left) minus the default offset, with at least
+                // the default size; a drag taller than the minimum height stores a collapsed Note.
+                let drag = normalized_rect(start_world, current_world);
+                let r = WorldRect::new(
+                    drag.x - DEFAULT_NOTE_OFFSET_X,
+                    drag.y - DEFAULT_NOTE_OFFSET_Y,
+                    drag.w.max(DEFAULT_NOTE_WIDTH as f32),
+                    drag.h.max(DEFAULT_NOTE_HEIGHT as f32),
+                );
+                let collapsed_height = (drag.h > NOTE_MIN_HEIGHT).then_some(f64::from(r.h));
                 let Ok(next_idx) = self
                     .snapshot
                     .as_deref()
@@ -448,7 +453,22 @@ impl PlaygroundView {
                                 EdgelessPropsKey::Note,
                                 &note_id_clone,
                                 now_ms,
-                            )
+                            )?;
+                            if let Some(height) = collapsed_height {
+                                page.set_note_edgeless_prop(
+                                    &note_id_clone,
+                                    &["collapse"],
+                                    SessionValue::Any(Any::True),
+                                    now_ms,
+                                )?;
+                                page.set_note_edgeless_prop(
+                                    &note_id_clone,
+                                    &["collapsedHeight"],
+                                    SessionValue::Any(Any::Float64(height.into())),
+                                    now_ms,
+                                )?;
+                            }
+                            Ok(())
                         })
                         .ok()
                         .flatten()

@@ -1,6 +1,8 @@
 //! Pointer down/move gesture state machine for Edgeless selection, drag, resize, rotate, and tool creation.
 
 #[cfg(test)]
+mod creation_tests;
+#[cfg(test)]
 mod defaults_tests;
 mod keys;
 #[cfg(test)]
@@ -400,6 +402,16 @@ impl PlaygroundView {
                         });
                     }
                     cx.notify();
+                } else if event.click_count == 2
+                    && self
+                        .edgeless
+                        .authoring
+                        .pick_world(wx, wy, self.edgeless.camera.zoom)
+                        .is_none()
+                {
+                    // BlockSuite `0.27.5` `DblClickAddEdgelessText`: a double click where
+                    // `getElementByPoint` picks nothing adds a text there and edits it.
+                    self.create_edgeless_text_at(wx, wy, window, cx);
                 } else {
                     // Empty canvas: clear selection and start marquee box.
                     if !event.modifiers.shift {

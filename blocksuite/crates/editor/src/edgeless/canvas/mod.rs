@@ -35,6 +35,22 @@ pub(super) const NOTE_ORDER_BADGE_SIZE: f32 = 24.0;
 pub(super) const NOTE_ORDER_BADGE_GAP: f32 = 6.0;
 /// Minimum world width of an `affine:note` card on the Edgeless canvas (matching BlockSuite `0.27.5`).
 pub const NOTE_MIN_WIDTH: f32 = 218.0;
+/// Minimum world height of an `affine:note` card (BlockSuite `0.27.5` `NOTE_MIN_HEIGHT`). A Note that
+/// the Note tool drags out taller than this is stored collapsed at the dragged height.
+pub const NOTE_MIN_HEIGHT: f32 = 92.0;
+/// World distance from the pointer to the left and top edges of a Note that the Note tool creates
+/// (BlockSuite `0.27.5` `DEFAULT_NOTE_OFFSET_X` / `DEFAULT_NOTE_OFFSET_Y`, independent of the zoom).
+pub const DEFAULT_NOTE_OFFSET_X: f32 = 30.0;
+pub const DEFAULT_NOTE_OFFSET_Y: f32 = 40.0;
+/// BlockSuite `0.27.5` `EDGELESS_TEXT_BLOCK_MIN_WIDTH` / `EDGELESS_TEXT_BLOCK_MIN_HEIGHT`.
+/// Times the zoom, they give the world size of the box that a new `affine:edgeless-text`
+/// starts with, centered on the pointer.
+pub const EDGELESS_TEXT_BLOCK_MIN_WIDTH: f32 = 50.0;
+pub const EDGELESS_TEXT_BLOCK_MIN_HEIGHT: f32 = 50.0;
+/// World width and height that BlockSuite `0.27.5` measures into a new auto-width
+/// `affine:edgeless-text` with one empty line (the `220px` container `min-width` and one line).
+pub const EDGELESS_TEXT_AUTO_MIN_WIDTH: f32 = 220.0;
+pub const EDGELESS_TEXT_LINE_HEIGHT: f32 = 26.0;
 /// Default corner radius of an `affine:note` card (world px).
 pub(super) const CARD_RADIUS: f32 = 8.0;
 /// Corner radius of an `affine:frame` container (world px, matching BlockSuite).

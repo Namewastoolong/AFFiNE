@@ -211,6 +211,7 @@ impl EdgelessCanvasState {
             y,
             self.camera.zoom,
             Some(&self.note_headers),
+            HitQuery::Press,
         )
     }
 }
@@ -417,6 +418,13 @@ impl EdgelessAuthoringState {
         self.hit_test_world_in(0..self.painted_items.len(), world_x, world_y, zoom)
     }
 
+    /// The front element that BlockSuite `0.27.5` `getElementByPoint` picks at a world point.
+    pub fn pick_world(&self, world_x: f32, world_y: f32, zoom: f32) -> Option<&SpatialItemInfo> {
+        let slots = 0..self.painted_items.len();
+        self.hit_test_world_with_headers(slots, world_x, world_y, zoom, None, HitQuery::Pick)
+            .map(|slot| &self.painted_items[slot])
+    }
+
     /// Test the given paint slots from front to back.
     pub fn hit_test_world_in(
         &self,
@@ -425,7 +433,7 @@ impl EdgelessAuthoringState {
         world_y: f32,
         zoom: f32,
     ) -> Option<&SpatialItemInfo> {
-        self.hit_test_world_with_headers(slots, world_x, world_y, zoom, None)
+        self.hit_test_world_with_headers(slots, world_x, world_y, zoom, None, HitQuery::Press)
             .map(|slot| &self.painted_items[slot])
     }
 
@@ -436,7 +444,11 @@ impl EdgelessAuthoringState {
         world_y: f32,
         zoom: f32,
         headers: Option<&super::canvas::NoteHeaderIndexCache>,
+        query: HitQuery,
     ) -> Option<usize> {
+        let pick = query == HitQuery::Pick;
+        // `getElementByPoint` passes `hitThreshold: 10`, which shapes divide by the zoom.
+        let stroke_margin = if pick { 10.0 / zoom.max(0.1) } else { 0.0 };
         let inv_zoom = 1.0 / zoom.max(0.1);
         let finite_query = world_x.is_finite() && world_y.is_finite();
         let mut aabbs = None;
@@ -449,25 +461,41 @@ impl EdgelessAuthoringState {
             .skip(slots.start)
             .rev()
         {
+            if pick {
+                // `getElementByPoint` first asks the grid for elements whose bound strictly
+                // overlaps a box of `PICK_SEARCH_HALF` around the point (`controller.ts`,
+                // `grid.ts` `search`, `math.ts` `intersects`).
+                let h = PICK_SEARCH_HALF;
+                let search = WorldRect::new(world_x - h, world_y - h, 2.0 * h, 2.0 * h);
+                if !rotated_bounds(item.rect, item.rotate_deg).intersects(search) {
+                    continue;
+                }
+            }
             match item.kind {
                 SpatialItemKind::Shape => {
                     let rect = item.rect;
                     let (cx, cy) = rect.center();
                     let (x, y) = rotate_point_around(world_x, world_y, cx, cy, -item.rotate_deg);
-                    if !(rect.x..=rect.right()).contains(&x)
-                        || !(rect.y..=rect.bottom()).contains(&y)
+                    let m = stroke_margin;
+                    if !(rect.x - m..=rect.right() + m).contains(&x)
+                        || !(rect.y - m..=rect.bottom() + m).contains(&y)
                     {
                         continue;
                     }
                     // Match the local contours in surface/shapes.rs after undoing rotation.
                     let dx = (x - cx).abs() * 2.0 / rect.w;
                     let dy = (y - cy) * 2.0 / rect.h;
-                    if match item.shape_type {
-                        Some(ShapeType::Ellipse) => dx * dx + dy * dy <= 1.0,
-                        Some(ShapeType::Diamond) => dx + dy.abs() <= 1.0,
-                        Some(ShapeType::Triangle) => dx * 2.0 <= dy + 1.0,
-                        Some(ShapeType::Rect) | None => true,
-                    } {
+                    // The margin box only screens; the shape itself stays inside its own frame.
+                    let in_frame = (rect.x..=rect.right()).contains(&x)
+                        && (rect.y..=rect.bottom()).contains(&y);
+                    let inside = in_frame
+                        && match item.shape_type {
+                            Some(ShapeType::Ellipse) => dx * dx + dy * dy <= 1.0,
+                            Some(ShapeType::Diamond) => dx + dy.abs() <= 1.0,
+                            Some(ShapeType::Triangle) => dx * 2.0 <= dy + 1.0,
+                            Some(ShapeType::Rect) | None => true,
+                        };
+                    if inside || (pick && shape_stroke_near(item, rect, (x, y), m)) {
                         return Some(idx);
                     }
                 }
@@ -499,7 +527,15 @@ impl EdgelessAuthoringState {
                 SpatialItemKind::Connector
                 | SpatialItemKind::Brush
                 | SpatialItemKind::Highlighter => {
-                    let threshold = (item.stroke_width * 0.5 + 6.0 * inv_zoom).max(6.0);
+                    let threshold = match (query, item.kind) {
+                        // BlockSuite `0.27.5` connector `includesPoint`: half the stroke plus 8.
+                        (HitQuery::Pick, SpatialItemKind::Connector) => {
+                            item.stroke_width * 0.5 + 8.0
+                        }
+                        // Brush and highlighter `includesPoint`: `10 / min(zoom, 1)`.
+                        (HitQuery::Pick, _) => 10.0 / zoom.clamp(0.1, 1.0),
+                        (HitQuery::Press, _) => (item.stroke_width * 0.5 + 6.0 * inv_zoom).max(6.0),
+                    };
                     if !item.polyline.is_empty() {
                         if finite_query && threshold.is_finite() {
                             if aabbs.is_none() {
@@ -516,7 +552,11 @@ impl EdgelessAuthoringState {
                                 continue;
                             }
                         }
-                        if distance_to_polyline((world_x, world_y), &item.polyline) <= threshold {
+                        let d = distance_to_polyline((world_x, world_y), &item.polyline);
+                        // `connector.ts` and `isPointOnlines` (`gfx/math.ts`) take a line point
+                        // strictly inside their margin.
+                        let hit = if pick { d < threshold } else { d <= threshold };
+                        if hit {
                             return Some(idx);
                         }
                     } else if world_x >= item.rect.x - threshold
@@ -526,6 +566,11 @@ impl EdgelessAuthoringState {
                     {
                         return Some(idx);
                     }
+                }
+                SpatialItemKind::Frame | SpatialItemKind::Group
+                    if pick && point_in_rotated_rect(world_x, world_y, item.rect, 0.0) =>
+                {
+                    return Some(idx);
                 }
                 SpatialItemKind::Frame => {
                     // Frame hit-tests on its title pill and border so clicking inside an
@@ -574,6 +619,40 @@ impl EdgelessAuthoringState {
     ) -> Option<(String, [f64; 2], (f32, f32))> {
         snap_connector_port_on_items(&self.painted_items, world_x, world_y, zoom, exclude_id)
     }
+}
+
+/// Half the side of the box around the point in which `getElementByPoint` looks for candidates
+/// (`hitThreshold / 2`).
+const PICK_SEARCH_HALF: f32 = 5.0;
+
+/// What a world-point query of the painted items asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HitQuery {
+    /// What a press selects: a frame by its title and border, a group by its title.
+    Press,
+    /// BlockSuite `0.27.5` `getElementByPoint`: among the elements whose bound strictly overlaps
+    /// the `PICK_SEARCH_HALF` box, a shape also within `10 / zoom` of its outline, a connector,
+    /// brush, or highlighter within the BlockSuite margin of its line, and a frame, a group, or
+    /// a mind map anywhere in its box.
+    Pick,
+}
+
+/// Whether a point in the unrotated frame of a shape lies within `margin` of its outline
+/// (BlockSuite `pointOnPolygonStoke`, and the two ellipses of the ellipse shape).
+fn shape_stroke_near(item: &SpatialItemInfo, rect: WorldRect, p: (f32, f32), margin: f32) -> bool {
+    let (cx, cy) = rect.center();
+    let (l, t, r, b) = (rect.x, rect.y, rect.right(), rect.bottom());
+    let outline: Vec<(f32, f32)> = match item.shape_type {
+        Some(ShapeType::Ellipse) => {
+            let (rx, ry) = (rect.w / 2.0 + margin, rect.h / 2.0 + margin);
+            let (dx, dy) = ((p.0 - cx) / rx, (p.1 - cy) / ry);
+            return dx * dx + dy * dy <= 1.0;
+        }
+        Some(ShapeType::Diamond) => vec![(cx, t), (r, cy), (cx, b), (l, cy), (cx, t)],
+        Some(ShapeType::Triangle) => vec![(cx, t), (r, b), (l, b), (cx, t)],
+        Some(ShapeType::Rect) | None => vec![(l, t), (r, t), (r, b), (l, b), (l, t)],
+    };
+    distance_to_polyline(p, &outline) <= margin
 }
 
 #[cfg(test)]
@@ -768,6 +847,34 @@ mod tests {
             "front"
         );
         assert_eq!(state.hit_test_world(20.0, 170.0, 1.0).unwrap().id, "behind");
+    }
+
+    #[test]
+    fn pick_world_takes_lines_strictly_inside_the_blocksuite_margin() {
+        // Distance 9 from a connector of width 2 meets its margin of 9, distance 10 from a
+        // brush meets 10, and distance 12 from a highlighter of width 22 passes its 10 although
+        // a press takes it.
+        let route = vec![(0., 0.), (100., 0.), (100., 100.)];
+        let bound = WorldRect::new(0., 0., 100., 100.);
+        for (kind, width, (x, y), pick, press) in [
+            (SpatialItemKind::Connector, 2., (50., 9.), false, false),
+            (SpatialItemKind::Connector, 2., (50., 8.), true, false),
+            (SpatialItemKind::Brush, 4., (50., 10.), false, false),
+            (SpatialItemKind::Brush, 4., (50., 9.), true, false),
+            (SpatialItemKind::Highlighter, 22., (50., 7.), true, true),
+            (SpatialItemKind::Highlighter, 22., (50., 12.), false, true),
+        ] {
+            let item = polyline_item("line", kind, bound, 0., width, route.clone());
+            let mut state = EdgelessAuthoringState::default();
+            state.painted_items = vec![item].into();
+            let name = format!("{kind:?} at {x},{y}");
+            assert_eq!(state.pick_world(x, y, 1.).is_some(), pick, "pick {name}");
+            assert_eq!(
+                state.hit_test_world(x, y, 1.).is_some(),
+                press,
+                "press {name}"
+            );
+        }
     }
 
     #[test]

@@ -322,6 +322,17 @@ impl crate::PlaygroundView {
         };
         let text_id_clone = text_id.clone();
         let para_id_clone = para_id.clone();
+        // BlockSuite `0.27.5` `insertEdgelessTextCommand` centers a box of
+        // `EDGELESS_TEXT_BLOCK_MIN_* * zoom` on the pointer. Its resize observer then stores the
+        // measured auto-width box at once (`_updateW` / `_updateH`); this writes that box directly.
+        let zoom = f64::from(self.edgeless.camera.zoom);
+        let xywh = [
+            f64::from(wx) - f64::from(EDGELESS_TEXT_BLOCK_MIN_WIDTH) * zoom / 2.0,
+            f64::from(wy) - f64::from(EDGELESS_TEXT_BLOCK_MIN_HEIGHT) * zoom / 2.0,
+            f64::from(EDGELESS_TEXT_AUTO_MIN_WIDTH)
+                .max(f64::from(EDGELESS_TEXT_BLOCK_MIN_WIDTH) * zoom),
+            f64::from(EDGELESS_TEXT_LINE_HEIGHT),
+        ];
         let defaults = self.edgeless.authoring.props.resolved().clone();
         let commit = self.page_mut().ok().and_then(|page| {
             page.structural_edit(now_ms, move |page| {
@@ -330,7 +341,7 @@ impl crate::PlaygroundView {
                     &text_id_clone,
                     &para_id_clone,
                     &next_idx,
-                    [wx as f64, wy as f64, 160.0, 26.0],
+                    xywh,
                     "",
                     now_ms,
                 )?;
@@ -362,6 +373,9 @@ impl crate::PlaygroundView {
             });
             if let Ok(page) = self.page_mut() {
                 let _ = page.stop_capturing();
+            }
+            if self.is_touch_host() {
+                self.restore_software_keyboard(window);
             }
             window.notify_text_input_changed(&self.editor_focus);
             cx.notify();
