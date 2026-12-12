@@ -19,7 +19,7 @@ use crate::{
     PlaygroundMode, PlaygroundOptions, PlaygroundView,
     block_flow::FormFactor,
     editor_session::{DocPoint, DocumentSelection},
-    overlays::{KeyboardToolbarAction, OverlayEvent},
+    overlays::{InlineTargetEnd, KeyboardToolbarAction, OverlayEvent},
     room_client::DocState,
 };
 
@@ -230,7 +230,8 @@ fn ime_recomposition_click_commit_clause_and_text_input_config() {
             v.replace_and_mark_text_in_range(Some(1..6), "hellos", Some(0..6), w, cx);
             v.replace_text_in_range(None, "hellos", w, cx);
             assert_eq!(v.active_table_cell().unwrap().input.text, " hellos");
-            v.table_cell_key_down(&key_event("escape", false, false), w, cx);
+            v.finish_inline_targets(InlineTargetEnd::CommitPreedit, Some(w), Some(cx));
+            assert!(v.active_table_cell().is_none());
         })
         .unwrap();
     });
@@ -590,7 +591,7 @@ fn touch_pinch_handoff_fling_form_factor_code_and_edgeless_k2() {
 }
 
 #[test]
-fn table_navigation_escape_r1_non_editable_block_selection_and_l7() {
+fn table_toolbar_insertion_undo_block_deletion_and_cell_navigation() {
     let mut state = DocState::new("table-l", 81).unwrap();
     state
         .workspace
@@ -770,9 +771,12 @@ fn table_navigation_escape_r1_non_editable_block_selection_and_l7() {
                 "table at document end does not select table"
             );
             assert_eq!(v.active_table_cell().unwrap().input.focus(), 2);
-            v.table_cell_key_down(&key_event("escape", false, false), w, cx);
-            assert!(v.active_table_cell().is_none());
-            assert_eq!(v.block_selection(), &["tbl"]);
+            v.editor_key_down(&key_event("escape", false, false), w, cx);
+            let cell = v.active_table_cell().unwrap();
+            assert_eq!(cell.row_id, rows[1]);
+            assert_eq!(cell.column_id, cols[1]);
+            assert_eq!(cell.input.focus(), 2);
+            assert!(v.block_selection().is_empty());
         })
         .unwrap();
     });

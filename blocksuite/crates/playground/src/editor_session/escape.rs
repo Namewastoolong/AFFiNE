@@ -25,7 +25,7 @@ impl PlaygroundView {
     }
 
     /// Cancel the active composition or dismiss one transient editor interaction.
-    /// A body caret or block selection does not claim Escape.
+    /// A body caret, block selection, or single-cell edit does not claim Escape on its own.
     pub fn dismiss_transient_on_escape(
         &mut self,
         event: &KeyDownEvent,
@@ -92,7 +92,7 @@ impl PlaygroundView {
             } else if self.mode == PlaygroundMode::Edgeless {
                 self.edgeless_key_down(event, window, cx)
             } else {
-                self.database_authoring_key_down(event, window, cx)
+                self.table_cell.is_some() || self.database_authoring_key_down(event, window, cx)
             }
         } else if self.page_find_has_focus(window, cx) {
             return true;

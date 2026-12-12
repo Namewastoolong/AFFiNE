@@ -98,22 +98,21 @@ impl PlaygroundView {
                         return true;
                     }
                 }
-                let table_block_id = if area {
-                    None
-                } else {
-                    self.table_cell.as_ref().map(|c| c.block_id.clone())
-                };
-                self.finish_inline_targets(InlineTargetEnd::CommitPreedit, Some(window), Some(cx));
-                if let Some(id) = table_block_id {
-                    self.set_block_selection(vec![id], false, window, cx);
+                if area {
+                    self.finish_inline_targets(
+                        InlineTargetEnd::CommitPreedit,
+                        Some(window),
+                        Some(cx),
+                    );
                 }
-                true
+                area
             }
             "tab" if m.control || m.platform || m.alt || m.function => false,
             "tab" => {
                 self.focus_table_cell_in_row_order(!m.shift, window, cx);
                 true
             }
+            "enter" if m.control || m.platform => true,
             "enter" => {
                 let _ = self.table_cell_edit(window, cx, |c| c.input.replace(None, "\n"));
                 true

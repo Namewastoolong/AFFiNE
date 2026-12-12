@@ -691,9 +691,6 @@ mod tests {
                 assert!(view.table_cell_key_down(&key_down("enter", false), window, cx));
                 assert!(view.table_cell.is_some());
                 assert_eq!(view.table_cell.as_ref().unwrap().input.text, "A\n");
-                // Escape exits the cell.
-                assert!(view.table_cell_key_down(&key_down("escape", false), window, cx));
-                assert!(view.table_cell.is_none());
             })
             .unwrap();
         });

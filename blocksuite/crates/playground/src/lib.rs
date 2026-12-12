@@ -9210,7 +9210,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn table_cell_exit_preserves_editor_focus_and_suppresses_unselected_root_input() {
+    fn table_cell_keeps_editor_focus_on_escape_mode_switch_and_remote_row_deletion() {
         use ui::EntityInputHandler;
 
         let assert_editor_focused = |session: &Session, ctx: &str| {
@@ -9282,8 +9282,7 @@ pub(crate) mod tests {
             );
         }
 
-        // Enter / Shift+Enter insert newlines inside the cell; Tab stays consumed; Escape and
-        // remote row delete exit while keeping editor_focus and suppressing residual title typing.
+        // Escape keeps text input in the cell. Remote row deletion drops the cell input.
         for how in ["escape", "peer deletes the row"] {
             let state = make_table_doc_state(
                 "doc:cell-exit",
@@ -9359,10 +9358,17 @@ pub(crate) mod tests {
             let sv1 = session.view(|v, _| v.page().unwrap().encode_state_vector_v1().unwrap());
             let title = session.view(|v, _| v.page_snapshot().unwrap().title().to_string());
             assert_eq!(title, "Probe", "({how}) must never write into page title");
-            assert_eq!(
-                sv0, sv1,
-                "({how}) residual typing must produce zero CRDT writeback"
-            );
+            if how == "escape" {
+                assert_ne!(sv0, sv1);
+                assert!(session.view(|v, _| v.block_selection().is_empty()));
+                assert_eq!(
+                    session.view(|v, _| v.active_table_cell().unwrap().input.text.clone()),
+                    "cell\na bABC"
+                );
+            } else {
+                assert!(session.view(|v, _| v.active_table_cell().is_none()));
+                assert_eq!(sv0, sv1, "typing after remote deletion must write nothing");
+            }
         }
     }
 

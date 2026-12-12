@@ -1942,6 +1942,366 @@ mod tests {
     }
 
     #[test]
+    fn table_key_sequences_from_slash_insert() {
+        use ui::{KeyDownEvent, Keystroke, PlatformInput};
+
+        let cases: &[(&str, &[&str], [[&str; 2]; 2])] = &[
+            (
+                "t16_cmd_enter",
+                &["a", ":cmd-enter", "b"],
+                [["ab", ""], ["", ""]],
+            ),
+            (
+                "ctrl_enter",
+                &["a", ":ctrl-enter", "b"],
+                [["ab", ""], ["", ""]],
+            ),
+            ("t0_create", &[], [["", ""], ["", ""]]),
+            (
+                "t1_tab_fill",
+                &["a", ":tab", "b", ":tab", "c", ":tab", "d", ":tab", "e"],
+                [["a", "b"], ["c", "de"]],
+            ),
+            (
+                "t2_enter_in_cell",
+                &["a", ":enter", "b"],
+                [["a\nb", ""], ["", ""]],
+            ),
+            (
+                "t3_shift_tab",
+                &["a", ":tab", "b", ":shift-tab", "c"],
+                [["ac", "b"], ["", ""]],
+            ),
+            (
+                "t4_arrows",
+                &["a", ":right", "b", ":down", "c", ":left", "d", ":up", "e"],
+                [["a", "be"], ["", "dc"]],
+            ),
+            (
+                "t5_down_from_first",
+                &["a", ":down", "b", ":down", "c", ":down", "d"],
+                [["a", ""], ["b", ""]],
+            ),
+            (
+                "t6_escape_type",
+                &["a", ":escape", "z"],
+                [["az", ""], ["", ""]],
+            ),
+            (
+                "t7_escape_bksp",
+                &["a", ":tab", "b", ":escape", ":backspace"],
+                [["a", ""], ["", ""]],
+            ),
+            (
+                "t8_selall_bksp",
+                &["ab", ":mod-a", ":backspace", "c"],
+                [["c", ""], ["", ""]],
+            ),
+            (
+                "t9_selall2_bksp",
+                &["ab", ":tab", "cd", ":mod-a", ":mod-a", ":backspace"],
+                [["ab", ""], ["", ""]],
+            ),
+            (
+                "t10_shift_enter",
+                &["a", ":shift-enter", "b"],
+                [["a\nb", ""], ["", ""]],
+            ),
+            (
+                "t11_tab_through_end",
+                &[":tab", ":tab", ":tab", ":tab", ":tab", ":tab", "x"],
+                [["", ""], ["", "x"]],
+            ),
+            (
+                "t12_bksp_empty_first",
+                &[":backspace", "z"],
+                [["z", ""], ["", ""]],
+            ),
+            (
+                "t13_md_in_cell",
+                &["**b** ", "- ", "# "],
+                [["**b** - # ", ""], ["", ""]],
+            ),
+            ("t14_slash_in_cell", &["/"], [["/", ""], ["", ""]]),
+            (
+                "t15_esc_esc_bksp",
+                &["a", ":escape", ":escape", ":backspace"],
+                [["", ""], ["", ""]],
+            ),
+            (
+                "t17_up_from_first",
+                &["a", ":up", "z"],
+                [["a", ""], ["", ""]],
+            ),
+            (
+                "t18_esc_arrows_type",
+                &["a", ":escape", ":right", ":down", ":enter", "q"],
+                [["a", ""], ["", "\nq"]],
+            ),
+        ];
+        for &(name, keys, expected) in cases {
+            let session = open_page(800, PlaygroundOptions::default(), |state| {
+                add(home(state), "before", paragraph("Before table"));
+                add(home(state), "insert", paragraph(""));
+                add(home(state), "after", paragraph("After table"));
+            });
+            session.click(&session.frame(), "page.block.insert");
+            session.type_text("/table");
+            session.key("enter");
+            assert!(
+                session.view(|v, _| v.active_table_cell().is_some()),
+                "{name}"
+            );
+            for key in keys {
+                match key.strip_prefix(':') {
+                    None => session.type_text(key),
+                    Some("mod-a") => session.command("a"),
+                    Some(pressed) => {
+                        session.frame();
+                        session
+                            .headless
+                            .dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                                keystroke: Keystroke::parse(pressed).unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            }));
+                        session.platform.run_until_parked();
+                    }
+                }
+            }
+            let note = session.node("n").unwrap();
+            let [before, table, after] = note.children.as_slice() else {
+                panic!("{name}: expected the table between two paragraphs");
+            };
+            assert_eq!(before.id, "before", "{name}");
+            assert_eq!(after.id, "after", "{name}");
+            let BlockContent::Table(data) = &table.content else {
+                panic!("{name}: expected a table");
+            };
+            assert_eq!((data.rows.len(), data.columns.len()), (2, 2), "{name}");
+            let actual: [[&str; 2]; 2] = std::array::from_fn(|row| {
+                std::array::from_fn(|col| {
+                    data.cells[&(
+                        data.rows[row].row_id.clone(),
+                        data.columns[col].column_id.clone(),
+                    )]
+                        .text
+                        .plain
+                        .as_str()
+                })
+            });
+            assert_eq!(actual, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn table_cell_escape_keeps_text_input_in_page() {
+        use ui::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+
+        let cases: &[(&[&str], usize, [&str; 2], usize)] = &[
+            (&["a", "tab", "b", "escape", "backspace"], 1, ["a", ""], 0),
+            (&["a", "escape", "z"], 0, ["az", ""], 2),
+            (&["a", "escape", "escape", "backspace"], 0, ["", ""], 0),
+            (&["a", "escape"], 0, ["a", ""], 1),
+            (&["a", "escape", "left", "z"], 0, ["za", ""], 1),
+            (&["a", "escape", "tab", "b"], 1, ["a", "b"], 1),
+            (&["a", "escape", "enter", "b"], 0, ["a\nb", ""], 3),
+        ];
+        for form_factor in [FormFactor::Desktop, FormFactor::Phone] {
+            for &(keys, column, first_row, caret) in cases {
+                let session = open_page(
+                    800,
+                    PlaygroundOptions {
+                        form_factor,
+                        ..Default::default()
+                    },
+                    |state| {
+                        add(home(state), "t", table(&[["", ""], ["", ""]]));
+                        add(home(state), "after", paragraph("After table"));
+                    },
+                );
+                let (x, y) = cell_center(&session, 0, 0);
+                if form_factor == FormFactor::Phone {
+                    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                        session
+                            .headless
+                            .dispatch_input(PlatformInput::Touch(TouchEvent {
+                                id: TouchId(1),
+                                phase,
+                                position: point(px(x), px(y)),
+                                predicted_position: None,
+                                force: None,
+                            }));
+                        session.frame();
+                    }
+                } else {
+                    session.press(x, y, 1);
+                    session.release(x, y);
+                }
+                for key in keys {
+                    match *key {
+                        "a" | "b" | "z" => session.type_text(key),
+                        _ => session.key(key),
+                    }
+                }
+                let note = session.node("n").unwrap();
+                let ids: Vec<_> = note
+                    .children
+                    .iter()
+                    .map(|block| block.id.as_str())
+                    .collect();
+                assert_eq!(ids, ["t", "after"], "{form_factor:?} {keys:?}");
+                let grid = table_data(&session);
+                assert_table_grid(&grid, &[&first_row, &["", ""]]);
+                session.view(|v, _| {
+                    let cell = v.active_table_cell().expect("cell focus after Escape");
+                    assert_eq!(cell.row_id, grid.rows[0].row_id);
+                    assert_eq!(cell.column_id, grid.columns[column].column_id);
+                    assert_eq!(cell.input.selection, caret..caret);
+                    assert!(!v.has_table_area());
+                    assert!(v.editor.block_selection.is_empty());
+                });
+                let frame = session.settle();
+                assert!(frame.elements.contains_key("page.table_cell_caret"));
+                assert!(!frame.elements.contains_key("overlay.format_toolbar"));
+            }
+        }
+    }
+
+    #[test]
+    fn table_cell_escape_reaches_active_note_find_and_host() {
+        use crate::PlaygroundMode::{Edgeless, Page};
+        use ui::{KeyDownEvent, Keystroke};
+
+        #[derive(Clone, Copy, Debug)]
+        enum Target {
+            ActiveNote,
+            PageFind,
+            Host,
+        }
+
+        let key_event = |key| KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        for target in [Target::ActiveNote, Target::PageFind, Target::Host] {
+            let mode = if matches!(target, Target::ActiveNote) {
+                Edgeless
+            } else {
+                Page
+            };
+            let session = open_page(
+                800,
+                PlaygroundOptions {
+                    mode,
+                    ..Default::default()
+                },
+                |state| add(home(state), "t", table(&[["", ""], ["", ""]])),
+            );
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, cx| match target {
+                        Target::ActiveNote => {
+                            assert!(v.edgeless_begin_inline_edit("n", w, cx));
+                        }
+                        Target::PageFind => {
+                            assert!(v.page_find_key(&key_event("ctrl-f"), w, cx));
+                        }
+                        Target::Host => {}
+                    })
+                    .unwrap();
+            });
+            session.settle();
+            let (x, y) = if mode == Edgeless {
+                session.view(|v, _| {
+                    let (layout, transform) = v.active_note_table_target().unwrap();
+                    let block = layout.block("t").unwrap();
+                    let cell = &block.body.table_cells[0];
+                    let rect = transform.rect_to_screen(&cell.rect.translated(block.x, block.y));
+                    (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+                })
+            } else {
+                cell_center(&session, 0, 0)
+            };
+            session.press(x, y, 1);
+            session.release(x, y);
+            session.type_text("a");
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, cx| {
+                        assert!(v.editor_input_is_focused(w), "{target:?}");
+                        assert!(v.active_table_cell().is_some(), "{target:?}");
+                        assert_eq!(v.page_find.is_some(), matches!(target, Target::PageFind));
+                        if matches!(target, Target::Host) {
+                            assert!(!v.dismiss_transient_on_escape(&key_event("escape"), w, cx));
+                        }
+                    })
+                    .unwrap();
+            });
+            if !matches!(target, Target::Host) {
+                session.key("escape");
+            }
+            let grid = table_data(&session);
+            assert_table_grid(&grid, &[&["a", ""], &["", ""]]);
+            session.view(|v, _| {
+                assert!(v.page_find.is_none(), "{target:?}");
+                assert!(
+                    v.edgeless.authoring.editing_spatial_block().is_none(),
+                    "{target:?}: Escape must exit the note edit"
+                );
+                if matches!(target, Target::ActiveNote) {
+                    assert!(v.active_table_cell().is_none());
+                } else {
+                    let cell = v.active_table_cell().expect("cell focus after Escape");
+                    assert_eq!(cell.row_id, grid.rows[0].row_id);
+                    assert_eq!(cell.column_id, grid.columns[0].column_id);
+                    assert_eq!(cell.input.selection, 1..1);
+                }
+                assert!(v.editor.block_selection.is_empty(), "{target:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn table_escape_and_backspace_preserve_read_only_cells_and_dismiss_drag_area() {
+        for readonly in [false, true] {
+            let session = open_page(
+                800,
+                PlaygroundOptions {
+                    page_readonly: readonly,
+                    ..Default::default()
+                },
+                |state| {
+                    add(home(state), "t", table(&[["a", "b"], ["c", "d"]]));
+                    add(home(state), "after", paragraph("After table"));
+                },
+            );
+            let first = cell_center(&session, 0, 0);
+            let last = cell_center(&session, 1, 1);
+            let before = session.written();
+            if readonly {
+                session.press(first.0, first.1, 1);
+                session.release(first.0, first.1);
+                session.key("escape");
+                session.key("backspace");
+                session.type_text("z");
+                assert!(session.view(|v, _| v.active_table_cell().is_some()));
+            }
+            select_table_area_by_drag(&session, first, last);
+            assert!(session.view(|v, _| v.has_table_area()));
+            session.key("escape");
+            session.key("backspace");
+            assert!(session.view(|v, _| {
+                v.active_table_cell().is_none() && v.editor.block_selection.is_empty()
+            }));
+            assert_eq!(session.written(), before);
+        }
+    }
+
+    #[test]
     fn table_area_pointer_and_keyboard_select_copy_cut_and_clear() {
         let session = open_page(720, PlaygroundOptions::default(), |state| {
             add(home(state), "t", table(&[["A", "B"], ["C", "D"]]));
