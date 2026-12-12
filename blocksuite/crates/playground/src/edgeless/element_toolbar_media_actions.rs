@@ -19,7 +19,7 @@ use crate::{
     room_client::RoomCommand,
 };
 
-use super::{EdgelessElementAction, SpatialItemInfo, SpatialItemKind, prop_f32};
+use super::{DocCanvasView, EdgelessElementAction, SpatialItemInfo, SpatialItemKind, prop_f32};
 
 /// Host and interaction state for the Edgeless view.
 #[derive(Default)]
@@ -27,6 +27,8 @@ pub(crate) struct EdgelessHostRuntime {
     pub(crate) inside_peek: bool,
     pub(crate) quick_connect_hover_timer: Option<ui::Task<()>>,
     pub(crate) quick_connect_hover_gen: u64,
+    pub(crate) doc_canvas_view: DocCanvasView,
+    pub(crate) on_doc_canvas_view_change: Option<super::DocCanvasViewFn>,
 }
 
 /// Caption of a captioned canvas block, empty when it has none.
@@ -330,22 +332,19 @@ impl PlaygroundView {
                     self.did_edgeless_doc_commit(c, cx);
                 }
             }
-            BlockContent::EmbedLinkedDoc { page_id, .. } => {
-                let spec = BlockSpec::EmbedSyncedDoc {
-                    page_id: page_id.clone(),
-                    caption: caption_of(node),
+            // BlockSuite `convertToEmbed` and `convertToCard`: a card of the style size at any
+            // scale. The view that the switch wrote becomes the canvas card view.
+            BlockContent::EmbedLinkedDoc { page_id, .. }
+            | BlockContent::EmbedSyncedDoc { page_id, .. } => {
+                let view = match node.content {
+                    BlockContent::EmbedLinkedDoc { .. } => DocCanvasView::Synced,
+                    _ => DocCanvasView::Linked,
                 };
-                let frame = standard_frame(single, node, "syncedDoc");
-                self.replace_canvas_media_block(snapshot, node, spec, frame, None, now_ms, cx);
-            }
-            BlockContent::EmbedSyncedDoc { page_id, .. } => {
-                let spec = BlockSpec::EmbedLinkedDoc {
-                    page_id: page_id.clone(),
-                    style: "horizontal".to_string(),
-                    caption: caption_of(node),
-                };
-                let frame = standard_frame(single, node, "horizontal");
-                self.replace_canvas_media_block(snapshot, node, spec, frame, None, now_ms, cx);
+                let (spec, (w, h)) = view.card(page_id);
+                let frame = [single.rect.x, single.rect.y, w, h].map(f64::from);
+                if self.replace_canvas_media_block(snapshot, node, spec, frame, None, now_ms, cx) {
+                    self.prefer_doc_canvas_view(view, cx);
+                }
             }
             BlockContent::Bookmark {
                 url,
@@ -386,8 +385,9 @@ impl PlaygroundView {
         }
     }
 
-    /// Replace a canvas block by `spec` at `frame` in one undo step, keeping its z-index,
-    /// rotation, scale, caption, and linked-doc `params`, and select the new block.
+    /// Replace a canvas block by `spec` at `frame` in one undo step, keeping its z-index, caption,
+    /// and linked-doc `params`, and its rotation and scale unless `spec` is a document card,
+    /// select the new block, and return whether the document changed.
     #[allow(clippy::too_many_arguments)]
     fn replace_canvas_media_block(
         &mut self,
@@ -398,9 +398,9 @@ impl PlaygroundView {
         style: Option<&str>,
         now_ms: u64,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(parent_id) = find_parent_block_id(snapshot, &node.id) else {
-            return;
+            return false;
         };
         let old_id = node.id.clone();
         let fresh_id = self.fresh_block_id();
@@ -411,8 +411,15 @@ impl PlaygroundView {
             .unwrap_or("a0")
             .to_string();
         let caption = caption_of(node);
-        let carried: Vec<(&str, SessionValue)> = ["prop:rotate", "prop:scale", "prop:params"]
-            .into_iter()
+        // A new document card takes only the reference of the old one: BlockSuite
+        // `cloneReferenceInfoWithoutAliases` keeps `pageId` and `params`.
+        let keys: &[&str] = match &spec {
+            BlockSpec::EmbedLinkedDoc { .. } | BlockSpec::EmbedSyncedDoc { .. } => &["prop:params"],
+            _ => &["prop:rotate", "prop:scale", "prop:params"],
+        };
+        let carried: Vec<(&str, SessionValue)> = keys
+            .iter()
+            .copied()
             .filter_map(|key| Some((key, json_to_session_value(node.props.get(key)?))))
             .chain(style.map(|s| ("prop:style", SessionValue::Any(Any::String(s.to_string())))))
             .collect();
@@ -434,11 +441,13 @@ impl PlaygroundView {
             .ok()
             .flatten()
         });
-        if let Some(c) = commit {
-            self.did_edgeless_doc_commit(c, cx);
-            self.edgeless.authoring.selection.clear();
-            self.edgeless.authoring.selection.insert(fresh_id);
-        }
+        let Some(c) = commit else {
+            return false;
+        };
+        self.did_edgeless_doc_commit(c, cx);
+        self.edgeless.authoring.selection.clear();
+        self.edgeless.authoring.selection.insert(fresh_id);
+        true
     }
 
     fn apply_edgeless_media_reload(

@@ -129,6 +129,11 @@ pub const CARD_BLOCK_MARGIN: f32 = 18.0;
 /// Height of a horizontal bookmark card.
 pub const BOOKMARK_HEIGHT: f32 = 116.0;
 
+/// `EMBED_CARD_WIDTH.vertical` × `EMBED_CARD_HEIGHT.vertical`.
+pub const EMBED_CARD_VERTICAL: (f32, f32) = (364.0, 390.0);
+/// `EMBED_CARD_WIDTH.syncedDoc` × `EMBED_CARD_HEIGHT.syncedDoc`.
+pub const EMBED_CARD_SYNCED_DOC: (f32, f32) = (800.0, 455.0);
+
 /// Canvas size `(width, height)` of an embed card by its `prop:style`, as BlockSuite's
 /// `EMBED_CARD_WIDTH` / `EMBED_CARD_HEIGHT` define it.
 pub fn embed_card_size(style: &str) -> Option<(f32, f32)> {
@@ -136,11 +141,11 @@ pub fn embed_card_size(style: &str) -> Option<(f32, f32)> {
         "horizontal" => (752.0, BOOKMARK_HEIGHT),
         "list" => (752.0, 46.0),
         "horizontalThin" => (752.0, 80.0),
-        "vertical" => (364.0, 390.0),
+        "vertical" => EMBED_CARD_VERTICAL,
         "cube" => (170.0, 114.0),
         "cubeThick" => (170.0, 132.0),
         "video" | "figma" | "html" => (752.0, 544.0),
-        "syncedDoc" => (800.0, 792.0),
+        "syncedDoc" => EMBED_CARD_SYNCED_DOC,
         _ => return None,
     })
 }

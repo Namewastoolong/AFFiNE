@@ -582,7 +582,7 @@ fn edgeless_stored_card_scale_writes_preset_and_custom_geometry() {
 }
 
 #[test]
-fn edgeless_stored_card_scale_leaves_invalid_legacy_cards_visible_and_untouched() {
+fn invalid_legacy_card_scales_stay_untouched_and_embed_view_writes_a_default_scale() {
     use blocksuite_playground_doc::read::{BlockContent, ExternalEmbedKind};
 
     const ID: &str = "card";
@@ -600,12 +600,16 @@ fn edgeless_stored_card_scale_leaves_invalid_legacy_cards_visible_and_untouched(
         style: "vertical".into(),
         caption: String::new(),
     };
+    // A card that stays keeps its invalid scale and offers no Scale. `Embed view` of a linked
+    // card writes a new synced card at 800 × 455 with the default scale, as BlockSuite
+    // `convertToEmbed` does.
     for (spec, old_scale, convert) in [
         (iframe.clone(), 0.0, false),
         (iframe.clone(), -0.05, false),
         (iframe, 1e300, false),
         (linked, 1e300, true),
     ] {
+        let scale = if convert { 1.0 } else { old_scale };
         let (platform, app, win, hw) =
             open_card(ID, spec, old_scale, [240.125, 220.625, 364.0, 390.0]);
         if convert {
@@ -622,7 +626,11 @@ fn edgeless_stored_card_scale_leaves_invalid_legacy_cards_visible_and_untouched(
             );
         }
         let rendered = frame(&app, win, &hw);
-        assert!(!rendered.elements.contains_key(SCALE), "{old_scale:e}");
+        assert_eq!(
+            rendered.elements.contains_key(SCALE),
+            convert,
+            "{old_scale:e}"
+        );
         app.update(|cx| {
             win.update(cx, |v, _, cx| {
                 let selected = v.edgeless.authoring.single_selected().unwrap();
@@ -637,9 +645,15 @@ fn edgeless_stored_card_scale_leaves_invalid_legacy_cards_visible_and_untouched(
                 if convert {
                     assert_ne!(id, ID);
                     assert!(matches!(block.content, BlockContent::EmbedSyncedDoc { .. }));
+                    let frame = block.props["prop:xywh"].as_str().unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<[f64; 4]>(frame).unwrap(),
+                        // `format_xywh` keeps two decimals.
+                        [240.13, 220.63, 800.0, 455.0]
+                    );
                 }
                 let props = block.props.clone();
-                assert_eq!(props["prop:scale"].as_f64(), Some(old_scale));
+                assert_eq!(props["prop:scale"].as_f64(), Some(scale));
                 let commits = v.local_commits();
                 v.apply_edgeless_element_action(EdgelessElementAction::MediaSetScale(1.0), cx);
                 assert_eq!(v.local_commits(), commits);
