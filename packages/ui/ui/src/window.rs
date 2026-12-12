@@ -2484,10 +2484,9 @@ impl Window {
             return;
         }
 
-        if self.focus.is_some() {
+        if self.focus.take().is_some() {
             self.focus_generation = self.focus_generation.wrapping_add(1);
         }
-        self.focus = None;
         self.refresh();
     }
 
@@ -3311,6 +3310,7 @@ impl Window {
     /// Produces a new frame and assigns it to `rendered_frame`. To actually show
     /// the contents of the new [`Scene`], use [`Self::present`].
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        let mut focus_at_draw = self.focus;
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
 
@@ -3362,24 +3362,19 @@ impl Window {
         self.next_frame.scene.nearest_image_sampling = !self.image_antialiasing;
 
         // Register requested input handler with the platform window.
-        // Use .take() instead of .pop() to preserve Vec length, so that cached
-        // paint_range indices remain valid for reuse_paint on the next frame.
-        // Search backwards to find the last Some entry, since reuse_paint may
-        // have copied None slots from the previous frame. (Fixes #50456)
-        let focused_text_input = if let Some(mut input_handler) = self
+        // Search backwards, skip copied None slots, and take only the match to keep the indices (#50456).
+        let mut focused_text_input = None;
+        if let Some(mut handler) = self
             .next_frame
             .input_handlers
             .iter_mut()
             .rev()
-            .find_map(|h| h.take())
+            .find_map(|slot| slot.take_if(|handler| handler.focus_id() == self.focus))
         {
-            let accepts_text_input = input_handler.accepts_text_input(self, cx);
-            crate::fast::retained::note_installed_input_handler(self, &input_handler);
-            self.platform_window.set_input_handler(input_handler);
-            self.focus.filter(|_| accepts_text_input)
-        } else {
-            None
-        };
+            focused_text_input = self.focus.filter(|_| handler.accepts_text_input(self, cx));
+            crate::fast::retained::note_installed_input_handler(self, &handler);
+            self.platform_window.set_input_handler(handler);
+        }
         self.apply_text_input_configuration(cx);
         let previous = mem::replace(&mut self.focused_text_input, focused_text_input);
         if previous.is_some() != focused_text_input.is_some() {
@@ -3422,11 +3417,12 @@ impl Window {
                     .clone()
                     .retain(|listener| listener(self, cx));
                 self.focus_lost_path = SmallVec::new();
-                // The focus-lost fallback (e.g. a workspace refocusing itself) may target
-                // an element that isn't part of the element tree, in which case scheduling
-                // a redraw below would dispatch focus-lost again, looping forever. Only
-                // track focus movement caused by the focus listeners.
-                focus_before_listeners = self.focus;
+                // A focus-lost handler can move focus outside the tree. Redrawing for
+                // that move can dispatch focus-lost in a loop. If the handler leaves
+                // focus unchanged, keep the redraw for a focus change during paint.
+                if self.focus != focus_before_listeners {
+                    (focus_before_listeners, focus_at_draw) = (self.focus, self.focus);
+                }
             }
 
             let event = WindowFocusEvent {
@@ -3451,11 +3447,10 @@ impl Window {
         self.reset_cursor_style(cx);
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
-        // Focus listeners may move focus (e.g. a dock forwarding focus to its active
-        // panel). `Window::focus` suppresses `refresh` while a draw is in progress, so
-        // schedule another frame here to render the new focus state and dispatch the
-        // resulting focus events.
-        if self.focus != focus_before_listeners {
+        // Focus can change while drawing or in a focus listener. Draw again for the new focus.
+        // If focus changes after both inputs paint, the platform can get FocusLost in this frame
+        // and FocusGained in the next frame.
+        if self.focus != focus_before_listeners || self.focus != focus_at_draw {
             self.refresh();
         }
         self.last_touch_gestures.clear();

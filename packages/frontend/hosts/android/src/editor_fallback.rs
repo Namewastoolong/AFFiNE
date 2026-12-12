@@ -40,7 +40,7 @@ pub(crate) struct AndroidDispatcher {
     waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     wake_notified: AtomicBool,
     #[cfg(test)]
-    test_clock_offset: Mutex<Duration>,
+    test_clock: Mutex<Option<ui::scheduler::Instant>>,
 }
 
 impl AndroidDispatcher {
@@ -74,7 +74,7 @@ impl AndroidDispatcher {
             waker: Mutex::new(None),
             wake_notified: AtomicBool::new(false),
             #[cfg(test)]
-            test_clock_offset: Mutex::new(Duration::ZERO),
+            test_clock: Mutex::new(None),
         }
     }
 
@@ -106,11 +106,10 @@ impl AndroidDispatcher {
     fn current_instant(&self) -> ui::scheduler::Instant {
         #[cfg(test)]
         {
-            let offset = *self
-                .test_clock_offset
+            self.test_clock
                 .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            ui::clock_now() + offset
+                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(ui::clock_now)
         }
         #[cfg(not(test))]
         {
@@ -120,11 +119,8 @@ impl AndroidDispatcher {
 
     #[cfg(test)]
     pub(crate) fn advance_test_clock(&self, delta: Duration) {
-        let mut offset = self
-            .test_clock_offset
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *offset += delta;
+        let mut clock = self.test_clock.lock().unwrap_or_else(|e| e.into_inner());
+        *clock = Some(clock.unwrap_or_else(ui::clock_now) + delta);
     }
 
     /// Runs all queued tasks and timers due at `current_instant()`, returning the

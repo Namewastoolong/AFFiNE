@@ -309,8 +309,8 @@ impl AndroidEditorRuntime {
     }
 
     /// `Some(true)` when a shell field or a contributed field with an input handler has focus,
-    /// `Some(false)` when a sheet covers the shell without one, and `None` when the shell takes
-    /// no part in text input.
+    /// `Some(false)` when a sheet captures input without a field, and `None` when the shell
+    /// takes no part in text input.
     fn shell_text_focus(&self) -> Option<bool> {
         let shell = self.root.shell()?;
         self.app
@@ -320,6 +320,7 @@ impl AndroidEditorRuntime {
                         && s.search_focus.is_focused(window))
                     .then_some(true),
                     // Focus on the overlay wrapper or on a control has no input handler.
+                    MobileSheet::Contributed if !s.state.active_sheet_captures_input() => None,
                     MobileSheet::Contributed => Some(
                         self.window
                             .state
@@ -2573,7 +2574,7 @@ mod tests {
     }
 
     #[test]
-    fn contributed_sheet_child_input_receives_text_ime_and_keys_while_non_text_sheets_block() {
+    fn contributed_overlays_route_text_and_restore_editor_input() {
         use std::{cell::RefCell, ops::Range, rc::Rc};
 
         use affine_mobile::contributions::{
@@ -2591,6 +2592,7 @@ mod tests {
             text: Rc<RefCell<String>>,
             marked: Rc<RefCell<Option<Range<usize>>>>,
             key_downs: Rc<RefCell<Vec<String>>>,
+            alternate: Option<ui::Entity<Self>>,
         }
 
         impl EntityInputHandler for ChildInputView {
@@ -2736,7 +2738,11 @@ mod tests {
                         .absolute()
                         .inset_0(),
                     );
-                div().w_full().child(input).child(control)
+                div()
+                    .w_full()
+                    .child(input)
+                    .child(control)
+                    .children(self.alternate.iter().cloned())
             }
         }
 
@@ -2750,6 +2756,7 @@ mod tests {
         thread_local! {
             static SHEETS: RefCell<Option<SheetHandle>> = const { RefCell::new(None) };
             static CHILD_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+            static ALTERNATE_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
             static CHILD_CONTROL_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
             static CHILD_TEXT: RefCell<Rc<RefCell<String>>> = RefCell::new(Rc::new(RefCell::new(String::new())));
             static CHILD_KEYS: RefCell<Rc<RefCell<Vec<String>>>> = RefCell::new(Rc::new(RefCell::new(Vec::new())));
@@ -2773,7 +2780,21 @@ mod tests {
                     takes_text: true,
                     presentation,
                     visible: None,
-                    build: Rc::new(|_, _, cx| {
+                    build: Rc::new(move |_, _, cx| {
+                        let alternate = (id == "contrib.text.dock").then(|| {
+                            cx.new(|cx| {
+                                let focus = cx.focus_handle();
+                                ALTERNATE_FOCUS.with(|c| *c.borrow_mut() = Some(focus.clone()));
+                                ChildInputView {
+                                    focus,
+                                    control: cx.focus_handle(),
+                                    text: Rc::default(),
+                                    marked: Rc::default(),
+                                    key_downs: Rc::default(),
+                                    alternate: None,
+                                }
+                            })
+                        });
                         let text = CHILD_TEXT.with(|c| c.borrow().clone());
                         let key_downs = CHILD_KEYS.with(|c| c.borrow().clone());
                         let view = cx.new(|cx| {
@@ -2787,6 +2808,7 @@ mod tests {
                                 text,
                                 marked: Rc::new(RefCell::new(None)),
                                 key_downs,
+                                alternate,
                             }
                         });
                         view.into()
@@ -2909,42 +2931,55 @@ mod tests {
             assert_eq!(rt.utf16_text(), page_before, "{sheet_id} closed");
         }
 
-        // An overlay that closes while its field holds the focus gives it straight to the page
-        // editor. The host gets a content change and a new IME target (no page editor owns the
-        // input while a sheet is open), so the input connection restarts once and the IME drops
-        // the text and composition of the field.
-        assert!(
-            rt.app
-                .update(|cx| sheets.open_bottom_sheet("contrib.text.sheet", cx))
-        );
-        let _ = rt.render_frame();
-        let child_focus = CHILD_FOCUS
-            .with(|c| c.borrow().clone())
-            .expect("child focus");
+        // Keep the animated close on its first frame. The page owns input on that frame.
+        rt.dispatcher.advance_test_clock(std::time::Duration::ZERO);
         let shell = rt.root.shell().expect("shell");
-        let _ = rt
-            .app
-            .update(|cx| shell.update(cx, |_, window, cx| window.focus(&child_focus, cx)));
-        let _ = rt.render_frame();
-        assert!(rt.shell_search_focused());
-        let field_target = rt.focused_block_hash();
-        // Composition in the same input keeps the IME target.
-        rt.set_composing_text_utf16(&units("ni"), 1);
-        let _ = rt.render_frame();
-        assert_eq!(rt.focused_block_hash(), field_target);
-        let seq = rt.text_input_change_seq();
-        rt.window.state.borrow_mut().last_text_input_change = None;
-        assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
-        let _ = rt.render_frame();
-        assert!(!rt.shell_blocks_text_input() && rt.wants_software_keyboard());
-        assert!(rt.text_input_change_seq() > seq);
-        assert_eq!(
-            rt.window.state.borrow().last_text_input_change,
-            Some(ui::TextInputStateChange::ContentChanged)
-        );
-        assert_ne!(rt.focused_block_hash(), field_target);
-        assert_eq!(rt.composing_range(), None);
-        assert_eq!(rt.utf16_text(), page_before);
+        for (sheet_id, closes_with_animation) in [
+            ("contrib.text.sheet", true),
+            ("contrib.text.full", false),
+            ("contrib.text.dock", true),
+        ] {
+            assert!(rt.app.update(|cx| sheets.open_bottom_sheet(sheet_id, cx)));
+            let _ = rt.render_frame();
+            rt.dispatcher
+                .advance_test_clock(std::time::Duration::from_secs(1));
+            let child_focus = CHILD_FOCUS
+                .with(|c| c.borrow().clone())
+                .expect("child focus");
+            let _ = rt
+                .app
+                .update(|cx| shell.update(cx, |_, window, cx| window.focus(&child_focus, cx)));
+            let _ = rt.render_frame();
+            assert!(rt.shell_search_focused(), "{sheet_id}");
+            let field_target = rt.ime_target_hash();
+            // Composition in the same input keeps the IME target.
+            rt.set_composing_text_utf16(&units("ni"), 1);
+            let _ = rt.render_frame();
+            assert!(rt.composing_range().is_some(), "{sheet_id}");
+            assert_eq!(rt.ime_target_hash(), field_target, "{sheet_id}");
+            let seq = rt.text_input_change_seq();
+            rt.window.state.borrow_mut().last_text_input_change = None;
+            assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
+            let _ = rt.render_frame();
+            assert!(
+                !rt.shell_blocks_text_input() && rt.wants_software_keyboard(),
+                "{sheet_id}"
+            );
+            assert!(rt.text_input_change_seq() > seq, "{sheet_id}");
+            assert_eq!(
+                rt.window.state.borrow().last_text_input_change,
+                Some(ui::TextInputStateChange::ContentChanged),
+                "{sheet_id}"
+            );
+            assert_ne!(rt.ime_target_hash(), field_target, "{sheet_id}");
+            let closing = rt
+                .app
+                .update(|cx| shell.read_with(cx, |s, _| s.state.closing_sheet))
+                .expect("closing sheet");
+            assert_eq!(closing.is_some(), closes_with_animation, "{sheet_id}");
+            assert_eq!(rt.composing_range(), None, "{sheet_id}");
+            assert_eq!(rt.utf16_text(), page_before, "{sheet_id}");
+        }
 
         // Ordinary contributed sheets without text input still block text input.
         assert!(
@@ -2961,5 +2996,63 @@ mod tests {
         // Underlying page prose stayed untouched across every overlay.
         focus_page_text(&mut rt);
         assert_eq!(rt.utf16_text(), page_before);
+
+        let page_block = rt.focused_block_hash();
+        assert_ne!(page_block, 0);
+        assert!(
+            rt.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.text.dock", cx))
+        );
+        let _ = rt.render_frame();
+        let primary = CHILD_FOCUS
+            .with(|c| c.borrow().clone())
+            .expect("child focus");
+        let alternate = ALTERNATE_FOCUS
+            .with(|c| c.borrow().clone())
+            .expect("alternate focus");
+        let focus_field = |rt: &mut AndroidEditorRuntime, focus: &FocusHandle| {
+            rt.app
+                .update(|cx| shell.update(cx, |_, window, cx| window.focus(focus, cx)))
+                .expect("focus field");
+            let _ = rt.render_frame();
+            assert!(rt.shell_search_focused() && rt.wants_software_keyboard());
+        };
+
+        // The block hash and keyboard visibility stay the same as focus moves between the fields.
+        focus_field(&mut rt, &primary);
+        let first = rt.ime_target_hash();
+        let field_block = rt.focused_block_hash();
+        focus_field(&mut rt, &alternate);
+        let second = rt.ime_target_hash();
+        assert_eq!(rt.focused_block_hash(), field_block);
+        assert_ne!(
+            first, second,
+            "switching fields changes the IME target on the same block"
+        );
+        rt.set_composing_text_utf16(&units("ni"), 1);
+        assert_eq!(rt.composing_range(), Some((0, 2)));
+        assert_eq!(rt.ime_target_hash(), second);
+
+        let passive = ContributedPresentation::BottomDock {
+            captures_input: false,
+        };
+        assert!(rt.app.update(|cx| sheets.set_presentation(passive, cx)));
+        let _ = rt.render_frame();
+        assert_eq!(
+            rt.app.update(|cx| sheets.active_presentation(cx)),
+            Some(passive)
+        );
+        assert!(!rt.shell_search_focused() && !rt.shell_blocks_text_input());
+        assert!(rt.wants_software_keyboard());
+        assert_eq!(rt.focused_block_hash(), page_block);
+        assert_ne!(rt.ime_target_hash(), second);
+        assert_eq!(rt.composing_range(), None);
+        assert_eq!(rt.utf16_text(), page_before);
+        let (start, end) = rt.selection_range();
+        rt.commit_text_utf16(&units("PAGE"), 1);
+        let mut expected = page_before;
+        expected.splice(start..end, units("PAGE"));
+        assert_eq!(rt.utf16_text(), expected);
+        assert_eq!(active_sheet(&rt), Some(MobileSheet::None));
     }
 }

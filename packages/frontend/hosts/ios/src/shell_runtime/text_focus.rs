@@ -16,8 +16,8 @@ impl IosEditorRuntime {
     }
 
     /// `Some(true)` when a shell field or a contributed field with an input handler has focus,
-    /// `Some(false)` when a sheet covers the shell without one, and `None` when the shell takes
-    /// no part in text input.
+    /// `Some(false)` when a sheet captures input without a field, and `None` when the shell
+    /// takes no part in text input.
     fn shell_text_focus(&self) -> Option<bool> {
         let shell = self.root.shell()?;
         self.app
@@ -27,6 +27,7 @@ impl IosEditorRuntime {
                         && s.search_focus.is_focused(window))
                     .then_some(true),
                     // The sheet claims focus before a field registers its input handler.
+                    MobileSheet::Contributed if !s.state.active_sheet_captures_input() => None,
                     MobileSheet::Contributed => Some(
                         self.window
                             .state

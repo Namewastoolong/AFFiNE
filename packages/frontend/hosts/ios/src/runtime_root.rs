@@ -5,7 +5,7 @@
 //! shell's embedded editor while the shell shows a `Page` route.
 
 use affine_mobile::host_sync_bridge::HostSyncBridge;
-use affine_mobile::{InMemoryPlatformAccessibility, MobileRoute, MobileSheet, MobileShellView};
+use affine_mobile::{InMemoryPlatformAccessibility, MobileRoute, MobileShellView};
 use anyhow::Context as _;
 use playground::PlaygroundView;
 use ui::{
@@ -34,15 +34,15 @@ impl RuntimeRoot {
         }
     }
 
-    /// The root editor, or the shell's embedded editor while the `Page` route is shown with
-    /// no sheet above it.
+    /// The root editor, or the shell's embedded editor while the `Page` route shows
+    /// without a sheet that captures input.
     pub(crate) fn editor(self, cx: &App) -> Option<Entity<PlaygroundView>> {
         match self {
             Self::Editor(handle) => handle.entity(cx).ok(),
             Self::Shell(handle) => {
                 let shell = handle.read(cx).ok()?;
                 if !matches!(shell.state.route, MobileRoute::Page(_))
-                    || shell.state.active_sheet != MobileSheet::None
+                    || shell.state.active_sheet_captures_input()
                 {
                     return None;
                 }

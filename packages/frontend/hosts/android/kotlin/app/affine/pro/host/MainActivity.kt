@@ -460,6 +460,7 @@ object NativeBridge {
   ): Boolean
   external fun nativeGetTextInputChangeSeq(handle: Long): Long
   external fun nativeGetFocusedBlockHash(handle: Long): Long
+  external fun nativeGetImeTargetHash(handle: Long): Long
   external fun nativeWantsSoftwareKeyboard(handle: Long): Boolean
   external fun nativeTakeSoftwareKeyboardRequest(handle: Long): Boolean
   external fun nativeWantsCodeInput(handle: Long): Boolean
@@ -1642,9 +1643,9 @@ internal enum class ImeSync { NONE, RESTART, UPDATE_SELECTION }
 
 /**
  * Decides the input method update after an editor change, or `null` when nothing changed.
- * A new IME target (another focused block, or the page editor that takes the input back from a
- * shell field) restarts the input connection once, so the IME drops the text, the composition,
- * and the corrections of the old target. Other text changes only update the selection.
+ * A new IME target (another block or text field) restarts the input connection once.
+ * The IME drops the text, composition, and corrections of the old target.
+ * Other text changes only update the selection.
  */
 internal fun imeSyncAction(
   seqChanged: Boolean,
@@ -3249,7 +3250,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   private lateinit var documentBufferController: HostDocumentBufferController
   private var autofillController: AndroidAutofillController? = null
   private var lastImeChangeSeq: Long = 0L
-  private var lastFocusedBlockHash: Long = 0L
+  private var lastImeTargetHash: Long = 0L
   private var clearColorArgb: Int = DEFAULT_SURFACE_CLEAR_COLOR_ARGB
   private val docSelectionBuf = FloatArray(24)
   private var floatingActionMode: ActionMode? = null
@@ -3432,7 +3433,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
     )
     NativeBridge.nativeLoadShowcaseDocument(nativeHandle)
     lastImeChangeSeq = NativeBridge.nativeGetTextInputChangeSeq(nativeHandle)
-    lastFocusedBlockHash = NativeBridge.nativeGetFocusedBlockHash(nativeHandle)
+    lastImeTargetHash = NativeBridge.nativeGetImeTargetHash(nativeHandle)
     clipboardAdapter = AndroidClipboardAdapter(
       getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager,
     )
@@ -4097,18 +4098,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback, Choreographer.FrameCall
   private fun syncSystemImeFromEditor() {
     if (nativeHandle == 0L || !::surfaceView.isInitialized) return
     val nextSeq = NativeBridge.nativeGetTextInputChangeSeq(nativeHandle)
-    val nextBlockHash = NativeBridge.nativeGetFocusedBlockHash(nativeHandle)
+    val nextTargetHash = NativeBridge.nativeGetImeTargetHash(nativeHandle)
     val wantsKeyboard = NativeBridge.nativeWantsSoftwareKeyboard(nativeHandle)
     val wantsCodeInput = NativeBridge.nativeWantsCodeInput(nativeHandle)
     val action = imeSyncAction(
       seqChanged = nextSeq != lastImeChangeSeq,
-      targetChanged = nextBlockHash != lastFocusedBlockHash,
+      targetChanged = nextTargetHash != lastImeTargetHash,
       wantsKeyboardChanged = wantsKeyboard != lastWantsKeyboard,
       codeModeChanged = wantsCodeInput != lastWantsCodeInput,
       wantsKeyboard = wantsKeyboard,
     ) ?: return
     lastImeChangeSeq = nextSeq
-    lastFocusedBlockHash = nextBlockHash
+    lastImeTargetHash = nextTargetHash
     lastWantsKeyboard = wantsKeyboard
     lastWantsCodeInput = wantsCodeInput
     val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return

@@ -1,6 +1,13 @@
 //! Live pure-Rust BlockSuite editor runtime for the Android thin host.
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use playground::{FormFactor, PlaygroundMode, PlaygroundOptions, PlaygroundView};
 use ui::{
@@ -505,6 +512,19 @@ impl AndroidEditorRuntime {
                 })
             })
             .unwrap_or(0)
+    }
+
+    pub(crate) fn ime_target_hash(&self) -> u64 {
+        let focus = self
+            .window
+            .state
+            .borrow()
+            .input_handler
+            .as_ref()
+            .and_then(ui::PlatformInputHandler::focus_id);
+        let mut hasher = DefaultHasher::new();
+        (self.focused_block_hash(), focus).hash(&mut hasher);
+        hasher.finish()
     }
 }
 

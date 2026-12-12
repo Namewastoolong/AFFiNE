@@ -1540,7 +1540,7 @@ mod tests {
     }
 
     #[test]
-    fn contributed_sheets_request_the_keyboard_on_tap_and_route_text_to_the_focused_input() {
+    fn contributed_overlays_route_text_and_restore_the_editor() {
         use std::{
             cell::{Cell, RefCell},
             ops::Range,
@@ -1915,65 +1915,110 @@ mod tests {
             );
         }
 
-        // An overlay that closes while its field holds the focus gives it straight to the page
-        // editor. The host gets a content change, so UIKit drops the text context, the composition,
-        // and the pending corrections of the field instead of applying them to the page.
-        assert!(
-            rt.app
-                .update(|cx| sheets.open_bottom_sheet("contrib.text.sheet", cx))
-        );
-        let _ = rt.render_frame(4.0);
-        let child_focus = CHILD_FOCUS
-            .with(|c| c.borrow().clone())
-            .expect("child focus");
         let shell = rt.root.shell().expect("shell");
-        let _ = rt
-            .app
-            .update(|cx| shell.update(cx, |_, window, cx| window.focus(&child_focus, cx)));
-        let _ = rt.render_frame(4.2);
-        assert!(rt.shell_search_focused());
-        rt.set_marked_text(
-            &"ni".encode_utf16().collect::<Vec<u16>>(),
-            AffineUtf16Range {
-                location: 0,
-                length: 0,
-            },
-        );
-        assert_eq!(rt.marked_range().length, 2);
-        rt.window
-            .state
-            .borrow_mut()
-            .pending_text_input_changes
-            .clear();
-        assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
-        let _ = rt.render_frame(4.4);
-        assert!(!rt.shell_blocks_text_input() && rt.wants_software_keyboard());
-        // The composition of the field does not reach the page.
-        assert_eq!(rt.marked_range().length, 0);
-        rt.unmark_text();
-        assert_eq!(rt.utf16_text(), page_before);
-        let changes = std::mem::take(&mut rt.window.state.borrow_mut().pending_text_input_changes);
-        assert!(
-            changes.contains(&ui::TextInputStateChange::ContentChanged)
-                && !changes.contains(&ui::TextInputStateChange::FocusLost),
-            "{changes:?}"
-        );
+        for (step, sheet_id) in [
+            "contrib.text.sheet",
+            "contrib.text.full",
+            "contrib.text.dock",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = 4.0 + step as f64;
+            assert!(rt.app.update(|cx| sheets.open_bottom_sheet(sheet_id, cx)));
+            let _ = rt.render_frame(frame);
+            rt.dispatcher
+                .advance_test_clock(std::time::Duration::from_secs(1));
+            let child_focus = CHILD_FOCUS
+                .with(|c| c.borrow().clone())
+                .expect("child focus");
+            rt.app
+                .update(|cx| shell.update(cx, |_, window, cx| window.focus(&child_focus, cx)))
+                .expect("focus field");
+            let _ = rt.render_frame(frame + 0.2);
+            assert!(rt.shell_search_focused(), "{sheet_id}");
+            rt.set_marked_text(
+                &"ni".encode_utf16().collect::<Vec<u16>>(),
+                AffineUtf16Range {
+                    location: 0,
+                    length: 0,
+                },
+            );
+            assert_eq!(rt.marked_range().length, 2, "{sheet_id}");
+            rt.window
+                .state
+                .borrow_mut()
+                .pending_text_input_changes
+                .clear();
+            assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
+            let _ = rt.render_frame(frame + 0.4);
+            assert!(
+                !rt.shell_blocks_text_input() && rt.wants_software_keyboard(),
+                "{sheet_id}",
+            );
+            assert_eq!(rt.marked_range().length, 0, "{sheet_id}");
+            rt.unmark_text();
+            assert_eq!(rt.utf16_text(), page_before, "{sheet_id}");
+            let changes =
+                std::mem::take(&mut rt.window.state.borrow_mut().pending_text_input_changes);
+            assert!(
+                changes.contains(&ui::TextInputStateChange::ContentChanged)
+                    && !changes.contains(&ui::TextInputStateChange::FocusLost),
+                "{sheet_id}: {changes:?}"
+            );
+        }
 
         // Ordinary contributed sheets without text input still block text input.
         assert!(
             rt.app
                 .update(|cx| sheets.open_bottom_sheet("contrib.plain", cx))
         );
-        let _ = rt.render_frame(5.0);
+        let _ = rt.render_frame(7.0);
         assert!(rt.shell_blocks_text_input());
         assert!(!rt.wants_software_keyboard());
         rt.insert_text(&"LEAK".encode_utf16().collect::<Vec<u16>>());
         assert!(rt.app.update(|cx| sheets.close_bottom_sheet(cx)));
-        let _ = rt.render_frame(5.5);
+        let _ = rt.render_frame(7.5);
 
         // Underlying page prose stayed untouched across every overlay.
         focus_page_text(&mut rt);
         assert_eq!(rt.utf16_text(), page_before);
+
+        assert!(
+            rt.app
+                .update(|cx| sheets.open_bottom_sheet("contrib.text.dock", cx))
+        );
+        let _ = rt.render_frame(8.0);
+        let child_focus = CHILD_FOCUS
+            .with(|c| c.borrow().clone())
+            .expect("child focus");
+        rt.app
+            .update(|cx| shell.update(cx, |_, window, cx| window.focus(&child_focus, cx)))
+            .expect("focus field");
+        let _ = rt.render_frame(8.2);
+        assert!(rt.shell_search_focused());
+        let passive = ContributedPresentation::BottomDock {
+            captures_input: false,
+        };
+        assert!(rt.app.update(|cx| sheets.set_presentation(passive, cx)));
+        let _ = rt.render_frame(8.4);
+        assert_eq!(
+            rt.app.update(|cx| sheets.active_presentation(cx)),
+            Some(passive)
+        );
+        assert!(!rt.shell_search_focused() && !rt.shell_blocks_text_input());
+        assert!(rt.wants_software_keyboard() && !rt.is_surface_readonly());
+        assert_eq!(rt.utf16_text(), page_before);
+        let selection = rt.selected_range();
+        rt.insert_text(&"PAGE".encode_utf16().collect::<Vec<u16>>());
+        let mut expected = page_before;
+        let start = selection.location as usize;
+        expected.splice(
+            start..start + selection.length as usize,
+            "PAGE".encode_utf16(),
+        );
+        assert_eq!(rt.utf16_text(), expected);
+        assert_eq!(active_sheet(&rt), Some(MobileSheet::None));
     }
 
     #[test]

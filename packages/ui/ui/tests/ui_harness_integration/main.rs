@@ -8,6 +8,8 @@ mod atlas_uv_clamp;
 #[cfg(not(target_family = "wasm"))]
 mod bidi_multiline_controls;
 #[cfg(not(target_family = "wasm"))]
+mod draw_text_input_focus;
+#[cfg(not(target_family = "wasm"))]
 mod frame_probe;
 mod hover_click_dispatch;
 #[cfg(not(target_family = "wasm"))]

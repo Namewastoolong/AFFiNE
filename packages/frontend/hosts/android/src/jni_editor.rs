@@ -199,6 +199,15 @@ pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeGetFocusedBlockHas
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeGetImeTargetHash(
+    _env: JniEnvPtr,
+    _class: JClass,
+    handle: JLong,
+) -> JLong {
+    with_editor_mut(handle, |ed| ed.ime_target_hash() as JLong).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_app_affine_pro_host_NativeBridge_nativeWantsSoftwareKeyboard(
     _env: JniEnvPtr,
     _class: JClass,
