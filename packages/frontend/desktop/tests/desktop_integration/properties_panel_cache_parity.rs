@@ -536,11 +536,11 @@ fn visibility_menu_matches_web_geometry_and_colors_for_each_selection() -> Resul
         })
         .into();
 
+        shell.click(&trigger)?;
         for selected_mode in ["always-show", "hide-when-empty"] {
-            shell.click(&trigger)?;
             let menu = shell
                 .bounds("desktop.inspector.custom.menu.edit")?
-                .context("edit menu")?;
+                .with_context(|| format!("{theme:?}: edit menu in {selected_mode}"))?;
             let menu_order = shell.menu_order(menu)?;
             let sprites = shell.collect_icon_sprites(menu_order, 20.0)?;
             let mut prefixes = Vec::new();

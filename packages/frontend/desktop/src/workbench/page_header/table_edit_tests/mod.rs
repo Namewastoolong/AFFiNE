@@ -129,6 +129,68 @@ impl Shell {
         self.frame();
     }
 
+    fn click_xy(&self, x: f32, y: f32) {
+        self.window.simulate_click(point(px(x), px(y)));
+        self.frame();
+    }
+
+    fn drag_move_xy(&self, from: (f32, f32), to: (f32, f32), steps: usize) {
+        self.window
+            .dispatch_input(PlatformInput::MouseDown(ui::MouseDownEvent {
+                button: ui::MouseButton::Left,
+                position: point(px(from.0), px(from.1)),
+                modifiers: ui::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }));
+        let steps = steps.max(2);
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            let x = from.0 + (to.0 - from.0) * t;
+            let y = from.1 + (to.1 - from.1) * t;
+            self.move_drag_xy(x, y);
+        }
+    }
+
+    fn move_drag_xy(&self, x: f32, y: f32) {
+        self.window
+            .dispatch_input(PlatformInput::MouseMove(ui::MouseMoveEvent {
+                position: point(px(x), px(y)),
+                pressed_button: Some(ui::MouseButton::Left),
+                modifiers: ui::Modifiers::default(),
+            }));
+        self.frame();
+    }
+
+    fn mouse_up_xy(&self, x: f32, y: f32) {
+        self.window
+            .dispatch_input(PlatformInput::MouseUp(ui::MouseUpEvent {
+                button: ui::MouseButton::Left,
+                position: point(px(x), px(y)),
+                modifiers: ui::Modifiers::default(),
+                click_count: 1,
+            }));
+        self.frame();
+    }
+
+    fn drag_row(&self, source_id: &str, target_id: &str, bottom_half: bool) {
+        let src = self
+            .bounds(&format!("desktop.page_header.prop.{source_id}"))
+            .unwrap_or_else(|| panic!("missing source row {source_id}"));
+        let dst = self
+            .bounds(&format!("desktop.page_header.prop.{target_id}"))
+            .unwrap_or_else(|| panic!("missing target row {target_id}"));
+        let from = (src.x + 24.0, src.y + src.height / 2.0);
+        let to_y = if bottom_half {
+            dst.y + dst.height * 0.75
+        } else {
+            dst.y + dst.height * 0.25
+        };
+        let to = (dst.x + 24.0, to_y);
+        self.drag_move_xy(from, to, 6);
+        self.mouse_up_xy(to.0, to.1);
+    }
+
     fn scroll(&self, x: f32, y: f32, dy: f32) {
         self.window
             .dispatch_input(PlatformInput::Scroll(ui::ScrollEvent {

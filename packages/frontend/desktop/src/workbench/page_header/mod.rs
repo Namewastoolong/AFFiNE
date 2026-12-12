@@ -11,6 +11,7 @@ mod journal;
 pub(crate) mod journal_title;
 mod properties_table;
 pub(crate) mod property_cells;
+mod property_reorder;
 mod property_rows;
 mod shell_ops;
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod tag_picker;
 
 use affine_i18n::Key;
 pub(crate) use property_cells::set_doc_journal_date;
+pub(crate) use property_reorder::PropertyReorderList;
 pub(crate) use property_rows::doc_date_label;
 pub(in crate::workbench) use shell_ops::render_topbar_lock_control;
 
@@ -58,6 +60,7 @@ pub(in crate::workbench) struct PropertiesTableEntry {
     state: PropertiesTableState,
     cached: Option<properties_table::CachedPropertyRows>,
     database_backlinks: Rc<RefCell<DatabaseBacklinks>>,
+    reorder: Option<PropertyReorderList>,
 }
 
 /// One host `PageSlot` paired with its `(expected_height.ceil().to_bits(), content_key)`
@@ -429,12 +432,17 @@ pub(crate) fn render_page_header_overlay(
                         shell.state.locale(),
                         &|ms| shell.local_zone.offset_minutes(ms),
                     );
-                    displayed.iter().find(|row| {
-                        row.id == *id && row.editable_name && row.is_visible(state.show_hidden)
-                    })?;
+                    displayed
+                        .iter()
+                        .find(|row| row.id == *id && row.is_visible(state.show_hidden))?;
                     rows.iter()
                         .find(|(row, _)| row.id == id.as_ref())
                         .map(|(info, _)| info.clone())
+                        .or_else(|| {
+                            crate::doc_store::DesktopDocStore::system_property_default_row(
+                                id.as_ref(),
+                            )
+                        })
                 });
             Some(create_property_menu::render_editor(
                 shell, overlay, info, viewport, palette, cx,

@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use affine_client::remote::{
-    DocumentPeer, PeerInput, PeerTransportAction, PushUpdate, RemoteResult,
+    DocumentPeer, PeerInput, PeerTransportAction, PushUpdate, RemoteError, RemoteResult,
 };
 use affine_store::{CommitReceipt, DocAddress, PeerSyncEvent, PeerSyncState};
 
@@ -11,6 +11,7 @@ pub struct MemoryDocumentPeer(Arc<Mutex<MemoryState>>);
 struct MemoryState {
     state: PeerSyncState,
     reply_missing: bool,
+    push_error: Option<RemoteError>,
     pushes: Vec<PushUpdate>,
     loads: Vec<DocAddress>,
     awareness: Vec<Vec<u8>>,
@@ -22,6 +23,7 @@ impl Default for MemoryDocumentPeer {
         Self(Arc::new(Mutex::new(MemoryState {
             state: PeerSyncState::Offline,
             reply_missing: false,
+            push_error: None,
             pushes: Vec::new(),
             loads: Vec::new(),
             awareness: Vec::new(),
@@ -32,6 +34,12 @@ impl Default for MemoryDocumentPeer {
 
 #[allow(dead_code)]
 impl MemoryDocumentPeer {
+    pub fn with_push_error(error: RemoteError) -> Self {
+        let peer = Self::default();
+        peer.0.lock().unwrap().push_error = Some(error);
+        peer
+    }
+
     pub fn with_empty_server() -> Self {
         let peer = Self::default();
         peer.0.lock().unwrap().reply_missing = true;
@@ -83,6 +91,9 @@ impl DocumentPeer for MemoryDocumentPeer {
 
     fn push(&mut self, update: PushUpdate, now_ms: i64) -> RemoteResult<()> {
         let mut state = self.0.lock().unwrap();
+        if let Some(error) = &state.push_error {
+            return Err(error.clone());
+        }
         if state.reply_missing {
             state.events.push(PeerSyncEvent::Committed {
                 receipt: CommitReceipt {

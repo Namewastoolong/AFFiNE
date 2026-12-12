@@ -186,10 +186,6 @@ pub(super) fn render(
                             return;
                         }
                         if let Some(id) = this.create_page_header_property(name, kind, cx)
-                            && matches!(
-                                kind,
-                                "text" | "number" | "checkbox" | "date" | "template" | "updatedBy"
-                            )
                             && let Some(overlay) = &mut this.page_header_overlay
                         {
                             overlay.kind = PageHeaderOverlayKind::EditProperty(id.into());
@@ -246,7 +242,6 @@ pub(super) fn render_editor(
         .absolute()
         .left(px(left))
         .top(px(top))
-        .track_focus(&focus)
         .on_key_down(cx.listener(|this, event: &ui::KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 this.close_page_header_overlay(window, cx);
@@ -283,8 +278,8 @@ fn dismiss_layer(content: AnyElement, cx: &Context<DesktopShellView>) -> AnyElem
 }
 
 impl DesktopShellView {
-    /// Add a property of type `kind` named `name` to the workspace, as `CreatePropertyMenuItems`
-    /// with `at="after"` does for custom fields and templates.
+    /// Add a property of type `kind` named `name` at the end of the workspace property list,
+    /// as `CreatePropertyMenuItems` with `at="after"` does in the page header.
     fn create_page_header_property(
         &mut self,
         name: &str,
@@ -292,14 +287,10 @@ impl DesktopShellView {
         cx: &mut Context<DesktopShellView>,
     ) -> Option<String> {
         self.sync_editors(cx);
-        let store = &mut self.state.store;
-        let created =
-            if kind != "template" && SYSTEM_PROPERTIES.iter().any(|(id, _, _)| *id == kind) {
-                store.create_workspace_property_before(name, kind)
-            } else {
-                store.create_workspace_custom_property(name, kind)
-            };
-        let id = created?;
+        let id = self
+            .state
+            .store
+            .create_workspace_custom_property(name, kind)?;
         self.flush_persistence();
         cx.notify();
         Some(id)

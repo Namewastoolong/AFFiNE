@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use affine_client::WorkspaceSession;
 use affine_i18n::Key;
 use affine_store::{directory::DocMode, workspace_db::DocCustomPropertyInfoRow};
 use ui::{AnyElement, Div, InteractiveElement, ParentElement, Styled, div, px};
@@ -33,8 +34,8 @@ pub(super) struct MetadataRow<'a> {
 }
 
 pub(super) enum RenderedRow<'a> {
-    Metadata(MetadataRow<'a>),
-    Custom(AnyElement),
+    Metadata(MetadataRow<'a>, Option<Box<Div>>),
+    Custom(&'a str, &'a str, AnyElement),
 }
 
 #[derive(Clone, Copy)]
@@ -46,8 +47,13 @@ pub(super) enum OrderedRow<'a> {
 impl OrderedRow<'_> {
     fn key(&self) -> (&str, &str) {
         match self {
-            Self::Metadata(row) => (row.index, row.id),
-            Self::Custom(row) => (row.info.index.as_deref().unwrap_or_default(), &row.info.id),
+            Self::Metadata(row) => {
+                WorkspaceSession::workspace_property_order_key(Some(row.index), row.id)
+            }
+            Self::Custom(row) => WorkspaceSession::workspace_property_order_key(
+                row.info.index.as_deref(),
+                &row.info.id,
+            ),
         }
     }
 
@@ -136,7 +142,7 @@ pub(super) fn metadata_rows<'a>(
                 kind,
                 index,
                 label: name.filter(|name| !name.is_empty()).unwrap_or(label),
-                definition: definition.filter(|_| matches!(kind, "template" | "updatedBy")),
+                definition,
                 hidden: show == Some("always-hide")
                     || show == Some("hide-when-empty") && !populated,
             })

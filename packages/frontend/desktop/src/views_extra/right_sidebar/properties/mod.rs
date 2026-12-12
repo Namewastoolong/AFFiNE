@@ -33,7 +33,10 @@ use crate::{
     settings_modal::page_width_picker,
     split_view::PaneId,
     views_extra::normalize_timestamp,
-    workbench::{DesktopShellView, page_header::doc_date_label},
+    workbench::{
+        DesktopShellView,
+        page_header::{PropertyReorderList, doc_date_label},
+    },
 };
 use focus::{PropertyFocusStop, mount_properties_focus};
 use links::{LinkSection, backlinks_height};
@@ -303,6 +306,7 @@ pub(super) struct PropertiesScrollState {
     cache: Rc<RefCell<cache::PanelCache>>,
     content_y: Rc<Cell<f32>>,
     add_tag: PropertyFocusStop,
+    reorder: PropertyReorderList,
     outgoing: LinkSection,
     backlinks: LinkSection,
     pub(super) viewport_height: Rc<Cell<Option<f32>>>,
@@ -320,6 +324,7 @@ impl PropertiesScrollState {
             cache: Rc::default(),
             content_y: Rc::default(),
             add_tag: PropertyFocusStop::new(app),
+            reorder: PropertyReorderList::new(app),
             outgoing: LinkSection::new(app),
             backlinks: LinkSection::new(app),
             viewport_height: Rc::default(),
@@ -444,7 +449,7 @@ impl RenderOnce for Properties {
         let raw_offset = scroll_read.offset;
         let tag_visible = ordered
             .iter()
-            .any(|r| matches!(r, row_order::RenderedRow::Metadata(b) if b.kind == "tags"));
+            .any(|r| matches!(r, row_order::RenderedRow::Metadata(b, _) if b.kind == "tags"));
         let state = picker.read(app);
         let input = state.input.as_ref().filter(|_| writable && tag_visible);
         if !outgoing.is_empty() {
@@ -488,13 +493,33 @@ impl RenderOnce for Properties {
         if input.is_none() {
             scroll_read.tag_list_top.set(None);
         }
+        let reorder = scroll_read.reorder.clone();
+        let wrap_reorder = |row_el: ui::AnyElement, row_id: &str, row_label: &str| {
+            if !writable {
+                return row_el;
+            }
+            let row_key =
+                self.custom_key(&target, custom_rows::ControlKey::Field(row_id, "reorder"));
+            reorder
+                .row(
+                    div().id(row_key).w_full().child(row_el),
+                    row_id,
+                    SharedString::from(row_label.to_owned()),
+                    palette.accent,
+                    ui::snap_id!("{prefix}.drop_indicator"),
+                )
+                .into_any_element()
+        };
+        let mut rows_list = div().flex().flex_col().gap(px(10.0)).w_full();
         for row in ordered {
-            let builtin = match row {
-                row_order::RenderedRow::Custom(row) => {
-                    properties = properties.child(row);
+            let (builtin, editable_name) = match row {
+                row_order::RenderedRow::Custom(id, label, row) => {
+                    rows_list = rows_list.child(wrap_reorder(row, id, label));
                     continue;
                 }
-                row_order::RenderedRow::Metadata(builtin) => builtin,
+                row_order::RenderedRow::Metadata(builtin, editable_name) => {
+                    (builtin, editable_name)
+                }
             };
             let id = builtin.id;
             let value = match builtin.kind {
@@ -551,22 +576,29 @@ impl RenderOnce for Properties {
                 }
                 _ => continue,
             };
-            properties = properties.child(
+            let prop = if let Some(name) = editable_name {
+                property_row(
+                    *name,
+                    value.p(px(CELL_PADDING)).text_color(palette.text_primary),
+                )
+            } else {
                 property(
                     custom_rows::property_type_icon(builtin.kind),
                     builtin.label,
                     value,
                     palette,
                 )
-                .snapshot(ui::snap_id!("{prefix}.builtin.{id}"), parent_snapshot),
-            );
+            }
+            .snapshot(ui::snap_id!("{prefix}.builtin.{id}"), parent_snapshot)
+            .into_any_element();
+            rows_list = rows_list.child(wrap_reorder(prop, id, builtin.label));
             if builtin.kind == "tags" {
                 if let Some(input) = input {
-                    properties =
-                        properties.child(self.tag_picker(input, &meta.tags, offset, &scroll, app));
+                    rows_list =
+                        rows_list.child(self.tag_picker(input, &meta.tags, offset, &scroll, app));
                 }
                 if state.error {
-                    properties = properties.child(
+                    rows_list = rows_list.child(
                         div()
                             .text_color(palette.danger)
                             .child(Key::ShellSurfaceTagError.t(locale)),
@@ -574,6 +606,27 @@ impl RenderOnce for Properties {
                 }
             }
         }
+        properties = properties.child(if writable {
+            let shell = self.shell.clone();
+            let target = target.clone();
+            reorder.container(rows_list, move |source, target_id, after, app| {
+                shell.update(app, |shell, cx| {
+                    if !target.is_readonly(shell)
+                        && shell.state.store.reorder_workspace_property(
+                            &target.doc,
+                            source,
+                            target_id,
+                            after,
+                        )
+                    {
+                        shell.flush_persistence();
+                        cx.notify();
+                    }
+                });
+            })
+        } else {
+            rows_list
+        });
         let backlinks_vp = scroll_read
             .viewport_height
             .get()

@@ -1,4 +1,4 @@
-//! Value cells, inline editors, checkboxes, radio pills, and tag chips for `WorkspacePropertiesTable`.
+//! Rows, value cells, and inline editors for `WorkspacePropertiesTable`.
 
 use std::rc::Rc;
 
@@ -13,10 +13,8 @@ use ui_tokens::icons;
 
 use super::{
     PageHeaderOverlayKind,
-    properties_table::{
-        CELL_PADDING, NAME_WIDTH, ROW_HEIGHT, TOGGLE_CLOSED, Table, TagChipSnapshot,
-    },
-    property_rows::{CustomKind, PropertyRow, RowValue},
+    properties_table::{CELL_PADDING, NAME_WIDTH, ROW_HEIGHT, TOGGLE_CLOSED, Table},
+    property_rows::{CustomKind, PropertyRow, RowValue, TagChipSnapshot},
 };
 use crate::{
     DesktopFlexExt,
@@ -84,8 +82,36 @@ impl LastEditor {
 }
 
 impl<'a> Table<'a> {
-    pub(super) fn property_name(&self, row: &PropertyRow) -> impl IntoElement {
-        let can_edit = !self.target.readonly && row.editable_name;
+    pub(super) fn row(&self, row: &PropertyRow) -> Stateful<Div> {
+        let el = div()
+            .id(self
+                .target
+                .keyed_element_id("page_header.prop_row", row.id.clone()))
+            .snapshot(
+                self.target.snapshot_prop(&row.id),
+                Some("desktop.workbench"),
+            )
+            .flex()
+            .items_start()
+            .gap(px(4.0))
+            .w_full()
+            .min_h(px(ROW_HEIGHT))
+            .child(self.property_name(row))
+            .child(self.value(row));
+        let Some(reorder) = &self.snapshot.reorder else {
+            return el;
+        };
+        reorder.row(
+            el,
+            &row.id,
+            row.label.clone(),
+            self.target.palette.accent,
+            self.target.snapshot("properties.drop_indicator"),
+        )
+    }
+
+    fn property_name(&self, row: &PropertyRow) -> impl IntoElement {
+        let can_edit = !self.target.readonly;
         let id = &row.id;
         let element = self
             .target
@@ -122,7 +148,7 @@ impl<'a> Table<'a> {
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
     }
 
-    pub(super) fn value(&self, row: &PropertyRow) -> AnyElement {
+    fn value(&self, row: &PropertyRow) -> AnyElement {
         let editable = !self.target.readonly;
         // As `DesktopTagsInlineEditor`, the whole value of an editable Tags row opens the picker.
         let cell = if editable && row.value == RowValue::Tags {

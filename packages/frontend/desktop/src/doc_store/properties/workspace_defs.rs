@@ -4,40 +4,7 @@ use affine_client::{ClientResult, WorkspaceSession};
 use affine_store::workspace_db::{DocCustomPropertyInfoRow, WorkspaceDb};
 use serde_json::Value as JsonValue;
 
-use super::{
-    DOC_PROPERTIES, DesktopDocStore, PROPERTY_DEFINITIONS, SYSTEM_PROPERTIES,
-    encode_property_mirror_update,
-};
-
-fn insert_system_property(
-    db: &mut WorkspaceDb,
-    id: &str,
-    show: Option<&str>,
-    delete: bool,
-) -> ClientResult<Option<Vec<u8>>> {
-    let Some(&(_, index, default)) = SYSTEM_PROPERTIES.iter().find(|(key, _, _)| *key == id) else {
-        return Ok(None);
-    };
-    let show = show.filter(|show| {
-        *show != default && matches!(*show, "always-show" | "hide-when-empty" | "always-hide")
-    });
-    if show.is_none() && !delete {
-        return Ok(None);
-    }
-    let row = DocCustomPropertyInfoRow {
-        id: id.to_owned(),
-        name: None,
-        property_type: id.to_owned(),
-        show: show.map(str::to_owned),
-        index: Some(index.to_owned()),
-        icon: None,
-        additional_data: None,
-        is_deleted: delete.then_some(true),
-    };
-    db.upsert_db_row(PROPERTY_DEFINITIONS, &row)
-        .map(Some)
-        .map_err(|err| affine_client::ClientError::Store(err.to_string()))
-}
+use super::{DOC_PROPERTIES, DesktopDocStore, PROPERTY_DEFINITIONS, encode_property_mirror_update};
 
 impl DesktopDocStore {
     #[cfg(test)]
@@ -85,6 +52,10 @@ impl DesktopDocStore {
         id
     }
 
+    pub(crate) fn system_property_default_row(id: &str) -> Option<DocCustomPropertyInfoRow> {
+        WorkspaceSession::builtin_property_definition(id)
+    }
+
     pub(crate) fn edit_custom_property(
         &mut self,
         doc_id: &str,
@@ -93,11 +64,60 @@ impl DesktopDocStore {
         show: Option<&str>,
         delete: bool,
     ) -> bool {
-        self.write_custom_property(
-            doc_id,
-            |session, now| session.edit_custom_property(id, name, show, delete, now),
-            |db| WorkspaceSession::edit_custom_property_in(db, id, name, show, delete),
-        )
+        if !self.can_edit_custom_properties(doc_id) {
+            return false;
+        }
+        self.edit_workspace_custom_property(id, name, show, delete)
+    }
+
+    pub(crate) fn reorder_workspace_property(
+        &mut self,
+        doc_id: &str,
+        source_id: &str,
+        target_id: &str,
+        after: bool,
+    ) -> bool {
+        if !self.can_edit_custom_properties(doc_id) {
+            return false;
+        }
+        let now = self.writer_now();
+        let local_sv = self
+            .directory
+            .db()
+            .db_table(PROPERTY_DEFINITIONS)
+            .and_then(|table| table.encode_state_vector_v1().ok());
+        let (changed, table_sync) = match self.with_session(now, |session| {
+            let changed = session.reorder_workspace_property(source_id, target_id, after, now)?;
+            let sync = session
+                .directory()
+                .lock_directory()
+                .db()
+                .db_table(PROPERTY_DEFINITIONS)
+                .and_then(|table| encode_property_mirror_update(table, local_sv.as_deref()));
+            Ok((changed, sync))
+        }) {
+            Some(Ok(result)) => result,
+            Some(Err(_)) => return false,
+            None => {
+                let change = WorkspaceSession::reorder_workspace_property_in(
+                    self.directory.db_mut(),
+                    source_id,
+                    target_id,
+                    after,
+                );
+                (change.is_ok_and(|diff| diff.is_some()), None)
+            }
+        };
+        if let Some(bytes) = table_sync {
+            let _ = self
+                .directory
+                .db_mut()
+                .load_db_table(PROPERTY_DEFINITIONS, &bytes);
+        }
+        if changed {
+            self.touch_meta();
+        }
+        changed
     }
 
     pub fn workspace_custom_properties(&mut self) -> Vec<DocCustomPropertyInfoRow> {
@@ -246,13 +266,6 @@ impl DesktopDocStore {
         if self.is_readonly_sqlite() {
             return false;
         }
-        let needs_system_row = |db: &WorkspaceDb| {
-            name.is_none()
-                && (show.is_some() || delete)
-                && db
-                    .db_table(PROPERTY_DEFINITIONS)
-                    .is_none_or(|table| table.get_raw_row(id).is_none())
-        };
         let now = self.writer_now();
         let local_sv = self
             .directory
@@ -260,23 +273,7 @@ impl DesktopDocStore {
             .db_table(PROPERTY_DEFINITIONS)
             .and_then(|table| table.encode_state_vector_v1().ok());
         let (changed, table_sync) = match self.with_session(now, |session| {
-            let initial = needs_system_row(session.directory().lock_directory().db());
-            let changed = if initial {
-                let diff = insert_system_property(
-                    session.directory().lock_directory().db_mut(),
-                    id,
-                    show,
-                    delete,
-                )?;
-                if let Some(diff) = diff {
-                    session.queue_doc_update(&PROPERTY_DEFINITIONS.local_doc_id(), diff, now)?;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                session.edit_custom_property(id, name, show, delete, now)?
-            };
+            let changed = session.edit_custom_property(id, name, show, delete, now)?;
             let sync = session
                 .directory()
                 .lock_directory()
@@ -288,12 +285,13 @@ impl DesktopDocStore {
             Some(Ok(result)) => result,
             Some(Err(_)) => return false,
             None => {
-                let db = self.directory.db_mut();
-                let change = if needs_system_row(db) {
-                    insert_system_property(db, id, show, delete)
-                } else {
-                    WorkspaceSession::edit_custom_property_in(db, id, name, show, delete)
-                };
+                let change = WorkspaceSession::edit_custom_property_in(
+                    self.directory.db_mut(),
+                    id,
+                    name,
+                    show,
+                    delete,
+                );
                 (change.is_ok_and(|diff| diff.is_some()), None)
             }
         };

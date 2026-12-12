@@ -10,7 +10,10 @@ use ui_tokens::{
     icons::{self, IconDef},
 };
 
+use crate::DesktopFlexExt;
+
 use super::{
+    PropertyFocusStop,
     custom_rows::{
         ControlKey, KINDS, Menu, Panel, Row, activate, close_menu, discard_menu, icon,
         property_type_icon,
@@ -25,6 +28,30 @@ const VISIBILITY: [(&str, IconDef); 3] = [
     ("always-hide", icons::INVISIBLE),
 ];
 
+/// Move focus among menu stops with `Up`/`Down` arrow keys.
+pub(super) fn attach_menu_arrow_keys(menu: Div, stops: Vec<PropertyFocusStop>) -> Div {
+    menu.on_key_down(move |event, window, app| {
+        if stops.is_empty() || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let down = match event.keystroke.key.as_str() {
+            "down" => true,
+            "up" => false,
+            _ => return,
+        };
+        let current = stops.iter().position(|stop| stop.handle.is_focused(window));
+        let next = match (current, down) {
+            (Some(index), true) => (index + 1) % stops.len(),
+            (Some(index), false) => (index + stops.len() - 1) % stops.len(),
+            (None, true) => 0,
+            (None, false) => stops.len() - 1,
+        };
+        stops[next].handle.focus(window, app);
+        window.prevent_default();
+        app.stop_propagation();
+    })
+}
+
 impl Panel<'_> {
     pub(super) fn render_menu<'a>(
         &mut self,
@@ -37,10 +64,19 @@ impl Panel<'_> {
         let menu_focus = state.menu_focus.clone().expect("sidebar menu focus");
         let locale = self.shell_state().locale();
         let first_menu_stop = self.stops.len();
+        let fallback_def = match &open {
+            Menu::Edit(id) | Menu::Delete(id) => {
+                crate::doc_store::DesktopDocStore::system_property_default_row(id)
+            }
+            _ => None,
+        };
         let custom = |id: &str| {
             visible.clone().find_map(|row| match row {
                 OrderedRow::Custom(row) if row.info.id == id => Some(row),
-                OrderedRow::Metadata(row) if row.id == id => Row::new(row.definition?, "", locale),
+                OrderedRow::Metadata(row) if row.id == id => {
+                    let def = row.definition.or(fallback_def.as_ref())?;
+                    Row::new(def, "", locale)
+                }
                 _ => None,
             })
         };
@@ -78,6 +114,7 @@ impl Panel<'_> {
             return None;
         };
         let bounds = anchor.bounds.get()?;
+        let content = attach_menu_arrow_keys(content, self.stops[first_menu_stop..].to_vec());
         let content = if open == Menu::Add {
             super::menu_scroll::scroll_menu(
                 self.properties.custom_key(self.target, "add-scroll"),
@@ -118,14 +155,21 @@ impl Panel<'_> {
         Some(deferred(popup).priority(2).into_any_element())
     }
 
-    pub(super) fn editable_name(&mut self, id: &str, label: &str, icon: IconDef) -> Div {
+    pub(super) fn editable_name(
+        &mut self,
+        id: &str,
+        label: &str,
+        icon: IconDef,
+        in_tab_order: bool,
+    ) -> Div {
         // The focus border and padding align the icon with a read-only name.
         div().text_color(self.properties.palette.text_muted).child(
-            self.menu_trigger(
+            self.menu_trigger_with_tab_stop(
                 ControlKey::Field(id, "name"),
                 label,
                 icon,
                 Menu::Edit(id.to_owned()),
+                in_tab_order,
             )
             .w_full()
             .min_h(px(super::ROW_HEIGHT))
@@ -207,21 +251,45 @@ impl Panel<'_> {
     pub(super) fn edit_menu(&mut self, row: Row<'_>) -> Div {
         let locale = self.shell_state().locale();
         let edit = self.edit(&row.info.id);
-        let field = self.input(
-            &format!("{}.edit.name", row.info.id),
-            row.label,
-            Key::DocHistoryUnnamed.t(locale),
-            Some(Rc::new(move |value, app| {
-                edit(Some(&value), None, false, app)
-            })),
-            false,
-        );
-        self.controls.update(self.app, |state, _| {
-            state.rename = Some(field.downgrade());
-        });
+        let name_row = if row.renameable() {
+            let field = self.input(
+                &format!("{}.edit.name", row.info.id),
+                row.label,
+                Key::DocHistoryUnnamed.t(locale),
+                Some(Rc::new(move |value, app| {
+                    edit(Some(&value), None, false, app)
+                })),
+                false,
+            );
+            self.controls.update(self.app, |state, _| {
+                state.rename = Some(field.downgrade());
+            });
+            self.name_field(field)
+        } else {
+            self.controls.update(self.app, |state, _| {
+                state.rename = None;
+            });
+            let palette = self.properties.palette;
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .py(px(6.0))
+                .text_size(px(14.0))
+                .text_color(palette.text_primary)
+                .child(icon(row.icon, super::icon_secondary(palette)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(row.label.to_owned()),
+                )
+        };
         let mut menu = self
             .menu("edit")
-            .child(self.name_field(field))
+            .child(name_row)
             .child(self.menu_label(&format!(
                 "{}  {}",
                 Key::SettingsWorkspacePropertyType.t(locale),
@@ -269,13 +337,8 @@ impl Panel<'_> {
             } else {
                 button
             };
-            let controls = self.controls.clone();
             let edit = self.edit(&row.info.id);
-            let keep_open = matches!(row.kind, "template" | "updatedBy");
-            menu = menu.child(activate(button, stop, move |window, app| {
-                if !keep_open {
-                    close_menu(&controls, window, app);
-                }
+            menu = menu.child(activate(button, stop, move |_, app| {
                 edit(None, Some(mode), false, app);
             }));
         }

@@ -1,18 +1,23 @@
 //! Rows of the workspace properties table in the order and visibility of
 //! `modules/workspace-property` and `WorkspacePropertyTypes` in JS `0.27.5`.
 
-use std::rc::Rc;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+};
 
+use affine_client::WorkspaceSession;
 use affine_i18n::Key;
 use affine_store::directory::DocId;
 use blocksuite_editor::block_flow::civil_from_days;
 use ui::SharedString;
 use ui_i18n::Locale;
-use ui_tokens::icons::IconDef;
+use ui_tokens::{ThemeMode, icons::IconDef};
 
 use crate::{
     doc_store::{CustomPropertyRowsCache, CustomRows, DesktopDocStore, SYSTEM_PROPERTIES},
     state::parse_day,
+    theme_tokens_for,
     views_extra::normalize_timestamp,
     workbench::DesktopShellView,
 };
@@ -45,13 +50,61 @@ pub(super) enum CustomKind {
     Date,
 }
 
+/// Pre-snapshotted tag chip for pure-value `PageSlot` rendering.
+#[derive(Clone, Hash)]
+pub(super) struct TagChipSnapshot {
+    pub(super) id: SharedString,
+    pub(super) label: SharedString,
+    pub(super) color_rgb: u32,
+}
+
+pub(super) fn snapshot_tags(
+    store: &DesktopDocStore,
+    doc_id: &str,
+    theme: ThemeMode,
+) -> Rc<[TagChipSnapshot]> {
+    let Some(entry) = store.get_doc(doc_id) else {
+        return Rc::from([]);
+    };
+    let views = store.views();
+    let tokens = theme_tokens_for(theme);
+    views
+        .defined_doc_tags(&entry.meta.tags)
+        .into_iter()
+        .map(|tag| TagChipSnapshot {
+            id: SharedString::from(tag.definition.id.clone()),
+            label: SharedString::from(tag.definition.name.clone()),
+            color_rgb: tag.color(tokens),
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+pub(super) fn doc_meta_hash(store: &DesktopDocStore, doc_id: &str) -> u64 {
+    let Some(entry) = store.get_doc(doc_id) else {
+        return 0;
+    };
+    let create_date_ms = DocId::new(doc_id)
+        .ok()
+        .and_then(|id| store.directory.get_doc(&id).ok().flatten())
+        .map(|doc| doc.create_date_ms);
+    let mut hasher = DefaultHasher::new();
+    entry.meta.tags.hash(&mut hasher);
+    entry.meta.journal_date.hash(&mut hasher);
+    entry.meta.default_mode.as_str().hash(&mut hasher);
+    entry.meta.page_width.map(|w| w.as_wire()).hash(&mut hasher);
+    entry.meta.updated_at_ms.hash(&mut hasher);
+    create_date_ms.hash(&mut hasher);
+    store.hash_doc_properties_meta(doc_id, &mut hasher);
+    hasher.finish()
+}
+
 pub(super) struct PropertyRow {
     pub(super) id: SharedString,
     pub(super) label: SharedString,
     pub(super) icon: IconDef,
     pub(super) value: RowValue,
     pub(super) hidden: bool,
-    pub(super) editable_name: bool,
 }
 
 impl PropertyRow {
@@ -106,17 +159,16 @@ pub(super) fn build_property_rows(
                 row.index.as_deref().unwrap_or_default(),
                 row.show.as_deref(),
                 value.as_str(),
-                true,
             )
         });
     let defaults = SYSTEM_PROPERTIES
         .into_iter()
         .filter(|(id, _, _)| definitions.iter().all(|(row, _)| row.id != *id))
-        .map(|(id, index, show)| (id, id, None, index, Some(show), "", false));
+        .map(|(id, index, show)| (id, id, None, index, Some(show), ""));
     let last_editor = std::cell::OnceCell::new();
     let mut rows: Vec<_> = stored
         .chain(defaults)
-        .filter_map(|(id, kind, name, index, show, value, stored)| {
+        .filter_map(|(id, kind, name, index, show, value)| {
             let fallback = match kind {
                 "tags" => Key::DocPageHeaderTags.t(locale),
                 "docPrimaryMode" => Key::DocPageHeaderDocMode.t(locale),
@@ -183,21 +235,17 @@ pub(super) fn build_property_rows(
                         |name| name.to_owned().into(),
                     ),
                     icon: DesktopShellView::workspace_property_icon(kind),
-                    editable_name: stored
-                        && matches!(
-                            value,
-                            RowValue::Custom(..)
-                                | RowValue::Checkbox(_)
-                                | RowValue::Template(_)
-                                | RowValue::LastEditor(_)
-                        ),
                     value,
                     hidden: show == Some("always-hide") || show == Some("hide-when-empty") && empty,
                 },
             ))
         })
         .collect();
-    rows.sort_by(|(a_index, a), (b_index, b)| (a_index, &a.id).cmp(&(b_index, &b.id)));
+    rows.sort_by(|(a_index, a), (b_index, b)| {
+        WorkspaceSession::workspace_property_order_key(Some(a_index), &a.id).cmp(
+            &WorkspaceSession::workspace_property_order_key(Some(b_index), &b.id),
+        )
+    });
     rows.into_iter()
         .map(|(_, row)| row)
         .collect::<Vec<_>>()

@@ -8,7 +8,7 @@ use std::{
 };
 
 use affine_i18n::Key;
-use affine_store::directory::{DocId, DocMode};
+use affine_store::directory::DocMode;
 use ui::{
     AnyElement, Bounds, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, canvas,
@@ -19,8 +19,12 @@ use ui_tokens::{ThemeMode, icons};
 
 use super::{
     HeaderTarget, KeyedPageSlot, PageHeaderOverlayKind, PropertiesTableEntry, PropertiesTableState,
+    PropertyReorderList,
     property_cells::{Edit, row_icon, toggle_icon},
-    property_rows::{PropertyRow, build_property_rows, resolve_custom_rows},
+    property_rows::{
+        PropertyRow, TagChipSnapshot, build_property_rows, doc_meta_hash, resolve_custom_rows,
+        snapshot_tags,
+    },
 };
 use crate::{
     DesktopFlexExt, DocInspectorTab,
@@ -47,14 +51,6 @@ pub(super) static TOGGLE_CLOSED: LazyLock<String> = LazyLock::new(|| {
         .replacen("<path ", "<path transform=\"rotate(90 12 12)\" ", 1)
 });
 
-/// Pre-snapshotted tag chip for pure-value `PageSlot` rendering.
-#[derive(Clone, Hash)]
-pub(super) struct TagChipSnapshot {
-    pub(super) id: SharedString,
-    pub(super) label: SharedString,
-    pub(super) color_rgb: u32,
-}
-
 /// Pre-snapshotted render inputs for `WorkspacePropertiesTable`.
 pub(super) struct TableSnapshot {
     pub(super) workspace: String,
@@ -64,6 +60,7 @@ pub(super) struct TableSnapshot {
     pub(super) effective_full_width: bool,
     pub(super) tags: Rc<[TagChipSnapshot]>,
     backlinks: Option<PageHeaderBacklinks>,
+    pub(super) reorder: Option<PropertyReorderList>,
 }
 
 /// Cached expanded/collapsed property rows, measured height, and content key for one open table.
@@ -158,6 +155,7 @@ pub(super) fn slot(
                 effective_full_width: false,
                 tags: Rc::from([]),
                 backlinks: None,
+                reorder: None,
             };
             Table::new(target, &snapshot, shell).render(None, &[])
         });
@@ -233,6 +231,12 @@ pub(super) fn slot(
         backlink_key,
     );
 
+    let reorder = (!target.readonly).then(|| {
+        entry
+            .reorder
+            .get_or_insert_with(|| PropertyReorderList::new(cx))
+            .clone()
+    });
     let snapshot = TableSnapshot {
         workspace: store.active_workspace().id.clone(),
         theme,
@@ -244,6 +248,7 @@ pub(super) fn slot(
             rows: backlinks,
             cache: entry.database_backlinks.clone(),
         }),
+        reorder,
     };
     let slot = target.slot(height, content, cx, move |target, shell| {
         Table::new(target, &snapshot, shell).render(Some(state), &rows)
@@ -368,43 +373,6 @@ fn resolve_table_rows(
     (rows, tags, height, content)
 }
 
-fn snapshot_tags(store: &DesktopDocStore, doc_id: &str, theme: ThemeMode) -> Rc<[TagChipSnapshot]> {
-    let Some(entry) = store.get_doc(doc_id) else {
-        return Rc::from([]);
-    };
-    let views = store.views();
-    let tokens = theme_tokens_for(theme);
-    views
-        .defined_doc_tags(&entry.meta.tags)
-        .into_iter()
-        .map(|tag| TagChipSnapshot {
-            id: SharedString::from(tag.definition.id.clone()),
-            label: SharedString::from(tag.definition.name.clone()),
-            color_rgb: tag.color(tokens),
-        })
-        .collect::<Vec<_>>()
-        .into()
-}
-
-fn doc_meta_hash(store: &DesktopDocStore, doc_id: &str) -> u64 {
-    let Some(entry) = store.get_doc(doc_id) else {
-        return 0;
-    };
-    let create_date_ms = DocId::new(doc_id)
-        .ok()
-        .and_then(|id| store.directory.get_doc(&id).ok().flatten())
-        .map(|doc| doc.create_date_ms);
-    let mut hasher = DefaultHasher::new();
-    entry.meta.tags.hash(&mut hasher);
-    entry.meta.journal_date.hash(&mut hasher);
-    entry.meta.default_mode.as_str().hash(&mut hasher);
-    entry.meta.page_width.map(|w| w.as_wire()).hash(&mut hasher);
-    entry.meta.updated_at_ms.hash(&mut hasher);
-    create_date_ms.hash(&mut hasher);
-    store.hash_doc_properties_meta(doc_id, &mut hasher);
-    hasher.finish()
-}
-
 fn closed_content_key(target: &HeaderTarget, theme: ThemeMode, locale: Locale) -> u64 {
     let mut hasher = DefaultHasher::new();
     (
@@ -449,14 +417,7 @@ fn content_key(
     )
         .hash(&mut hasher);
     for row in rows {
-        (
-            &row.id,
-            &row.label,
-            &row.value,
-            row.hidden,
-            row.editable_name,
-        )
-            .hash(&mut hasher);
+        (&row.id, &row.label, &row.value, row.hidden).hash(&mut hasher);
     }
     tags.hash(&mut hasher);
     backlink_key.hash(&mut hasher);
@@ -679,11 +640,47 @@ impl<'a> Table<'a> {
     fn section(&self, state: PropertiesTableState, rows: &[PropertyRow]) -> Div {
         let hidden = rows.iter().filter(|row| row.hidden).count();
         let show_all = state.show_hidden || hidden == 0;
-        let mut section = div().flex().flex_col().w_full().gap(px(ROW_GAP)).children(
+        let rows_div = div().flex().flex_col().w_full().gap(px(ROW_GAP)).children(
             rows.iter()
                 .filter(|row| row.is_visible(state.show_hidden))
                 .map(|row| self.row(row)),
         );
+        let rows_div = if let Some(reorder) = &self.snapshot.reorder {
+            let (target, shell) = (self.target.clone(), self.shell.clone());
+            let workspace = self.snapshot.workspace.clone();
+            reorder.container(rows_div, move |source, target_id, after, app| {
+                let _ = shell.update(app, |this, cx| {
+                    if this.state.store.active_workspace().id != workspace
+                        || this.is_pane_readonly(target.pane_id, target.tab_id, &target.doc_id)
+                        || !this.state.split.panes.iter().any(|pane| {
+                            pane.id == target.pane_id
+                                && pane.active_tab().id == target.tab_id
+                                && pane.active_route().doc_id() == Some(target.doc_id.as_str())
+                        })
+                    {
+                        return;
+                    }
+                    this.sync_editors(cx);
+                    if this.state.store.reorder_workspace_property(
+                        &target.doc_id,
+                        source,
+                        target_id,
+                        after,
+                    ) {
+                        this.flush_persistence();
+                        cx.notify();
+                    }
+                });
+            })
+        } else {
+            rows_div
+        };
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(ROW_GAP))
+            .child(rows_div);
         if show_all {
             section = section.child(self.actions());
         }
@@ -778,21 +775,6 @@ impl<'a> Table<'a> {
             .opacity(0.0)
             .group_hover(GROUP, |style| style.opacity(1.0));
         actions.child(self.open_sidebar_on_click(config))
-    }
-
-    fn row(&self, row: &PropertyRow) -> Div {
-        div()
-            .snapshot(
-                self.target.snapshot_prop(&row.id),
-                Some("desktop.workbench"),
-            )
-            .flex()
-            .items_start()
-            .gap(px(4.0))
-            .w_full()
-            .min_h(px(ROW_HEIGHT))
-            .child(self.property_name(row))
-            .child(self.value(row))
     }
 }
 

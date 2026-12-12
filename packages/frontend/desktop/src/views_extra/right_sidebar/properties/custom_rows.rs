@@ -11,6 +11,7 @@ use ui_tokens::icons::{self, IconDef};
 
 use crate::{
     DesktopFlexExt,
+    doc_store::SYSTEM_PROPERTIES,
     widgets::menu_item::{apply_menu_row_hover, menu_row_icon},
 };
 
@@ -115,24 +116,33 @@ impl<'a> Row<'a> {
         value: &'a str,
         locale: ui_i18n::Locale,
     ) -> Option<Self> {
-        let (kind, type_label, icon) = match info.property_type.as_str() {
-            "template" => (
-                "template",
-                Key::DocPageHeaderTemplate.t(locale),
-                icons::TEMPLATE,
-            ),
-            "updatedBy" => (
-                "updatedBy",
-                Key::SettingsWorkspacePropertyKindsLastEditedBy.t(locale),
-                icons::MEMBER,
-            ),
-            _ => {
-                let &(kind, key, icon) = KINDS
+        let property_type = info.property_type.as_str();
+        let (kind, type_label) = if let Some(&(kind, key, _)) =
+            KINDS.iter().find(|(kind, _, _)| *kind == property_type)
+        {
+            (kind, key.t(locale))
+        } else {
+            let kind = if property_type == "updatedBy" {
+                "updatedBy"
+            } else {
+                SYSTEM_PROPERTIES
                     .iter()
-                    .find(|(kind, _, _)| *kind == info.property_type)?;
-                (kind, key.t(locale), icon)
-            }
+                    .find(|(id, _, _)| *id == property_type)?
+                    .0
+            };
+            let label = match kind {
+                "tags" => Key::DocPageHeaderTags.t(locale),
+                "docPrimaryMode" => Key::DocPageHeaderDocMode.t(locale),
+                "journal" => Key::DocPageHeaderJournal.t(locale),
+                "template" => Key::DocPageHeaderTemplate.t(locale),
+                "createdAt" => Key::DocPageHeaderCreated.t(locale),
+                "updatedAt" => Key::DocPageHeaderUpdated.t(locale),
+                "pageWidth" => Key::DocPageHeaderPageWidth.t(locale),
+                _ => crate::workbench::DesktopShellView::workspace_property_name(locale, kind)?,
+            };
+            (kind, label)
         };
+        let icon = property_type_icon(kind);
         let label = info
             .name
             .as_deref()
@@ -146,6 +156,10 @@ impl<'a> Row<'a> {
             type_label,
             icon,
         })
+    }
+
+    pub(super) fn renameable(self) -> bool {
+        !matches!(self.kind, "tags" | "createdAt" | "updatedAt")
     }
 
     pub(super) fn hidden(self) -> bool {
@@ -187,7 +201,11 @@ impl Properties {
         let rows = rows
             .iter()
             .filter(|(info, _)| info.is_deleted != Some(true))
-            .filter(|(info, _)| !matches!(info.property_type.as_str(), "template" | "updatedBy"))
+            .filter(|(info, _)| {
+                KINDS
+                    .iter()
+                    .any(|(kind, _, _)| *kind == info.property_type.as_str())
+            })
             .filter_map(|(info, value)| Row::new(info, value, locale))
             .collect::<Vec<_>>();
         let ordered = super::row_order::merge(builtins, &rows);
@@ -239,11 +257,13 @@ impl Panel<'_> {
                         let prefix = self.properties.location.snapshot_prefix();
                         let parent = self.properties.location.parent_snapshot();
                         let palette = self.properties.palette;
-                        let prop = if writable && let Some(definition) = builtin.definition {
+                        let prop = if writable {
                             let name = self.editable_name(
-                                &definition.id,
+                                builtin.id,
                                 builtin.label,
                                 property_type_icon(builtin.kind),
+                                matches!(builtin.kind, "template" | "updatedBy")
+                                    && builtin.definition.is_some(),
                             );
                             super::property_row(
                                 name,
@@ -263,13 +283,28 @@ impl Panel<'_> {
                             ui::snap_id!("{prefix}.builtin.{}", builtin.id),
                             Some(parent),
                         );
-                        return RenderedRow::Custom(prop.into_any_element());
+                        return RenderedRow::Custom(
+                            builtin.id,
+                            builtin.label,
+                            prop.into_any_element(),
+                        );
                     }
-                    RenderedRow::Metadata(builtin)
+                    let name = writable.then(|| {
+                        Box::new(self.editable_name(
+                            builtin.id,
+                            builtin.label,
+                            property_type_icon(builtin.kind),
+                            matches!(builtin.kind, "template" | "updatedBy")
+                                && builtin.definition.is_some(),
+                        ))
+                    });
+                    RenderedRow::Metadata(builtin, name)
                 }
-                OrderedRow::Custom(row) => {
-                    RenderedRow::Custom(self.row(row, writable).into_any_element())
-                }
+                OrderedRow::Custom(row) => RenderedRow::Custom(
+                    row.info.id.as_str(),
+                    row.label,
+                    self.row(row, writable).into_any_element(),
+                ),
             })
             .collect();
         let mut body = div().flex().flex_col().gap(px(2.0)).w_full();
@@ -317,7 +352,7 @@ impl Panel<'_> {
         let palette = self.properties.palette;
         let locale = self.shell_state().locale();
         let name = if writable {
-            self.editable_name(id, row.label, row.icon)
+            self.editable_name(id, row.label, row.icon, true)
         } else {
             let label = div()
                 .flex_1()
@@ -509,7 +544,19 @@ impl Panel<'_> {
         glyph: IconDef,
         menu: Menu,
     ) -> Stateful<Div> {
-        let (button, stop) = self.control(id, label, Some(glyph));
+        self.menu_trigger_with_tab_stop(id, label, glyph, menu, true)
+    }
+
+    pub(super) fn menu_trigger_with_tab_stop<'a>(
+        &mut self,
+        id: impl Into<ControlKey<'a>>,
+        label: impl Into<SharedString>,
+        glyph: IconDef,
+        menu: Menu,
+        in_tab_order: bool,
+    ) -> Stateful<Div> {
+        let (button, stop) =
+            self.build_control(id.into(), label, Some(glyph), "", false, in_tab_order);
         let controls = self.controls.clone();
         let anchor = stop.clone();
         activate(button, stop, move |_, app| {
@@ -591,7 +638,7 @@ impl Panel<'_> {
         label: impl Into<SharedString>,
         glyph: Option<IconDef>,
     ) -> (Stateful<Div>, PropertyFocusStop) {
-        self.build_control(id.into(), label, glyph, "", false)
+        self.build_control(id.into(), label, glyph, "", false, true)
     }
 
     pub(super) fn danger_control(
@@ -605,14 +652,21 @@ impl Panel<'_> {
             "delete.confirm" => "property-danger.delete.confirm",
             other => other,
         };
-        self.build_control(ControlKey::Dynamic(id), label, glyph, group, true)
+        self.build_control(ControlKey::Dynamic(id), label, glyph, group, true, true)
     }
 
     pub(super) fn control_row<'a>(
         &mut self,
         id: impl Into<ControlKey<'a>>,
     ) -> (Stateful<Div>, PropertyFocusStop) {
-        self.build_control(id.into(), SharedString::new_static(""), None, "", false)
+        self.build_control(
+            id.into(),
+            SharedString::new_static(""),
+            None,
+            "",
+            false,
+            true,
+        )
     }
 
     fn build_control(
@@ -622,6 +676,7 @@ impl Panel<'_> {
         glyph: Option<IconDef>,
         group: &'static str,
         danger: bool,
+        in_tab_order: bool,
     ) -> (Stateful<Div>, PropertyFocusStop) {
         let element_id = self.properties.custom_key(self.target, key);
         let focus = self
@@ -631,12 +686,14 @@ impl Panel<'_> {
             })
             .read(self.app)
             .clone();
-        self.stops.push(focus.clone());
+        if in_tab_order {
+            self.stops.push(focus.clone());
+        }
         let focused = focus.handle.is_focused(self.window);
         let palette = self.properties.palette;
         let prefix = self.properties.location.snapshot_prefix();
         let snapshot = ui::snap_id!("{prefix}.custom.{key}");
-        let tab_stop = self.properties.accepts_input;
+        let tab_stop = self.properties.accepts_input && in_tab_order;
         let base = div()
             .id(element_id)
             .flex()

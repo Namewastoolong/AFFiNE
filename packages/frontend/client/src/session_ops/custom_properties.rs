@@ -8,6 +8,62 @@ use crate::{ClientError, ClientResult, session::WorkspaceSession};
 
 const INFO: WorkspaceDbTableName = WorkspaceDbTableName::DocCustomPropertyInfo;
 const VALUES: WorkspaceDbTableName = WorkspaceDbTableName::DocProperties;
+const INDEX_RANDOM_SIZE: usize = 32;
+const INDEX_RANDOM_DIGITS: &[u8] = b"123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+type IndexRandom = fn(&mut [u8]) -> Result<(), getrandom::Error>;
+
+fn property_index_subkey(key: &str) -> Result<&str, String> {
+    if key.len() <= INDEX_RANDOM_SIZE + 1 {
+        return Ok(key);
+    }
+    key.get(..key.len() - INDEX_RANDOM_SIZE - 1)
+        .ok_or_else(|| format!("invalid workspace property index: {key}"))
+}
+
+// Match the workspace property's JS wrapper around fractional-indexing@3.2.0.
+fn property_index_prefix(lower: Option<&str>, upper: Option<&str>) -> Result<String, String> {
+    if lower
+        .zip(upper)
+        .is_some_and(|(lower, upper)| lower >= upper)
+    {
+        return Err("a should be smaller than b".into());
+    }
+    let lower_subkey = lower.map(property_index_subkey).transpose()?;
+    let upper_subkey = upper.map(property_index_subkey).transpose()?;
+    let same_prefix = lower_subkey
+        .zip(upper_subkey)
+        .is_some_and(|(a, b)| a.starts_with(b) || b.starts_with(a));
+    let mut prefix = if same_prefix {
+        generate_key_between(lower, upper)?
+    } else {
+        generate_key_between(lower_subkey, upper_subkey)?
+    };
+    if let Some(upper) = upper {
+        // Apply the JS suffix guard to bare legacy bounds too, including the built-in indices.
+        while upper
+            .strip_prefix(&prefix)
+            .is_some_and(|tail| tail.starts_with('0'))
+        {
+            prefix = generate_key_between(Some(&prefix), Some(upper))?;
+        }
+    }
+    Ok(prefix)
+}
+
+fn generate_property_index(
+    lower: Option<&str>,
+    upper: Option<&str>,
+    random: IndexRandom,
+) -> Result<String, String> {
+    let mut index = property_index_prefix(lower, upper)?;
+    let mut bytes = [0; INDEX_RANDOM_SIZE];
+    random(&mut bytes).map_err(|err| err.to_string())?;
+    index.push('0');
+    index.extend(bytes.into_iter().map(|byte| {
+        char::from(INDEX_RANDOM_DIGITS[usize::from(byte) % INDEX_RANDOM_DIGITS.len()])
+    }));
+    Ok(index)
+}
 
 impl WorkspaceSession {
     /// The default property definitions in the workspace property table.
@@ -22,6 +78,22 @@ impl WorkspaceSession {
         ("edgelessTheme", "a0000007", "always-hide"),
         ("pageWidth", "a0000008", "always-hide"),
     ];
+
+    pub fn builtin_property_definition(id: &str) -> Option<DocCustomPropertyInfoRow> {
+        let &(_, index, show) = Self::BUILTIN_PROPERTIES
+            .iter()
+            .find(|(key, _, _)| *key == id)?;
+        Some(DocCustomPropertyInfoRow {
+            id: id.to_owned(),
+            name: None,
+            property_type: id.to_owned(),
+            show: Some(show.to_owned()),
+            index: Some(index.to_owned()),
+            icon: None,
+            additional_data: None,
+            is_deleted: None,
+        })
+    }
 
     pub fn workspace_property_unique_id(kind: &str) -> Option<&'static str> {
         (kind == "tags").then_some("tags")
@@ -77,13 +149,10 @@ impl WorkspaceSession {
         delete: bool,
         now_ms: i64,
     ) -> ClientResult<bool> {
-        let diff = Self::edit_custom_property_in(
-            self.directory.lock_directory().db_mut(),
-            id,
-            name,
-            show,
-            delete,
-        )?;
+        let diff = {
+            let mut directory = self.directory.lock_directory();
+            Self::edit_custom_property_in(directory.db_mut(), id, name, show, delete)?
+        };
         let Some(diff) = diff else {
             return Ok(false);
         };
@@ -116,8 +185,20 @@ impl WorkspaceSession {
             .db_table(INFO)
             .and_then(|table| table.list_rows::<DocCustomPropertyInfoRow>().ok())
             .unwrap_or_default();
-        rows.sort_by(|a, b| (&a.index, &a.id).cmp(&(&b.index, &b.id)));
+        rows.sort_by(|a, b| {
+            Self::workspace_property_order_key(a.index.as_deref(), &a.id).cmp(
+                &Self::workspace_property_order_key(b.index.as_deref(), &b.id),
+            )
+        });
         rows
+    }
+
+    /// Order workspace properties by fractional index, then by ID for tied or absent indices.
+    pub fn workspace_property_order_key<'a>(
+        index: Option<&'a str>,
+        id: &'a str,
+    ) -> (&'a str, &'a str) {
+        (index.unwrap_or_default(), id)
     }
 
     pub fn custom_property_rows(
@@ -167,11 +248,18 @@ impl WorkspaceSession {
         kind: &str,
         before: bool,
     ) -> ClientResult<Option<(String, Vec<u8>)>> {
+        Self::create_property_with_index_random(db, name, kind, before, getrandom::fill)
+    }
+
+    fn create_property_with_index_random(
+        db: &mut WorkspaceDb,
+        name: &str,
+        kind: &str,
+        before: bool,
+        random: IndexRandom,
+    ) -> ClientResult<Option<(String, Vec<u8>)>> {
         let name = name.trim();
-        if name.is_empty()
-            || !Self::can_create_workspace_property(kind)
-            || !(before || is_custom_kind(kind) || matches!(kind, "template" | "updatedBy"))
-        {
+        if name.is_empty() || !Self::can_create_workspace_property(kind) {
             return Ok(None);
         }
         let rows = Self::custom_property_definitions(db);
@@ -196,26 +284,25 @@ impl WorkspaceSession {
         } else {
             name.to_owned()
         };
-        let stored_indexes = active().filter_map(|row| row.index.as_deref());
-        let bounds = if before {
-            let implicit_indexes = Self::BUILTIN_PROPERTIES
-                .iter()
-                .filter(|(id, _, _)| rows.iter().all(|row| row.id != *id))
-                .map(|(_, index, _)| *index);
-            let first = stored_indexes
-                .chain(implicit_indexes)
+        let implicit_indexes = Self::BUILTIN_PROPERTIES
+            .iter()
+            .filter(|(id, _, _)| rows.iter().all(|row| row.id != *id))
+            .map(|(_, index, _)| *index);
+        let indexes = active()
+            .filter_map(|row| row.index.as_deref())
+            .chain(implicit_indexes);
+        let index = if before {
+            let first = indexes
                 .filter(|index| generate_key_between(None, Some(index)).is_ok())
                 .min();
-            (None, first)
+            generate_key_between(None, first)
         } else {
-            let last = stored_indexes
-                .rev()
-                .find(|index| generate_key_between(Some(index), None).is_ok())
-                .unwrap_or("a0000008");
-            (Some(last.max("a0000008")), None)
-        };
-        let index = generate_key_between(bounds.0, bounds.1)
-            .map_err(|err| ClientError::Store(err.to_string()))?;
+            let last = indexes
+                .filter(|index| property_index_prefix(Some(index), None).is_ok())
+                .max();
+            generate_property_index(last, None, random)
+        }
+        .map_err(ClientError::Store)?;
         let id = if let Some(id) = unique_id {
             id.to_owned()
         } else {
@@ -237,6 +324,103 @@ impl WorkspaceSession {
         Ok(Some((id, diff)))
     }
 
+    pub fn reorder_workspace_property(
+        &mut self,
+        source_id: &str,
+        target_id: &str,
+        after: bool,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        let diff = Self::reorder_workspace_property_in(
+            self.directory.lock_directory().db_mut(),
+            source_id,
+            target_id,
+            after,
+        )?;
+        let Some(diff) = diff else {
+            return Ok(false);
+        };
+        self.push_db_table_update(INFO, diff, now_ms)?;
+        Ok(true)
+    }
+
+    pub fn reorder_workspace_property_in(
+        db: &mut WorkspaceDb,
+        source_id: &str,
+        target_id: &str,
+        after: bool,
+    ) -> ClientResult<Option<Vec<u8>>> {
+        Self::reorder_property_with_index_random(db, source_id, target_id, after, getrandom::fill)
+    }
+
+    fn reorder_property_with_index_random(
+        db: &mut WorkspaceDb,
+        source_id: &str,
+        target_id: &str,
+        after: bool,
+        random: IndexRandom,
+    ) -> ClientResult<Option<Vec<u8>>> {
+        if source_id == target_id {
+            return Ok(None);
+        }
+        let stored = Self::custom_property_definitions(db);
+        let active = stored.iter().filter(|row| row.is_deleted != Some(true));
+        let mut rows: Vec<_> = active
+            .clone()
+            .map(|row| Self::workspace_property_order_key(row.index.as_deref(), &row.id))
+            .collect();
+        for (id, index, _) in Self::BUILTIN_PROPERTIES {
+            if !db.has_db_row_entry(INFO, id)? {
+                rows.push(Self::workspace_property_order_key(Some(index), id));
+            }
+        }
+        rows.sort_unstable();
+
+        if !rows.iter().any(|&(_, id)| id == source_id)
+            || !rows.iter().any(|&(_, id)| id == target_id)
+        {
+            return Ok(None);
+        }
+        let indexed: Vec<_> = rows
+            .into_iter()
+            .filter(|&(index, _)| !index.is_empty())
+            .collect();
+        let split = match indexed.iter().position(|&(_, id)| id == target_id) {
+            Some(target) => target + usize::from(after),
+            None if after => indexed.len(),
+            None => 0,
+        };
+        let lower = split.checked_sub(1).map(|i| indexed[i]);
+        let upper = indexed.get(split).copied();
+        if lower.is_some_and(|(_, id)| id == source_id)
+            || upper.is_some_and(|(_, id)| id == source_id)
+        {
+            return Ok(None);
+        }
+        let lower = lower.map(|(index, _)| index);
+        let upper = upper.map(|(index, _)| index);
+        // Equal bounds have no key between them. Keep concurrent rows as they are.
+        if lower
+            .zip(upper)
+            .is_some_and(|(lower, upper)| lower == upper)
+        {
+            return Ok(None);
+        }
+        let index = generate_property_index(lower, upper, random).map_err(ClientError::Store)?;
+        if active.clone().any(|row| row.id == source_id) {
+            return db
+                .patch_db_row_fields(INFO, source_id, &[("index", Some(json!(index)))])
+                .map_err(|err| ClientError::Store(err.to_string()));
+        }
+        let Some(mut row) = Self::builtin_property_definition(source_id) else {
+            return Ok(None);
+        };
+        row.index = Some(index);
+        db.upsert_db_row(INFO, &row)
+            .map(Some)
+            .map_err(|err| ClientError::Store(err.to_string()))
+    }
+
     pub fn edit_custom_property_in(
         db: &mut WorkspaceDb,
         id: &str,
@@ -244,27 +428,27 @@ impl WorkspaceSession {
         show: Option<&str>,
         delete: bool,
     ) -> ClientResult<Option<Vec<u8>>> {
-        let Some(table) = db.db_table(INFO) else {
-            return Ok(None);
-        };
-        if table.get_row_bool(id, "isDeleted") == Some(true) {
+        let table = db.db_table(INFO);
+        if table.and_then(|table| table.get_row_bool(id, "isDeleted")) == Some(true) {
             return Ok(None);
         }
         let mut info_live = false;
         let mut current_name = None;
         let mut current_show = None;
-        table.for_each_selected_row_field(&[id], |_, field, read| {
-            info_live = true;
-            if !delete {
-                match field {
-                    "name" if name.is_some() => current_name = read(),
-                    "show" if show.is_some() => current_show = read(),
-                    _ => {}
+        if let Some(table) = table {
+            table.for_each_selected_row_field(&[id], |_, field, read| {
+                info_live = true;
+                if !delete {
+                    match field {
+                        "name" if name.is_some() => current_name = read(),
+                        "show" if show.is_some() => current_show = read(),
+                        _ => {}
+                    }
                 }
-            }
-        });
+            });
+        }
         if !info_live {
-            return Ok(None);
+            return Self::edit_implicit_builtin_property_in(db, id, name, show, delete);
         }
         let mut fields = Vec::new();
         if delete {
@@ -287,6 +471,37 @@ impl WorkspaceSession {
             return Ok(None);
         }
         Ok(db.patch_db_row_fields(INFO, id, &fields)?)
+    }
+
+    fn edit_implicit_builtin_property_in(
+        db: &mut WorkspaceDb,
+        id: &str,
+        name: Option<&str>,
+        show: Option<&str>,
+        delete: bool,
+    ) -> ClientResult<Option<Vec<u8>>> {
+        let Some(mut row) = Self::builtin_property_definition(id) else {
+            return Ok(None);
+        };
+        if db.has_db_row_entry(INFO, id)? {
+            return Ok(None);
+        }
+        row.name = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let show = show.filter(|show| {
+            Some(*show) != row.show.as_deref()
+                && matches!(*show, "always-show" | "hide-when-empty" | "always-hide")
+        });
+        if row.name.is_none() && show.is_none() && !delete {
+            return Ok(None);
+        }
+        if let Some(show) = show {
+            row.show = Some(show.to_owned());
+        }
+        row.is_deleted = delete.then_some(true);
+        Ok(Some(db.upsert_db_row(INFO, &row)?))
     }
 
     pub fn set_custom_property_value_in(
@@ -386,6 +601,418 @@ fn is_custom_kind(kind: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn property_index(db: &WorkspaceDb, id: &str) -> String {
+        db.db_table(INFO)
+            .unwrap()
+            .get_row::<DocCustomPropertyInfoRow>(id)
+            .unwrap()
+            .unwrap()
+            .index
+            .unwrap()
+    }
+
+    fn property_replicas(rows: &[(&str, &str)]) -> [WorkspaceDb; 2] {
+        let mut base = WorkspaceDb::new("workspace", "user", 1);
+        for (id, index) in rows {
+            base.upsert_db_row(INFO, &json!({"id": id, "type": "text", "index": index}))
+                .unwrap();
+        }
+        let snapshot = base.db_table(INFO).unwrap().encode_update_v1().unwrap();
+        [2, 3].map(|client| {
+            let mut db = WorkspaceDb::new("workspace", "user", client);
+            db.load_db_table(INFO, &snapshot).unwrap();
+            db
+        })
+    }
+
+    #[test]
+    fn workspace_property_index_matches_js_prefixes_and_postfix() {
+        let lower = format!("a10{}", "1".repeat(32));
+        let upper = format!("a1020{}", "2".repeat(32));
+        let random = |bytes: &mut [u8]| {
+            for (byte, value) in bytes.iter_mut().zip([0, 60, 61, 255].into_iter().cycle()) {
+                *byte = value;
+            }
+            Ok(())
+        };
+        for (a, b, prefix) in [
+            (None, None, "a0"),
+            (None, Some("a0"), "Zz"),
+            (Some("a0001"), None, "a1"),
+            (Some("a0"), Some("a01"), "a00V"),
+            (Some(lower.as_str()), None, "a2"),
+            (Some(lower.as_str()), Some(upper.as_str()), "a10201"),
+        ] {
+            let index = generate_property_index(a, b, random).unwrap();
+            assert_eq!(index, format!("{prefix}0{}", "1z1C".repeat(8)));
+            assert_eq!(property_index_subkey(&index).unwrap(), prefix);
+            assert!(a.is_none_or(|a| a < index.as_str()));
+            assert!(b.is_none_or(|b| index.as_str() < b));
+        }
+        assert!(generate_property_index(Some("a1"), Some("a1"), random).is_err());
+    }
+
+    #[test]
+    fn property_index_can_precede_a_bare_builtin_index_with_leading_fractional_zeroes() {
+        let upper = "a0000001";
+        for lower in [None, Some("Zz")] {
+            let index = generate_property_index(lower, Some(upper), |bytes| {
+                bytes.fill(0);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(property_index_subkey(&index).unwrap(), "a0000000V");
+            assert!(lower.is_none_or(|lower| lower < index.as_str()));
+            assert!(index.as_str() < upper);
+        }
+    }
+
+    #[test]
+    fn concurrent_property_reorders_converge_and_leave_room_between_the_rows() {
+        let [mut left, mut right] = property_replicas(&[
+            ("a", "a1"),
+            ("b", "a2"),
+            ("x", "a3"),
+            ("y", "a4"),
+            ("z", "a5"),
+        ]);
+        let first = |bytes: &mut [u8]| {
+            bytes.fill(0);
+            Ok(())
+        };
+        let second = |bytes: &mut [u8]| {
+            bytes.fill(1);
+            Ok(())
+        };
+        let move_row = |db: &mut WorkspaceDb, source, target, random| {
+            WorkspaceSession::reorder_property_with_index_random(db, source, target, true, random)
+                .unwrap()
+                .unwrap()
+        };
+        let x = move_row(&mut left, "x", "a", first);
+        let y = move_row(&mut right, "y", "a", second);
+        left.load_db_table(INFO, &y).unwrap();
+        right.load_db_table(INFO, &x).unwrap();
+        let ordered = |db: &WorkspaceDb| {
+            WorkspaceSession::custom_property_definitions(db)
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ordered(&left), ["a", "x", "y", "b", "z"]);
+        assert_eq!(ordered(&left), ordered(&right));
+        let x = property_index(&left, "x");
+        let y = property_index(&left, "y");
+        assert!(x < y);
+        assert_eq!(property_index_subkey(&x).unwrap(), "a1V");
+        assert_eq!(property_index_subkey(&y).unwrap(), "a1V");
+
+        let insertion = move_row(&mut left, "z", "x", first);
+        right.load_db_table(INFO, &insertion).unwrap();
+        let z = property_index(&left, "z");
+        assert!(x < z && z < y);
+        assert_eq!(ordered(&left), ["a", "x", "z", "y", "b"]);
+        assert_eq!(ordered(&left), ordered(&right));
+    }
+
+    #[test]
+    fn concurrent_property_appends_converge_and_allow_a_drop_between_the_rows() {
+        let [mut left, mut right] = property_replicas(&[("a", "a1"), ("b", "a2")]);
+        let first = |bytes: &mut [u8]| {
+            bytes.fill(0);
+            Ok(())
+        };
+        let second = |bytes: &mut [u8]| {
+            bytes.fill(1);
+            Ok(())
+        };
+        let append = |db: &mut WorkspaceDb, name, random| {
+            WorkspaceSession::create_property_with_index_random(db, name, "text", false, random)
+                .unwrap()
+                .unwrap()
+        };
+        let (x_id, x_update) = append(&mut left, "First", first);
+        let (y_id, y_update) = append(&mut right, "Second", second);
+        left.load_db_table(INFO, &y_update).unwrap();
+        right.load_db_table(INFO, &x_update).unwrap();
+        let ordered = |db: &WorkspaceDb| {
+            WorkspaceSession::custom_property_definitions(db)
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ordered(&left), ["a", "b", x_id.as_str(), y_id.as_str()]);
+        assert_eq!(ordered(&left), ordered(&right));
+        let x = property_index(&left, &x_id);
+        let y = property_index(&left, &y_id);
+        assert!(x < y);
+        assert_eq!(property_index_subkey(&x).unwrap(), "a3");
+        assert_eq!(property_index_subkey(&y).unwrap(), "a3");
+
+        let between = WorkspaceSession::reorder_property_with_index_random(
+            &mut left, "a", &x_id, true, first,
+        )
+        .unwrap()
+        .unwrap();
+        right.load_db_table(INFO, &between).unwrap();
+        let a = property_index(&left, "a");
+        assert!(x < a && a < y);
+        assert_eq!(ordered(&left), ["b", x_id.as_str(), "a", y_id.as_str()]);
+        assert_eq!(ordered(&left), ordered(&right));
+    }
+
+    #[test]
+    fn reorder_uses_id_ties_across_explicit_and_implicit_properties() {
+        let [mut db, _] = property_replicas(&[("z", "a0000001")]);
+        let random = |bytes: &mut [u8]| {
+            bytes.fill(0);
+            Ok(())
+        };
+        assert!(
+            WorkspaceSession::reorder_property_with_index_random(
+                &mut db,
+                "createdAt",
+                "tags",
+                true,
+                random,
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            WorkspaceSession::reorder_property_with_index_random(
+                &mut db,
+                "createdAt",
+                "tags",
+                false,
+                random,
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(property_index(&db, "createdAt").as_str() < "a0000001");
+        assert_eq!(property_index(&db, "z"), "a0000001");
+        assert!(db.db_table(INFO).unwrap().get_raw_row("tags").is_none());
+    }
+
+    #[test]
+    fn property_reorder_leaves_soft_deleted_and_malformed_builtins_untouched() {
+        for soft_deleted in [false, true] {
+            let [mut db, _] = property_replicas(&[("anchor", "a1")]);
+            let definition = if soft_deleted {
+                json!({"id": "tags", "type": "tags", "index": "a0000001"})
+            } else {
+                json!({"id": "tags", "index": "a0000001"})
+            };
+            db.upsert_db_row(INFO, &definition).unwrap();
+            if soft_deleted {
+                db.soft_delete_db_row(INFO, "tags").unwrap().unwrap();
+            }
+            db.drain_pending_updates();
+            let prior = db.db_table(INFO).unwrap().encode_update_v1().unwrap();
+            for (source, target, after) in [("tags", "anchor", true), ("anchor", "tags", false)] {
+                assert!(WorkspaceSession::reorder_workspace_property_in(
+                    &mut db, source, target, after,
+                )
+                .unwrap()
+                .is_none());
+            }
+            assert!(db.pending_updates().is_empty());
+            assert_eq!(
+                db.db_table(INFO).unwrap().encode_update_v1().unwrap(),
+                prior
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_first_visibility_edit_and_reorder_take_the_same_initial_definition() {
+        let read_journal = |db: &WorkspaceDb| {
+            db.db_table(INFO)
+                .unwrap()
+                .get_row::<DocCustomPropertyInfoRow>("journal")
+                .unwrap()
+                .unwrap()
+        };
+        for left_edits_visibility in [false, true] {
+            let [mut left, mut right] = property_replicas(&[("anchor", "a1")]);
+            let (visibility, reorder) = if left_edits_visibility {
+                (&mut left, &mut right)
+            } else {
+                (&mut right, &mut left)
+            };
+            let visibility_update = WorkspaceSession::edit_custom_property_in(
+                visibility,
+                "journal",
+                None,
+                Some("always-show"),
+                false,
+            )
+            .unwrap()
+            .unwrap();
+            let reorder_update = WorkspaceSession::reorder_property_with_index_random(
+                reorder,
+                "journal",
+                "anchor",
+                true,
+                |bytes| {
+                    bytes.fill(0);
+                    Ok(())
+                },
+            )
+            .unwrap()
+            .unwrap();
+
+            let visible = read_journal(visibility);
+            let moved = read_journal(reorder);
+            assert_eq!(visible.show.as_deref(), Some("always-show"));
+            assert_eq!(visible.index.as_deref(), Some("a0000003"));
+            assert_eq!(moved.show.as_deref(), Some("always-hide"));
+            assert!(moved.index.as_deref().unwrap() > "a1");
+            visibility.load_db_table(INFO, &reorder_update).unwrap();
+            reorder.load_db_table(INFO, &visibility_update).unwrap();
+
+            // Both first writes include the built-in defaults, as in the JS store.
+            let expected = if left_edits_visibility {
+                moved
+            } else {
+                visible
+            };
+            assert_eq!(read_journal(&left), expected);
+            assert_eq!(read_journal(&right), expected);
+        }
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    #[test]
+    fn rejected_property_push_keeps_the_entire_persist_batch_in_fifo_order() {
+        use crate::{
+            HostKind, remote::RemoteError, session_ops::RowStamp, test_peer::MemoryDocumentPeer,
+        };
+
+        let mut session = WorkspaceSession::new(
+            "workspace",
+            "user",
+            1,
+            HostKind::Native,
+            "server",
+            "https://example.com",
+            1_000,
+        )
+        .unwrap();
+        session
+            .bind_document_peer(Box::new(MemoryDocumentPeer::with_push_error(
+                RemoteError::ReadOnly,
+            )))
+            .unwrap();
+        session.drain_stamped_persist_updates();
+        let old_updates = {
+            let mut directory = session.directory.lock_directory();
+            [("old-1", "a1"), ("old-2", "a2")].map(|(id, index)| {
+                directory
+                    .db_mut()
+                    .upsert_db_row(INFO, &json!({"id": id, "type": "text", "index": index}))
+                    .unwrap()
+            })
+        };
+        assert!(matches!(
+            session.edit_custom_property("tags", None, Some("always-hide"), false, 1_020),
+            Err(ClientError::Remote(RemoteError::ReadOnly))
+        ));
+
+        let updates = session.drain_stamped_persist_updates();
+        assert_eq!(updates.len(), 3);
+        assert_eq!(updates[0].0.update, old_updates[0]);
+        assert_eq!(updates[1].0.update, old_updates[1]);
+        assert_eq!(session.pending_persist_count(), 0);
+        let mut reopened = WorkspaceDb::new("workspace", "user", 2);
+        for (update, stamp) in updates {
+            assert_eq!(stamp, RowStamp::UNPROVEN);
+            assert_eq!(update.doc_id, INFO.local_doc_id());
+            reopened.load_db_table(INFO, &update.update).unwrap();
+        }
+        assert_eq!(
+            reopened
+                .db_table(INFO)
+                .unwrap()
+                .get_row::<DocCustomPropertyInfoRow>("tags")
+                .unwrap()
+                .unwrap()
+                .show
+                .as_deref(),
+            Some("always-hide")
+        );
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    #[test]
+    fn first_builtin_visibility_edit_replays_once_with_its_own_persist_stamp() {
+        use crate::{HostKind, session_ops::RowProof, test_peer::MemoryDocumentPeer};
+
+        let mut session = WorkspaceSession::new(
+            "workspace",
+            "user",
+            1,
+            HostKind::Native,
+            "server",
+            "https://example.com",
+            1_000,
+        )
+        .unwrap();
+        session
+            .bind_document_peer(Box::new(MemoryDocumentPeer::default()))
+            .unwrap();
+        session.drain_stamped_persist_updates();
+        let old_row = json!({"id": "old", "type": "text", "index": "a1"});
+        let (old_update, base) = {
+            let mut dir = session.directory.lock_directory();
+            let db = dir.db_mut();
+            let old_update = db.upsert_db_row(INFO, &old_row).unwrap();
+            (
+                old_update,
+                db.db_table(INFO).unwrap().encode_update_v1().unwrap(),
+            )
+        };
+        assert_eq!(session.pending_persist_count(), 1);
+        assert!(
+            !session
+                .edit_custom_property("tags", None, Some("always-show"), false, 1_010)
+                .unwrap()
+        );
+        assert_eq!(session.pending_persist_count(), 1);
+        assert!(
+            session
+                .edit_custom_property("tags", None, Some("always-hide"), false, 1_020)
+                .unwrap()
+        );
+        let updates = session.drain_stamped_persist_updates();
+        let [(prior, prior_stamp), (visibility, visibility_stamp)] = updates.as_slice() else {
+            panic!(
+                "expected the prior update and one visibility update, got {}",
+                updates.len()
+            );
+        };
+        assert_eq!(prior.doc_id, INFO.local_doc_id());
+        assert_eq!(prior.update, old_update);
+        assert_eq!(prior_stamp.proof, RowProof::Unproven);
+        assert_eq!(visibility.doc_id, INFO.local_doc_id());
+        assert_eq!(visibility_stamp.event_ms, Some(1_020));
+        assert!(matches!(visibility_stamp.proof, RowProof::Pushed(seq) if seq > 0));
+
+        let mut reopened = WorkspaceDb::new("workspace", "user", 2);
+        reopened.load_db_table(INFO, &base).unwrap();
+        reopened.load_db_table(INFO, &visibility.update).unwrap();
+        let table = reopened.db_table(INFO).unwrap();
+        assert_eq!(table.get_raw_row("old"), Some(old_row));
+        let tags = table
+            .get_row::<DocCustomPropertyInfoRow>("tags")
+            .unwrap()
+            .unwrap();
+        let mut expected = WorkspaceSession::builtin_property_definition("tags").unwrap();
+        expected.show = Some("always-hide".into());
+        assert_eq!(tags, expected);
+    }
+
     #[test]
     fn workspace_property_creation_uses_a_stable_id_only_for_tags() {
         let mut db = WorkspaceDb::new("workspace", "user", 1);
@@ -426,6 +1053,79 @@ mod tests {
                 .unwrap();
             assert_eq!(row.is_deleted, Some(kind != "tags"));
         }
+    }
+
+    #[cfg(feature = "cloud-sync")]
+    #[test]
+    fn workspace_property_reorder_stamps_one_row_and_keeps_legacy_indices() {
+        use crate::{HostKind, session_ops::RowProof, test_peer::MemoryDocumentPeer};
+
+        let mut session = WorkspaceSession::new(
+            "workspace",
+            "user",
+            1,
+            HostKind::Native,
+            "server",
+            "https://example.com",
+            1_000,
+        )
+        .unwrap();
+        session
+            .bind_document_peer(Box::new(MemoryDocumentPeer::default()))
+            .unwrap();
+        let input = [
+            json!({"id": "a", "type": "text", "index": "a1", "name": "A"}),
+            json!({"id": "b", "type": "text", "index": "a1", "name": "B"}),
+            json!({"id": "legacy", "type": "text", "name": "Legacy"}),
+        ];
+        let base = {
+            let mut dir = session.directory.lock_directory();
+            let db = dir.db_mut();
+            for row in &input {
+                db.upsert_db_row(INFO, row).unwrap();
+            }
+            db.db_table(INFO).unwrap().encode_update_v1().unwrap()
+        };
+        session.drain_stamped_persist_updates();
+
+        assert!(
+            !session
+                .reorder_workspace_property("tags", "a", true, 1_010)
+                .unwrap()
+        );
+        assert_eq!(session.pending_persist_count(), 0);
+
+        assert!(
+            session
+                .reorder_workspace_property("tags", "legacy", true, 1_020)
+                .unwrap()
+        );
+        let updates = session.drain_stamped_persist_updates();
+        let [(update, stamp)] = updates.as_slice() else {
+            panic!("expected one definitions update, got {}", updates.len());
+        };
+        assert_eq!(update.doc_id, INFO.local_doc_id());
+        assert_eq!(stamp.event_ms, Some(1_020));
+        assert!(matches!(stamp.proof, RowProof::Pushed(seq) if seq > 0));
+
+        let mut reopened = WorkspaceDb::new("workspace", "user", 2);
+        reopened.load_db_table(INFO, &base).unwrap();
+        reopened.load_db_table(INFO, &update.update).unwrap();
+        let table = reopened.db_table(INFO).unwrap();
+        for row in &input {
+            let id = row["id"].as_str().unwrap();
+            assert_eq!(table.get_raw_row(id).as_ref(), Some(row), "{id}");
+        }
+        let tags: DocCustomPropertyInfoRow = table.get_row("tags").unwrap().unwrap();
+        assert!(tags.index.as_deref().unwrap() > "a1");
+        assert_eq!(tags.property_type, "tags");
+        assert_eq!(
+            WorkspaceSession::custom_property_definitions(&reopened)
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
+            ["legacy", "a", "b", "tags"]
+        );
     }
 
     #[test]

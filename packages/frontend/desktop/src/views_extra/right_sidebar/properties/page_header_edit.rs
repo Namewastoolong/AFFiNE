@@ -1,7 +1,10 @@
 //! Edit a page header property with the menu of the properties sidebar.
 
 use affine_store::workspace_db::DocCustomPropertyInfoRow;
-use ui::{App, Entity, EntityId, FocusHandle, IntoElement, ParentElement, RenderOnce, Window};
+use ui::{
+    App, Entity, EntityId, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    Window,
+};
 
 use super::{
     Properties, PropertiesLocation, PropertyFocusStop, PropertyTarget,
@@ -57,7 +60,7 @@ impl RenderOnce for PropertyEditor {
             app,
             |_, cx| {
                 let mut anchor = PropertyFocusStop::new(cx);
-                anchor.handle = self.focus;
+                anchor.handle = self.focus.clone();
                 let mut state = Controls::default();
                 state.menu = self
                     .definition
@@ -84,6 +87,9 @@ impl RenderOnce for PropertyEditor {
             Some((Menu::Edit(_), _)) => Some(panel.edit_menu(row)),
             Some((Menu::Delete(_), _)) => Some(panel.delete_menu(row)),
             _ => None,
+        });
+        let content = content.map(|menu| {
+            super::visibility_menu::attach_menu_arrow_keys(menu.track_focus(&self.focus), stops)
         });
         if content.is_none() {
             if row.is_none() {

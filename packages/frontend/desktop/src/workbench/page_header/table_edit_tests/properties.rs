@@ -363,3 +363,361 @@ fn property_rename_tracks_row_visibility_across_windows_without_reusing_a_hidden
         }));
     }
 }
+
+const BUILTIN_IDS: [&str; 9] = [
+    "tags",
+    "docPrimaryMode",
+    "journal",
+    "template",
+    "createdAt",
+    "updatedAt",
+    "createdBy",
+    "edgelessTheme",
+    "pageWidth",
+];
+
+#[test]
+fn builtin_property_rows_open_visibility_menu_switch_states_and_reorder() {
+    let shell = Shell::open(|_| {});
+    shell.open_table();
+
+    for id in BUILTIN_IDS {
+        let trigger = format!("desktop.page_header.prop.{id}.name");
+        shell.click(&trigger);
+        assert!(
+            shell
+                .bounds("desktop.page_header.custom.menu.edit")
+                .is_some(),
+            "{id}: clicking built-in property name must open edit menu"
+        );
+        for mode in ["always-show", "hide-when-empty", "always-hide"] {
+            assert!(
+                shell
+                    .bounds(&format!("desktop.page_header.custom.visibility.{mode}"))
+                    .is_some(),
+                "{id}: visibility option {mode} missing"
+            );
+        }
+        let rename_field = format!("desktop.page_header.custom.{id}.edit.name");
+        let expect_renameable = !matches!(id, "tags" | "createdAt" | "updatedAt");
+        assert_eq!(
+            shell.bounds(&rename_field).is_some(),
+            expect_renameable,
+            "{id}: renameable input mismatch"
+        );
+
+        for mode in ["hide-when-empty", "always-show", "always-hide"] {
+            shell.click(&format!("desktop.page_header.custom.visibility.{mode}"));
+            let stored_show = shell.update(|view, _, _| {
+                view.state
+                    .store
+                    .workspace_custom_properties()
+                    .into_iter()
+                    .find(|row| row.id == id)
+                    .and_then(|row| row.show)
+            });
+            assert_eq!(
+                stored_show.as_deref(),
+                Some(mode),
+                "{id}: persisted visibility {mode}"
+            );
+        }
+        shell.key("escape");
+        assert!(
+            shell
+                .bounds("desktop.page_header.custom.menu.edit")
+                .is_none(),
+            "{id}: escape must close menu"
+        );
+    }
+
+    for id in BUILTIN_IDS {
+        let before = shell.children("desktop.page_header.prop");
+        let first = before.first().expect("first row").clone();
+        let last = before.last().expect("last row").clone();
+        if id == first {
+            shell.drag_row(id, &last, true);
+            let after = shell.children("desktop.page_header.prop");
+            assert_eq!(
+                after.last().map(String::as_str),
+                Some(id),
+                "{id}: drag first to bottom"
+            );
+        } else {
+            shell.drag_row(id, &first, false);
+            let after = shell.children("desktop.page_header.prop");
+            assert_eq!(
+                after.first().map(String::as_str),
+                Some(id),
+                "{id}: drag to top"
+            );
+        }
+    }
+}
+
+#[test]
+fn adding_builtin_properties_from_page_header_appends_at_bottom_and_opens_menu() {
+    const ADDABLE_BUILTINS: [&str; 8] = [
+        "createdBy",
+        "updatedAt",
+        "createdAt",
+        "docPrimaryMode",
+        "journal",
+        "edgelessTheme",
+        "pageWidth",
+        "template",
+    ];
+
+    for kind in ADDABLE_BUILTINS {
+        let shell = Shell::open(|_| {});
+        shell.open_table();
+        let before_ids: Vec<String> = shell
+            .update(|view, _, _| view.state.store.workspace_custom_properties())
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        let prev_max_index = shell
+            .update(|view, _, _| view.state.store.workspace_custom_properties())
+            .into_iter()
+            .filter_map(|row| row.index)
+            .max()
+            .unwrap_or_else(|| "a0000008".to_owned());
+
+        shell.click(ADD);
+        shell.click(&format!("{MENU}.{kind}"));
+
+        let added = shell.update(|view, _, _| {
+            view.state
+                .store
+                .workspace_custom_properties()
+                .into_iter()
+                .find(|row| !before_ids.contains(&row.id))
+                .expect("added property")
+        });
+        assert_eq!(added.property_type, kind);
+        assert!(
+            added.index.as_deref() > Some(prev_max_index.as_str()),
+            "{kind}: new index {:?} must sort after {prev_max_index}",
+            added.index
+        );
+        let visible_rows = shell.children("desktop.page_header.prop");
+        assert_eq!(
+            visible_rows.last().map(String::as_str),
+            Some(added.id.as_str()),
+            "{kind}: newly added row must be at bottom"
+        );
+        assert!(
+            shell
+                .bounds("desktop.page_header.custom.menu.edit")
+                .is_some(),
+            "{kind}: adding must automatically open edit menu"
+        );
+        for mode in ["always-show", "hide-when-empty", "always-hide"] {
+            assert!(
+                shell
+                    .bounds(&format!("desktop.page_header.custom.visibility.{mode}"))
+                    .is_some(),
+                "{kind}: auto-opened menu missing {mode}"
+            );
+        }
+        shell.key("escape");
+    }
+}
+
+#[test]
+fn property_drop_sticks_across_a_row_gap_and_clears_outside_the_list() {
+    const INDICATOR: &str = "desktop.page_header.properties.drop_indicator";
+    for leave_list in [false, true] {
+        let shell = Shell::open(|_| {});
+        shell.open_table();
+        let before = shell.children("desktop.page_header.prop");
+        let source = shell.bounds("desktop.page_header.prop.pageWidth").unwrap();
+        let tags = shell.bounds("desktop.page_header.prop.tags").unwrap();
+        let next = shell
+            .bounds("desktop.page_header.prop.docPrimaryMode")
+            .unwrap();
+        let x = tags.x + 24.0;
+        let gap = (tags.bottom() + next.y) / 2.0;
+        assert!(tags.bottom() < gap && gap < next.y);
+        shell.drag_move_xy(
+            (source.x + 24.0, source.y + source.height / 2.0),
+            (x, tags.y + tags.height * 0.75),
+            6,
+        );
+        let indicator = shell.bounds(INDICATOR).expect("target indicator");
+        shell.move_drag_xy(x, gap);
+        assert_eq!(shell.bounds(INDICATOR), Some(indicator));
+
+        if leave_list {
+            shell.move_drag_xy(10.0, gap);
+            assert!(shell.bounds(INDICATOR).is_none());
+            shell.mouse_up_xy(10.0, gap);
+            assert_eq!(shell.children("desktop.page_header.prop"), before);
+        } else {
+            shell.mouse_up_xy(x, gap);
+            let after = shell.children("desktop.page_header.prop");
+            assert_eq!(after[..3], ["tags", "pageWidth", "docPrimaryMode"]);
+        }
+        assert!(shell.bounds(INDICATOR).is_none());
+    }
+}
+
+#[test]
+fn property_drop_resolves_release_position_without_a_final_move() {
+    const INDICATOR: &str = "desktop.page_header.properties.drop_indicator";
+    for (location, insert_at) in [("upper half", Some(0)), ("source", None), ("gap", Some(1))] {
+        let shell = Shell::open(|_| {});
+        shell.open_table();
+        let mut expected = shell.children("desktop.page_header.prop");
+        let index = || {
+            shell.update(|view, _, _| {
+                view.state
+                    .store
+                    .workspace_custom_properties()
+                    .into_iter()
+                    .find(|row| row.id == "pageWidth")
+                    .map(|row| row.index)
+            })
+        };
+        let source_index = index();
+        let source = shell.bounds("desktop.page_header.prop.pageWidth").unwrap();
+        let tags = shell.bounds("desktop.page_header.prop.tags").unwrap();
+        let next = shell
+            .bounds("desktop.page_header.prop.docPrimaryMode")
+            .unwrap();
+        let from = (source.x + 24.0, source.y + source.height / 2.0);
+        let x = tags.x + 24.0;
+        let release = match location {
+            "upper half" => (x, tags.y + tags.height * 0.25),
+            "source" => from,
+            "gap" => (x, (tags.bottom() + next.y) / 2.0),
+            _ => unreachable!(),
+        };
+        shell.drag_move_xy(from, (x, tags.y + tags.height * 0.75), 6);
+        assert!(shell.bounds(INDICATOR).is_some(), "{location}");
+        shell.mouse_up_xy(release.0, release.1);
+
+        if let Some(insert_at) = insert_at {
+            let from = expected.iter().position(|id| id == "pageWidth").unwrap();
+            let id = expected.remove(from);
+            expected.insert(insert_at, id);
+        } else {
+            assert_eq!(index(), source_index, "releasing on source writes no index");
+        }
+        assert_eq!(
+            shell.children("desktop.page_header.prop"),
+            expected,
+            "{location}"
+        );
+        assert!(shell.bounds(INDICATOR).is_none(), "{location}");
+    }
+}
+
+#[test]
+fn builtin_property_menu_keyboard_outside_click_drag_cancel_and_readonly_guards() {
+    let shell = Shell::open(|_| {});
+    shell.click(TOGGLE);
+
+    // Keyboard arrow navigation + Enter + Escape focus restore.
+    shell.click("desktop.page_header.prop.tags.name");
+    assert!(
+        shell
+            .bounds("desktop.page_header.custom.menu.edit")
+            .is_some()
+    );
+    shell.key("down");
+    shell.key("down");
+    shell.key("enter");
+    assert_eq!(
+        shell.update(|view, _, _| {
+            view.state
+                .store
+                .workspace_custom_properties()
+                .into_iter()
+                .find(|row| row.id == "tags")
+                .and_then(|row| row.show)
+        }),
+        Some("hide-when-empty".to_owned())
+    );
+    shell.key("escape");
+    assert!(
+        shell
+            .bounds("desktop.page_header.custom.menu.edit")
+            .is_none()
+    );
+
+    // Outside click closes menu.
+    shell.click("desktop.page_header.prop.createdAt.name");
+    assert!(
+        shell
+            .bounds("desktop.page_header.custom.menu.edit")
+            .is_some()
+    );
+    shell.click_xy(10.0, 10.0);
+    assert!(
+        shell
+            .bounds("desktop.page_header.custom.menu.edit")
+            .is_none()
+    );
+
+    // always-hide removes row from collapsed table and closes menu; More reveals it again.
+    shell.click("desktop.page_header.prop.createdAt.name");
+    shell.click("desktop.page_header.custom.visibility.always-hide");
+    assert!(shell.bounds("desktop.page_header.prop.createdAt").is_none());
+    assert!(
+        shell
+            .bounds("desktop.page_header.custom.menu.edit")
+            .is_none()
+    );
+    shell.click("desktop.page_header.properties.more");
+    assert!(shell.bounds("desktop.page_header.prop.createdAt").is_some());
+
+    // Drag indicator appears mid-drag; Escape cancels without reordering.
+    let order_before = shell.children("desktop.page_header.prop");
+    let src = shell
+        .bounds("desktop.page_header.prop.pageWidth")
+        .expect("pageWidth");
+    let dst = shell.bounds("desktop.page_header.prop.tags").expect("tags");
+    shell.drag_move_xy(
+        (src.x + 24.0, src.y + src.height / 2.0),
+        (dst.x + 24.0, dst.y + dst.height * 0.25),
+        6,
+    );
+    assert!(
+        shell
+            .bounds("desktop.page_header.properties.drop_indicator")
+            .is_some(),
+        "drop indicator must appear during drag"
+    );
+    shell.key("escape");
+    shell.mouse_up_xy(dst.x + 24.0, dst.y + dst.height * 0.25);
+    assert!(
+        shell
+            .bounds("desktop.page_header.properties.drop_indicator")
+            .is_none()
+    );
+    assert_eq!(shell.children("desktop.page_header.prop"), order_before);
+
+    // Read-only (locked) document disables name menus and drag reordering.
+    let readonly_shell = Shell::open(|_| {});
+    readonly_shell.update(|view, _, cx| {
+        let pane = view.state.split.active();
+        let (pane, tab) = (pane.id, pane.active_tab().id);
+        view.toggle_pane_lock(pane, tab, DOC);
+        cx.notify();
+    });
+    readonly_shell.frame();
+    readonly_shell.click(TOGGLE);
+    assert!(
+        readonly_shell
+            .bounds("desktop.page_header.prop.tags.name")
+            .is_none(),
+        "read-only doc must not expose editable property name trigger"
+    );
+    let ro_before = readonly_shell.children("desktop.page_header.prop");
+    readonly_shell.drag_row("updatedAt", "tags", false);
+    assert_eq!(
+        readonly_shell.children("desktop.page_header.prop"),
+        ro_before
+    );
+}
