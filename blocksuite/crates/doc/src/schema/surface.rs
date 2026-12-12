@@ -105,15 +105,6 @@ fn nonzero_seed(seed: i32) -> i32 {
     if seed == 0 { 1 } else { seed }
 }
 
-/// Wrap a plain JSON array for insertion as a single `Y.Map` entry.
-///
-/// `y-octo`'s `From<Any> for Content` converts a top-level `Any::Array(v)` into
-/// multi-element `Content::Any(v)`. Wrapping once produces `Content::Any(vec![Any::Array(v)])`,
-/// matching Yjs `yMap.set(key, array)`.
-pub fn map_array_any(items: Vec<Any>) -> Any {
-    Any::Array(vec![Any::Array(items)])
-}
-
 impl SurfaceElementSpec {
     pub fn element_type(&self) -> &'static str {
         match self {
@@ -191,7 +182,7 @@ impl SurfaceElementSpec {
                     ("maxWidth".to_string(), SessionValue::Any(Any::False)),
                     (
                         "padding".to_string(),
-                        SessionValue::Any(map_array_any(vec![Any::Integer(10), Any::Integer(20)])),
+                        SessionValue::Any(Any::Array(vec![Any::Integer(10), Any::Integer(20)])),
                     ),
                     (
                         "radius".to_string(),
@@ -324,7 +315,7 @@ impl SurfaceElementSpec {
                 if let Some([x, y, w, h]) = label_xywh {
                     entries.push((
                         "labelXYWH".to_string(),
-                        SessionValue::Any(map_array_any(vec![
+                        SessionValue::Any(Any::Array(vec![
                             Any::Float64(x.into()),
                             Any::Float64(y.into()),
                             Any::Float64(w.into()),
@@ -334,7 +325,7 @@ impl SurfaceElementSpec {
                 }
             }
             Self::Brush { seed, points, xywh } => {
-                let any_points = map_array_any(
+                let any_points = Any::Array(
                     points
                         .into_iter()
                         .map(|pt| {
@@ -358,7 +349,7 @@ impl SurfaceElementSpec {
                 ]);
             }
             Self::Highlighter { seed, points, xywh } => {
-                let any_points = map_array_any(
+                let any_points = Any::Array(
                     points
                         .into_iter()
                         .map(|pt| {

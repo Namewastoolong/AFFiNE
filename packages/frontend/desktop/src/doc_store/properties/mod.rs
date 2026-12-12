@@ -883,8 +883,7 @@ mod tests {
             ("true", Any::True, true),
             ("false", Any::False, false),
             ("number", Any::Integer(0), true),
-            // The outer vector holds one Yjs item with the array as its value.
-            ("array", Any::Array(vec![Any::Array(Vec::new())]), true),
+            ("array", Any::Array(Vec::new()), true),
             ("object", Any::Object(Default::default()), true),
             ("nan", Any::Float64(f64::NAN.into()), false),
             ("inf", Any::Float64(f64::INFINITY.into()), false),

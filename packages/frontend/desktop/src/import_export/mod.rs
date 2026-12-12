@@ -30,6 +30,7 @@ use affine_store::directory::{CreateDocId, CreateDocRequest, DocId, DocMode, Wor
 use anyhow::{Context as _, Result, bail, ensure};
 use blocksuite_editor::clipboard::{Slice, SliceBlock, sanitize::sanitize_slice};
 use blocksuite_playground_doc::{
+    crdt_v1::new_doc_session,
     read::{BlockContent, PageSnapshot},
     schema::BlockSpec,
     session::PageDocSession,
@@ -183,7 +184,7 @@ impl ImportedDoc {
         _now_ms: i64,
     ) -> Result<Self> {
         let client_id = validate_client_id(client_id)?;
-        let mut session = DocSession::<()>::with_config(
+        let mut session = new_doc_session::<()>(
             DocOptions::from_identity(client_id, id.clone()).auto_gc(true),
             SessionConfig {
                 undo: SessionUndoConfig::Disabled,

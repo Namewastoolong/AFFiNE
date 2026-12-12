@@ -286,3 +286,70 @@ pub(super) fn take_keyed_entry(
     }
     Ok(Some(SessionValue::Map(merged)))
 }
+
+#[cfg(test)]
+#[path = "../../../tests/support/yjs.rs"]
+mod yjs;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::json;
+    use y_octo::TypePath;
+
+    use super::*;
+
+    #[test]
+    #[ignore = "Requires Node.js and the repository's Yjs dependency"]
+    fn js_map_array_fields_survive_keyed_entry_move_and_patch() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let cases = yjs::array_cases();
+        let update = yjs::seed(
+            &project,
+            r#"
+            import { readFileSync } from 'node:fs';
+            import * as Y from 'yjs';
+            const cases = JSON.parse(readFileSync(0, 'utf8'));
+            const doc = new Y.Doc();
+            const rows = new Y.Array();
+            doc.getMap('test').set('rows', rows);
+            const fields = Object.fromEntries(cases.map((value, index) => [String(index), value]));
+            rows.push([new Y.Map(Object.entries({ id: 'move', ...fields })), { id: 'patch', ...fields }]);
+            process.stdout.write(JSON.stringify(Array.from(Y.encodeStateAsUpdate(doc))));
+            "#,
+            &json!(cases),
+        );
+        for operation in ["move", "patch"] {
+            let mut page = PageDocSession::new("keyed", 5).unwrap();
+            page.apply_remote_update_v1(&update).unwrap();
+            let array = TypePath::root("test").key("rows").into();
+            page.structural_edit(1, |page| {
+                if operation == "move" {
+                    let value = take_keyed_entry(page, &array, ("id", "move"))?.unwrap();
+                    page.inner_mut().array_push(&array, vec![value])?;
+                } else {
+                    assert!(update_keyed_field(
+                        page,
+                        &array,
+                        ("id", "patch"),
+                        ("name", &SessionValue::Any(Any::String("Patched".into()))),
+                    )?);
+                }
+                Ok(())
+            })
+            .unwrap();
+            let checks = json!(
+                cases
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| {
+                        json!([["test", "rows", 1, index.to_string()], value])
+                    })
+                    .collect::<Vec<_>>()
+            );
+            yjs::assert_native_map_arrays(page.inner(), &checks);
+            yjs::assert_map_arrays(&project, &page.encode_update_v1().unwrap(), &checks);
+        }
+    }
+}

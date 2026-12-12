@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use blocksuite_playground_doc::{schema::map_array_any, session::PageDocSession};
+use blocksuite_playground_doc::session::PageDocSession;
 use serde_json::{Map, Value};
 use y_octo::{Any, SessionValue, TextDeltaOp, TextInsert};
 
@@ -307,9 +307,7 @@ pub(super) fn block_json_to_session_value(
     }
 }
 
-/// Surface element field conversion inside `prop:elements.value`: plain JSON arrays on a
-/// surface element `Y.Map` (`padding`, `points`, `labelXYWH`) must be wrapped via `map_array_any`
-/// so `y-octo`'s `From<Any> for Content` preserves empty and single-element JS arrays.
+/// Convert surface fields. Keep JSON arrays as plain arrays inside `prop:elements.value`.
 pub(super) fn surface_json_to_session_value(v: &Value) -> SessionValue {
     match v {
         Value::Object(map) => {
@@ -326,9 +324,6 @@ pub(super) fn surface_json_to_session_value(v: &Value) -> SessionValue {
                     .map(|(k, val)| (k.clone(), surface_json_to_session_value(val)))
                     .collect(),
             )
-        }
-        Value::Array(arr) => {
-            SessionValue::Any(map_array_any(arr.iter().map(json_to_any).collect()))
         }
         _ => SessionValue::Any(json_to_any(v)),
     }

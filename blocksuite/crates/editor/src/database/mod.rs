@@ -23,6 +23,8 @@ mod filter_sort_bar;
 mod format;
 mod group;
 mod group_label;
+#[cfg(test)]
+mod map_array_tests;
 mod popover_overlay;
 mod query;
 mod render;

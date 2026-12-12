@@ -7,6 +7,7 @@ use affine_store::{
     workspace_db::{PendingDocUpdate, WorkspaceDbTableName, WorkspaceRootDoc},
 };
 use blocksuite_playground_doc::{
+    crdt_v1::new_doc_session,
     read::{BlockContent, PageSnapshot},
     session::PageDocSession,
     try_random_client_id,
@@ -590,7 +591,7 @@ fn first_nonempty_block_text(snapshot: &PageSnapshot) -> Option<String> {
 
 fn open_root_y_doc(root: &WorkspaceRootDoc, client_id: u64) -> Option<DocSession<()>> {
     let bytes = root.encode_update_v1().ok()?;
-    let mut doc = DocSession::with_config(
+    let mut doc = new_doc_session(
         DocOptions::from_identity(client_id, root.space_id().to_owned()),
         SessionConfig {
             undo: SessionUndoConfig::Disabled,

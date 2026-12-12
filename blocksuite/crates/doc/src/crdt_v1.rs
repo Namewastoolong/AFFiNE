@@ -4,10 +4,22 @@
 use y_octo::{
     Any, DocOptions, DocSession, JwstCodecError, SessionConfig, SessionReadValue,
     SessionUndoConfig, StateVector, TypePath, TypeTarget, Update, diff_update_v1, merge_updates_v1,
-    revert_update_v1, validate_update_v1,
+    revert_update_v1_with_max_remote_integration_steps, validate_update_v1,
 };
 
 use crate::{DocResult, read::PageSnapshot, session::PageDocSession};
+
+/// A budget error can leave an integrated prefix missing from storage.
+pub const REMOTE_INTEGRATION_MAX_STEPS: usize = usize::MAX;
+
+pub fn new_doc_session<M: Clone + Send + Sync + 'static>(
+    options: DocOptions,
+    config: SessionConfig,
+) -> DocSession<M> {
+    let mut session = DocSession::with_config(options, config);
+    session.set_max_remote_integration_steps(REMOTE_INTEGRATION_MAX_STEPS);
+    session
+}
 
 fn is_empty_crdt_update(bin: &[u8]) -> bool {
     bin.is_empty() || bin == [0, 0]
@@ -34,7 +46,8 @@ pub fn merge_crdt_updates_v1(updates: &[&[u8]]) -> DocResult<Vec<u8>> {
 pub fn validate_crdt_snapshot_v1(snapshot: &[u8]) -> DocResult {
     let mut doc = DocOptions::from_identity(0, String::new())
         .auto_gc(false)
-        .build();
+        .build()
+        .with_max_remote_integration_steps(REMOTE_INTEGRATION_MAX_STEPS);
     doc.apply_update(Update::decode_v1(snapshot)?)?;
     if doc.has_pending_updates() {
         return Err(
@@ -70,7 +83,11 @@ pub fn crdt_update_waits_beyond_sv_v1(sv: &[u8], update: &[u8]) -> DocResult<boo
 
 /// Create a forward V1 update that restores a snapshot from the same document.
 pub fn revert_crdt_update_v1(current: &[u8], target: &[u8]) -> DocResult<Vec<u8>> {
-    Ok(revert_update_v1(current, target)?)
+    Ok(revert_update_v1_with_max_remote_integration_steps(
+        current,
+        target,
+        REMOTE_INTEGRATION_MAX_STEPS,
+    )?)
 }
 
 /// Extract `(page_id, subdoc_guid)` mappings from an encoded Yjs v1 root workspace document.
@@ -82,7 +99,7 @@ pub fn extract_page_subdoc_mappings(
         return Ok(Vec::new());
     }
     let options = DocOptions::from_identity(1, root_doc_id.to_string());
-    let mut session = DocSession::<()>::with_config(
+    let mut session = new_doc_session::<()>(
         options,
         SessionConfig {
             undo: SessionUndoConfig::Disabled,
@@ -137,6 +154,80 @@ mod tests {
     use y_octo::{Doc, DocOptions};
 
     use super::*;
+
+    #[test]
+    fn page_session_applies_a_complete_update_with_the_default_budget() {
+        use crate::schema::BlockSpec;
+
+        let mut source = PageDocSession::new("budget", 1).unwrap();
+        source
+            .add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Budget".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+        for id in ["one", "two", "three"] {
+            source
+                .add_block(id, BlockSpec::Note { xywh: None }, Some("root"), None, 2)
+                .unwrap();
+        }
+        let update = source.encode_update_v1().unwrap();
+
+        let mut limited = PageDocSession::new("budget", 2).unwrap();
+        limited.inner_mut().set_max_remote_integration_steps(1);
+        assert!(matches!(
+            limited.apply_remote_update_v1(&update),
+            Err(crate::DocError::Codec(err)) if err.is_integration_step_budget()
+        ));
+
+        let mut replica = PageDocSession::new("budget", 3).unwrap();
+        assert_eq!(replica.inner().max_remote_integration_steps(), usize::MAX);
+        replica.apply_remote_update_v1(&update).unwrap();
+        assert_eq!(
+            replica.encode_state_vector_v1().unwrap(),
+            source.encode_state_vector_v1().unwrap()
+        );
+        assert_eq!(
+            replica
+                .read_page_snapshot()
+                .unwrap()
+                .root
+                .unwrap()
+                .children
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn session_array_push_and_insert_keep_plain_arrays_as_single_items() {
+        use y_octo::{SessionValue, YTypeKind};
+
+        let mut session = new_doc_session::<()>(
+            DocOptions::from_identity(1, "array".into()),
+            SessionConfig {
+                undo: SessionUndoConfig::Disabled,
+            },
+        );
+        let target = TypeTarget::from(session.ensure_root("values", YTypeKind::Array).unwrap());
+        let a = Any::Array(vec![Any::Integer(1), Any::Array(vec![Any::Integer(2)])]);
+        let b = Any::Array(Vec::new());
+        session
+            .array_push(&target, vec![SessionValue::Any(a.clone())])
+            .unwrap();
+        session
+            .array_insert(&target, 0, vec![SessionValue::Any(b.clone())])
+            .unwrap();
+        assert_eq!(
+            session.read_array(&target).unwrap(),
+            [SessionReadValue::Any(b), SessionReadValue::Any(a)]
+        );
+    }
 
     #[test]
     fn merge_and_extract_subdoc_guids_handle_real_yjs_v1_and_corrupt_frames() {

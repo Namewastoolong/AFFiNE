@@ -5,6 +5,11 @@ mod root_doc_pages;
 pub mod share_destinations;
 mod table_serde;
 pub mod tables;
+#[cfg(test)]
+use blocksuite_playground_doc::session::any_to_normalized_json;
+#[cfg(test)]
+#[path = "../../../../../blocksuite/crates/doc/tests/support/yjs.rs"]
+mod yjs;
 
 pub use crate::LOCAL_USER_ID;
 

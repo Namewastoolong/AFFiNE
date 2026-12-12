@@ -12,7 +12,7 @@ use blocksuite_playground_doc::{
         BlockContent, PageSnapshot, SurfaceElement, SurfaceElementKind, SurfaceMindmap,
         SurfaceShape,
     },
-    schema::{SurfaceElementSpec, map_array_any},
+    schema::SurfaceElementSpec,
     session::PageDocSession,
 };
 use ui::{FontWeight, TextRun, WindowTextSystem, px};
@@ -384,7 +384,7 @@ pub(crate) fn add_default_mindmap_shapes(
                 surface_id,
                 id,
                 "padding",
-                SessionValue::Any(map_array_any(vec![
+                SessionValue::Any(Any::Array(vec![
                     Any::Integer(DEFAULT_MINDMAP_CHILD_PADDING[0]),
                     Any::Integer(DEFAULT_MINDMAP_CHILD_PADDING[1]),
                 ])),

@@ -11,7 +11,7 @@ use blocksuite_playground_doc::{
     DocError, DocResult,
     fractional_index::generate_key_between,
     read::{MindmapLayoutType, MindmapNodeDetail, MindmapStyle, SurfaceMindmap},
-    schema::{ConnectorEndpointSpec, MindmapNodeSpec, SurfaceElementSpec, map_array_any},
+    schema::{ConnectorEndpointSpec, MindmapNodeSpec, SurfaceElementSpec},
     session::PageDocSession,
 };
 use ui::{AnyElement, Bounds, ClipboardItem, Context, Pixels, Point, Size, UTF16Selection, Window};
@@ -69,7 +69,7 @@ pub(in crate::edgeless) fn write_item_delta(
                     surface_id,
                     &item.id,
                     "labelXYWH",
-                    SessionValue::Any(map_array_any(label.to_vec())),
+                    SessionValue::Any(Any::Array(label.to_vec())),
                     now_ms,
                 )?;
             }

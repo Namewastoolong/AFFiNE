@@ -1013,6 +1013,29 @@ fn malformed_and_incomplete_snapshots_clear_preview_and_fail_before_archive() {
     assert_eq!(live.encode_update_v1().unwrap(), before);
 }
 
+#[test]
+fn history_revert_reports_a_compensation_error_for_a_newer_snapshot() {
+    let live = seeded_page();
+    let before = live.encode_update_v1().unwrap();
+    let mut newer = PageDocSession::new(DOC, 67).unwrap();
+    newer.apply_remote_update_v1(&before).unwrap();
+    newer.insert_text("b", "prop:text", 1, "newer ", 2).unwrap();
+
+    assert!(matches!(
+        prepare_revert(
+            &HistoryRevertSession::default(),
+            &live,
+            &scope("account"),
+            GENERATION,
+            WORKSPACE,
+            &entry(2),
+            snapshot(&newer, 2),
+        ),
+        Err(HistoryRevertError::Compensation(_))
+    ));
+    assert_eq!(live.encode_update_v1().unwrap(), before);
+}
+
 #[tokio::test]
 async fn empty_v1_and_current_version_skip_archive_but_a_blank_page_can_recover() {
     let mut live = PageDocSession::new(DOC, 17).unwrap();

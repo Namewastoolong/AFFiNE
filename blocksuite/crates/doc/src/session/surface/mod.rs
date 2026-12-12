@@ -547,7 +547,7 @@ impl PageDocSession {
     /// Commit a connector label on close (matching BlockSuite `edgeless-connector-label-editor.ts`):
     /// - If `trimmed_text.is_empty()`, removes `"text"`, `"labelXYWH"`, and `"labelOffset"`.
     /// - Otherwise sets `labelDisplay: true`, writes `labelOffset` (`{ distance: 0.5, anchor: "center" }`)
-    ///   as a plain `Any::Object` if absent, and writes `labelXYWH` wrapped via [`crate::schema::map_array_any`].
+    ///   as a plain `Any::Object` if absent, and writes `labelXYWH` as a plain array.
     pub fn commit_connector_label(
         &mut self,
         surface_block_id: &str,
@@ -592,7 +592,7 @@ impl PageDocSession {
             ("labelDisplay".to_string(), SessionValue::Any(Any::True)),
             (
                 "labelXYWH".to_string(),
-                SessionValue::Any(crate::schema::map_array_any(
+                SessionValue::Any(Any::Array(
                     label_xywh
                         .into_iter()
                         .map(|v| Any::Float64(v.into()))

@@ -29,6 +29,7 @@ use y_octo::{
 /// Maximum HTTP body size for `/api/collection/{id}/blob/{key}` (64 MiB).
 const MAX_BLOB_BODY_BYTES: usize = crate::MAX_BLOB_BYTES;
 
+use crate::crdt_v1::new_doc_session;
 use crate::wire::{
     RoomBinaryFrame, RoomControlFrame, decode_binary_frame, decode_control_frame,
     encode_binary_frame, encode_control_frame,
@@ -128,7 +129,7 @@ impl RoomState {
     fn doc_mut(&mut self, doc_id: &str) -> &mut DocSession<()> {
         let hub_client_id = self.hub_client_id;
         self.docs.entry(doc_id.to_string()).or_insert_with(|| {
-            DocSession::with_config(
+            new_doc_session(
                 DocOptions::from_identity(hub_client_id, doc_id.to_string()),
                 SessionConfig {
                     undo: SessionUndoConfig::Disabled,

@@ -1033,9 +1033,7 @@ async fn main() {
                         &surface_id,
                         &element_id,
                         "points",
-                        SessionValue::Any(blocksuite_playground_doc::schema::map_array_any(
-                            encoded,
-                        )),
+                        SessionValue::Any(Any::Array(encoded)),
                         now_ms,
                     )
                     .unwrap()
@@ -1067,9 +1065,7 @@ async fn main() {
                         &surface_id,
                         &element_id,
                         "labelXYWH",
-                        SessionValue::Any(blocksuite_playground_doc::schema::map_array_any(
-                            encoded,
-                        )),
+                        SessionValue::Any(Any::Array(encoded)),
                         now_ms,
                     )
                     .unwrap()
@@ -1355,16 +1351,20 @@ async fn main() {
 }
 
 #[cfg(test)]
+use blocksuite_playground_doc::session::any_to_normalized_json;
+
+#[cfg(test)]
+#[path = "../tests/support/yjs.rs"]
+mod yjs;
+
+#[cfg(test)]
 mod surface_roundtrip {
     use super::*;
     use blocksuite_playground_doc::{
         read::{BlockContent, ColorValue, ConnectorMode, ShapeType, SurfaceElementKind},
         session::PageDocSession,
     };
-    use std::{
-        path::Path,
-        process::{Command, Stdio},
-    };
+    use std::path::Path;
 
     /// Exercise Yjs constructors as well as mutations of the nested shared maps and texts.
     /// The room-sync Store test separately checks initial hydration sends no outbound update.
@@ -1397,21 +1397,7 @@ mod surface_roundtrip {
           process.stdout.write(JSON.stringify(Array.from(Y.encodeStateAsUpdate(doc))));
         "#;
         let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mut child = Command::new("node")
-            .current_dir(project)
-            .args(["--input-type=module", "-e", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        serde_json::to_writer(
-            child.stdin.take().unwrap(),
-            &page.encode_update_v1().unwrap(),
-        )
-        .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success());
-        let update: Vec<u8> = serde_json::from_slice(&output.stdout).unwrap();
+        let update = yjs::seed(&project, script, &json!(page.encode_update_v1().unwrap()));
         page.apply_remote_update_v1(&update).unwrap();
         let before = page.encode_update_v1().unwrap();
         let tree = page.read_page_snapshot().unwrap();
@@ -1474,6 +1460,148 @@ mod surface_roundtrip {
         assert_eq!(children, &["c", "h", "s"]);
         assert_eq!(title.plain, "set");
         assert_eq!(before, page.encode_update_v1().unwrap());
+    }
+
+    #[test]
+    fn js_authored_surface_arrays_survive_body_clone() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let cases = yjs::array_cases();
+        let update = yjs::seed(
+            &project,
+            r#"
+            import { readFileSync } from 'node:fs';
+            import * as Y from 'yjs';
+            const cases = JSON.parse(readFileSync(0, 'utf8'));
+            const doc = new Y.Doc();
+            const blocks = doc.getMap('blocks');
+            blocks.set('root', new Y.Map([
+              ['sys:id', 'root'], ['sys:flavour', 'affine:page'], ['sys:version', 2],
+              ['sys:children', new Y.Array()], ['prop:title', new Y.Text('Source')],
+            ]));
+            blocks.get('root').get('sys:children').push(['surface']);
+            const elements = new Y.Map();
+            blocks.set('surface', new Y.Map([
+              ['sys:id', 'surface'], ['sys:flavour', 'affine:surface'], ['sys:version', 5],
+              ['sys:children', new Y.Array()],
+              ['prop:elements', new Y.Map([['type', '$blocksuite:internal:native$'], ['value', elements]])],
+            ]));
+            for (const [index, value] of cases.entries()) {
+              const id = String(index);
+              elements.set(id, new Y.Map([
+                ['id', id], ['index', 'a' + index], ['type', 'brush'],
+                ['points', value], ['padding', value], ['labelXYWH', value],
+              ]));
+            }
+            process.stdout.write(JSON.stringify(Array.from(Y.encodeStateAsUpdate(doc))));
+            "#,
+            &json!(cases),
+        );
+        let mut source = PageDocSession::new("source", 30).unwrap();
+        source.apply_remote_update_v1(&update).unwrap();
+        let mut target = PageDocSession::new("target", 31).unwrap();
+        target
+            .add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Target".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+
+        let mut next = 0;
+        target
+            .clone_body_blocks_from(
+                &source,
+                &mut || {
+                    next += 1;
+                    format!("copy-{next}")
+                },
+                2,
+            )
+            .unwrap()
+            .unwrap();
+
+        let source_snapshot = source.read_page_snapshot().unwrap();
+        let target_snapshot = target.read_page_snapshot().unwrap();
+        let BlockContent::Surface {
+            elements: source_elements,
+            ..
+        } = &source_snapshot.block("surface").unwrap().content
+        else {
+            panic!("expected source surface");
+        };
+        let BlockContent::Surface {
+            elements: copies, ..
+        } = &target_snapshot.block("copy-1").unwrap().content
+        else {
+            panic!("expected cloned surface");
+        };
+        assert_eq!(copies.len(), cases.len());
+        let mut checks = Vec::new();
+        for (original, copy) in source_elements.iter().zip(copies) {
+            let expected = &cases[original.id.parse::<usize>().unwrap()];
+            for key in ["points", "padding", "labelXYWH"] {
+                assert_eq!(&original.props[key], expected, "JS input: {key}");
+                assert_eq!(&copy.props[key], expected, "native copy: {key}");
+                checks.push(json!([
+                    ["blocks", "copy-1", "prop:elements", "value", copy.id, key],
+                    expected,
+                ]));
+            }
+        }
+        let checks = json!(checks);
+        yjs::assert_native_map_arrays(target.inner(), &checks);
+        yjs::assert_map_arrays(&project, &target.encode_update_v1().unwrap(), &checks);
+    }
+
+    #[test]
+    fn js_authored_surface_note_style_arrays_survive_object_lift() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut page = PageDocSession::new("note-style", 34).unwrap();
+        page.add_block("note", BlockSpec::Note { xywh: None }, None, None, 1)
+            .unwrap();
+        let cases = yjs::array_cases();
+        let style: serde_json::Map<_, _> = cases
+            .iter()
+            .enumerate()
+            .map(|(index, value)| (index.to_string(), value.clone()))
+            .collect();
+        let value = serde_json::from_value(json!({ "style": style })).unwrap();
+        page.set_block_prop("note", "prop:edgeless", y_octo::SessionValue::Any(value), 2)
+            .unwrap();
+        page.structural_edit(3, |page| {
+            page.set_note_edgeless_prop(
+                "note",
+                &["style", "shadowType"],
+                y_octo::SessionValue::Any("none".into()),
+                3,
+            )
+        })
+        .unwrap()
+        .unwrap();
+        let checks = json!(
+            cases
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    json!([
+                        [
+                            "blocks",
+                            "note",
+                            "prop:edgeless",
+                            "style",
+                            index.to_string()
+                        ],
+                        value
+                    ])
+                })
+                .collect::<Vec<_>>()
+        );
+        yjs::assert_native_map_arrays(page.inner(), &checks);
+        yjs::assert_map_arrays(&project, &page.encode_update_v1().unwrap(), &checks);
     }
 
     #[test]
@@ -1624,23 +1752,11 @@ mod surface_roundtrip {
           process.stdout.write(JSON.stringify(Array.from(Y.encodeStateAsUpdate(webDoc))));
         "#;
         let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mut child = Command::new("node")
-            .current_dir(project)
-            .args(["--input-type=module", "-e", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let payload = serde_json::json!({ "base": base_update, "native": native_update });
-        serde_json::to_writer(child.stdin.take().unwrap(), &payload).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "node yjs interop failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+        let merged = yjs::seed(
+            &project,
+            script,
+            &json!({ "base": base_update, "native": native_update }),
         );
-        let merged: Vec<u8> = serde_json::from_slice(&output.stdout).unwrap();
         page.apply_remote_update_v1(&merged).unwrap();
         let snap = page.read_page_snapshot().unwrap();
         let BlockContent::Surface { elements, .. } = &snap.block("surface").unwrap().content else {

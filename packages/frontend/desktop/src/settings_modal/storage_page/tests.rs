@@ -94,7 +94,7 @@ fn blob_references_cover_every_root_and_fail_closed() {
     let mut store = DesktopDocStore::seed_showcase("2026-12-02");
     let live = store.create_doc("Live", DocMode::Page, None, NOW);
     let trashed = store.create_doc("Trashed", DocMode::Page, None, NOW);
-    let nested = Any::Array(vec![Any::Array(vec![Any::String("nested".into())])]);
+    let nested = Any::Array(vec![Any::String("nested".into())]);
     for (doc, client, block, flavour, prop, value) in [
         (
             &live,

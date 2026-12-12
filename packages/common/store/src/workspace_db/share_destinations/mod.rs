@@ -400,27 +400,30 @@ impl WorkspaceRootDoc {
         else {
             return Err(StoreError::DocNotFound(page_id.to_string()));
         };
-        let (tags_to_append, existing_tags_arr) = if dedup_tags.is_empty() {
-            (Vec::new(), None)
+        let stored_tags = if dedup_tags.is_empty() {
+            None
         } else {
-            let tags = self
-                .root
+            self.root
                 .get_map_value(&page_target, "tags")
-                .map_err(y_error)?;
-            let (existing_tags, target) = match tags {
-                Some(SessionReadValue::Array(id)) => {
-                    let target = TypeTarget::Identity(id.clone());
-                    let tags = self.read_page_tags(SessionReadValue::Array(id))?;
-                    (tags.into_iter().collect::<BTreeSet<_>>(), Some(target))
-                }
-                _ => (BTreeSet::new(), None),
-            };
-            let added = dedup_tags
-                .into_iter()
-                .filter(|id| !existing_tags.contains(id) && defined_tags.contains(id))
-                .collect::<Vec<_>>();
-            (added, target)
+                .map_err(y_error)?
         };
+        let shared_tags = match &stored_tags {
+            Some(SessionReadValue::Array(id)) => {
+                self.read_page_tags(SessionReadValue::Array(id.clone()))?
+            }
+            _ => Vec::new(),
+        };
+        let mut existing_tags: BTreeSet<_> = shared_tags.iter().map(String::as_str).collect();
+        if let Some(SessionReadValue::Any(Any::Array(values))) = &stored_tags {
+            existing_tags.extend(values.iter().filter_map(|value| match value {
+                Any::String(tag) => Some(tag.as_str()),
+                _ => None,
+            }));
+        }
+        let tags_to_append = dedup_tags
+            .into_iter()
+            .filter(|id| !existing_tags.contains(id.as_str()) && defined_tags.contains(id))
+            .collect::<Vec<_>>();
 
         if tags_to_append.is_empty() && col_mutation.is_none() {
             return Ok(None);
@@ -428,17 +431,27 @@ impl WorkspaceRootDoc {
 
         self.with_tx(|root| {
             if !tags_to_append.is_empty() {
-                let tag_vals: Vec<SessionValue> = tags_to_append
-                    .into_iter()
-                    .map(|s| SessionValue::Any(Any::String(s)))
-                    .collect();
-                if let Some(arr_target) = existing_tags_arr {
-                    root.array_push(&arr_target, tag_vals)
-                        .map_err(|e| StoreError::YOcto(e.to_string()))?;
-                } else {
-                    root.map_set(&page_target, "tags".into(), SessionValue::Array(tag_vals))
-                        .map_err(|e| StoreError::YOcto(e.to_string()))?;
+                let added = tags_to_append.into_iter().map(Any::String);
+                match stored_tags {
+                    Some(SessionReadValue::Array(id)) => root.array_push(
+                        &TypeTarget::Identity(id),
+                        added.map(SessionValue::Any).collect(),
+                    ),
+                    Some(SessionReadValue::Any(Any::Array(mut tags))) => {
+                        tags.extend(added);
+                        root.map_set(
+                            &page_target,
+                            "tags".into(),
+                            SessionValue::Any(Any::Array(tags)),
+                        )
+                    }
+                    _ => root.map_set(
+                        &page_target,
+                        "tags".into(),
+                        SessionValue::Array(added.map(SessionValue::Any).collect()),
+                    ),
                 }
+                .map_err(y_error)?;
             }
             if let Some(mutation) = col_mutation {
                 edit_list(
@@ -542,7 +555,7 @@ fn find_list(root: &DocSession<()>, name: &str, path: &[&str]) -> Option<Session
     Some(value)
 }
 
-fn array_values(
+pub(super) fn array_values(
     root: &DocSession<()>,
     value: SessionReadValue,
 ) -> StoreResult<Option<Vec<SessionReadValue>>> {
@@ -657,13 +670,8 @@ mod tests {
                 let properties = object([("tags", object([("options", value.clone())]))]);
                 root.map_set(&meta, "properties".into(), SessionValue::Any(properties))
                     .map_err(y_error)?;
-                // Store the collection value as one map item.
-                root.map_set(
-                    &setting,
-                    "collections".into(),
-                    SessionValue::Any(Any::Array(vec![value])),
-                )
-                .map_err(y_error)?;
+                root.map_set(&setting, "collections".into(), SessionValue::Any(value))
+                    .map_err(y_error)?;
                 Ok(())
             })?;
             check(&doc, count)?;

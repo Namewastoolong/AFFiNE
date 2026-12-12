@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
+use blocksuite_playground_doc::crdt_v1::new_doc_session;
 use sha2::{Digest, Sha256};
 use y_octo::{
     Any, DocOptions, DocSession, SessionConfig, SessionReadValue, SessionTxOrigin,
@@ -106,7 +107,7 @@ impl WorkspaceRootDoc {
     pub fn new(space_id: impl Into<String>, client_id: u64) -> Self {
         let space_id = space_id.into();
         let options = DocOptions::from_identity(client_id, space_id.clone());
-        let root = DocSession::with_config(
+        let root = new_doc_session(
             options,
             SessionConfig {
                 undo: SessionUndoConfig::Disabled,

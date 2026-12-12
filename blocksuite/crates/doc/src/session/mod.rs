@@ -31,6 +31,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use crate::crdt_v1::{REMOTE_INTEGRATION_MAX_STEPS, new_doc_session};
 use blocks::TxChildGraph;
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -276,7 +277,7 @@ impl PageDocSession {
     ) -> DocResult<Self> {
         let client_id = validate_client_id(client_id)?;
         let options = DocOptions::from_identity(client_id, page_id.into()).auto_gc(false);
-        let mut page = Self::without_undo(DocSession::with_config(
+        let mut page = Self::without_undo(new_doc_session(
             options,
             SessionConfig {
                 undo: SessionUndoConfig::Disabled,
@@ -297,7 +298,7 @@ impl PageDocSession {
             SessionUndoConfig::Disabled
         };
         Self::from_session(
-            DocSession::with_config(options, SessionConfig { undo }),
+            new_doc_session(options, SessionConfig { undo }),
             enable_undo,
         )
     }
@@ -306,7 +307,12 @@ impl PageDocSession {
         let options =
             DocOptions::from_identity(self.client_id(), self.guid().to_owned()).auto_gc(false);
         let undo = SessionUndoConfig::Disabled;
-        let session = DocSession::from_update_v1(bytes, options, SessionConfig { undo })?;
+        let session = DocSession::from_update_v1_with_max_remote_integration_steps(
+            bytes,
+            options,
+            SessionConfig { undo },
+            REMOTE_INTEGRATION_MAX_STEPS,
+        )?;
         Self::from_session(session, false)
     }
 

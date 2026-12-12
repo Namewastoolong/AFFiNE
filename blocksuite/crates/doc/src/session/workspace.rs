@@ -9,7 +9,10 @@ use y_octo::{
     SessionTxOrigin, SessionUndoConfig, SessionValue, TypePath, TypeTarget, YTypeKind,
 };
 
-use crate::{DocError, DocResult, schema::affine_block_versions, validate_client_id};
+use crate::{
+    DocError, DocResult, crdt_v1::new_doc_session, schema::affine_block_versions,
+    validate_client_id,
+};
 
 use super::{PageDocSession, PageMeta, RemoteApplyResult};
 
@@ -56,7 +59,7 @@ impl WorkspaceSession {
         let client_id = validate_client_id(client_id)?;
         let room = room.into();
         let options = DocOptions::from_identity(client_id, room.clone());
-        let mut root = DocSession::with_config(
+        let mut root = new_doc_session(
             options,
             SessionConfig {
                 undo: SessionUndoConfig::Disabled,
@@ -84,7 +87,7 @@ impl WorkspaceSession {
     ) -> DocResult<Vec<String>> {
         let client_id = validate_client_id(client_id)?;
         let options = DocOptions::from_identity(client_id, workspace_id.into()).auto_gc(false);
-        let mut root = DocSession::<()>::with_config(
+        let mut root = new_doc_session::<()>(
             options,
             SessionConfig {
                 undo: SessionUndoConfig::Disabled,

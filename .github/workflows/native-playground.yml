@@ -1733,12 +1733,14 @@ jobs:
         working-directory: packages/frontend
         run: cargo build --locked -p blocksuite-playground-doc --bin bs-relay --example bs_doc_driver
 
-      - name: Verify JS-authored surface snapshots without writeback
-        working-directory: packages/frontend
-        run: cargo test --locked -p blocksuite-playground-doc --example bs_doc_driver js_authored_surface
-
       - name: Install Linux fontconfig headers
         run: bash "$GITHUB_WORKSPACE/scripts/ci/apt-install.sh" libfontconfig1-dev libfreetype-dev
+
+      - name: Verify JS-authored surface snapshots without writeback
+        working-directory: packages/frontend
+        run: |
+          cargo test --locked -p blocksuite-playground-doc --example bs_doc_driver js_authored_surface
+          cargo test --locked -p blocksuite-playground-doc -p affine-store -p blocksuite-editor -p playground --lib js_map_array -- --ignored
 
       - name: Verify cloud awareness over Socket.IO
         working-directory: packages/frontend

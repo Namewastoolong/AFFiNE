@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use y_octo::{Any, SessionReadValue, SessionValue, TypeTarget};
 
-use super::WorkspaceRootDoc;
+use super::{WorkspaceRootDoc, share_destinations::array_values};
 use crate::error::{StoreError, StoreResult};
 
 impl WorkspaceRootDoc {
@@ -91,15 +91,11 @@ impl WorkspaceRootDoc {
     }
 
     pub(super) fn read_page_tags(&self, value: SessionReadValue) -> StoreResult<Vec<String>> {
-        let SessionReadValue::Array(id) = value else {
+        let Some(values) = array_values(&self.root, value)? else {
             return Ok(Vec::new());
         };
         let mut tags = Vec::new();
-        for value in self
-            .root
-            .read_array(&TypeTarget::Identity(id))
-            .map_err(|err| StoreError::YOcto(err.to_string()))?
-        {
+        for value in values {
             if let SessionReadValue::Any(Any::String(tag)) = value
                 && !tags.contains(&tag)
             {

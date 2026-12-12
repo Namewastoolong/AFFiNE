@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use blocksuite_playground_doc::crdt_v1::REMOTE_INTEGRATION_MAX_STEPS;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use y_octo::{AHashMap, Any, Doc, DocOptions, HashMapExt, Map, MapRead, StateVector, Value};
@@ -300,7 +301,9 @@ impl YjsTableDoc {
         client_id: u64,
     ) -> Self {
         let doc_id = doc_id.into();
-        let doc = DocOptions::from_identity(client_id, doc_id.clone()).build();
+        let doc = DocOptions::from_identity(client_id, doc_id.clone())
+            .build()
+            .with_max_remote_integration_steps(REMOTE_INTEGRATION_MAX_STEPS);
         let baseline_sv = doc.get_state_vector();
         Self {
             doc_id,
@@ -1158,6 +1161,37 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.value["updatedAt"].as_i64(), Some(ts_ms));
+    }
+
+    #[test]
+    #[ignore = "Requires Node.js and the repository's Yjs dependency"]
+    fn js_map_array_fields_survive_table_upsert_and_patch() {
+        use crate::workspace_db::yjs;
+        use std::path::Path;
+
+        let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut table = YjsTableDoc::new("settings", "key", &["key", "value"], 1);
+        let mut checks = Vec::new();
+        for (index, value) in yjs::array_cases().into_iter().enumerate() {
+            let upsert = format!("upsert-{index}");
+            table
+                .upsert_row(&json!({ "key": upsert, "value": value }))
+                .unwrap();
+            let patch = format!("patch-{index}");
+            table
+                .upsert_row(&json!({ "key": patch, "value": null, "sibling": true }))
+                .unwrap();
+            table
+                .patch_row_fields(&patch, &[("value", Some(value.clone()))])
+                .unwrap()
+                .unwrap();
+            for key in [&upsert, &patch] {
+                assert_eq!(table.get_raw_row(key).unwrap()["value"], value);
+                checks.push(json!([[key, "value"], value]));
+            }
+            assert_eq!(table.get_raw_row(&patch).unwrap()["sibling"], true);
+        }
+        yjs::assert_map_arrays(&project, &table.encode_update_v1().unwrap(), &json!(checks));
     }
 
     #[test]

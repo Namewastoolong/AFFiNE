@@ -57,6 +57,8 @@ mod label_hit;
 #[cfg(test)]
 mod linked_doc_conversion_tests;
 mod lock_ops;
+#[cfg(test)]
+mod map_array_tests;
 mod mindmap_branch_drag;
 mod mindmap_layout;
 mod mindmap_node_style;

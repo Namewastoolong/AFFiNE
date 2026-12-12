@@ -4,7 +4,7 @@ use blocksuite_editor::PlaygroundTheme;
 use blocksuite_editor::surface::mindmap::mindmap_branch_style;
 use blocksuite_playground_doc::read::{ColorValue, MindmapStyle};
 use serde_json::{Map, Value, json};
-use y_octo::{Any, SessionValue};
+use y_octo::SessionValue;
 
 fn wire_color(color: ColorValue) -> Value {
     match color {
@@ -133,9 +133,5 @@ pub(super) fn mindmap_node_path(
 }
 
 pub(super) fn style_field(value: &Value) -> SessionValue {
-    let encoded = super::paste_convert::json_to_any(value);
-    SessionValue::Any(match encoded {
-        Any::Array(items) => blocksuite_playground_doc::schema::map_array_any(items),
-        other => other,
-    })
+    SessionValue::Any(super::paste_convert::json_to_any(value))
 }

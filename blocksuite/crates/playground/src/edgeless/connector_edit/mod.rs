@@ -363,7 +363,7 @@ fn write_label_placement(
         surface_id,
         id,
         "labelXYWH",
-        SessionValue::Any(blocksuite_playground_doc::schema::map_array_any(
+        SessionValue::Any(Any::Array(
             placement
                 .xywh
                 .map(|value| Any::Float64(value.into()))

@@ -2,7 +2,6 @@
 
 use blocksuite_playground_doc::{
     read::{BlockContent, PageSnapshot, SurfaceConnector, SurfaceElementKind, SurfaceStroke},
-    schema::map_array_any,
     session::PageDocSession,
 };
 use ui::Context;
@@ -89,7 +88,7 @@ pub(crate) fn stroke_points_to_any(points: Vec<[f64; 3]>, simulated_pressure: bo
             Any::Array(coords)
         })
         .collect();
-    map_array_any(encoded)
+    Any::Array(encoded)
 }
 
 type AlignmentUpdate = (SpatialItemInfo, [f64; 4], WorldRect);

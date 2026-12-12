@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use affine_store::{blob::compute_blob_key, directory::DocMode};
 use anyhow::{Context as _, Result, ensure};
 use blocksuite_playground_doc::{
-    read::BlockNode, schema::NATIVE_UNIQ_IDENTIFIER, session::PageDocSession, try_random_client_id,
-    validate_client_id,
+    crdt_v1::new_doc_session, read::BlockNode, schema::NATIVE_UNIQ_IDENTIFIER,
+    session::PageDocSession, try_random_client_id, validate_client_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -134,7 +134,7 @@ pub(super) fn decode_entries(
         .map(|(mut snapshot, client)| {
             let doc_id = ids[&snapshot.meta.id].clone();
             let client = validate_client_id(client)?;
-            let mut session = DocSession::<()>::with_config(
+            let mut session = new_doc_session::<()>(
                 DocOptions::from_identity(client, doc_id.clone()).auto_gc(true),
                 SessionConfig {
                     undo: SessionUndoConfig::Disabled,
