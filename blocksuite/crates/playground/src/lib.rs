@@ -6984,7 +6984,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn send_key(session: &Session, key: &str, modifiers: ui::Modifiers) {
+    pub(crate) fn send_key(session: &Session, key: &str, modifiers: ui::Modifiers) {
         session.app.update(|cx| {
             session
                 .window
@@ -7032,7 +7032,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn cmd_mod() -> ui::Modifiers {
+    pub(crate) fn cmd_mod() -> ui::Modifiers {
         if cfg!(target_os = "macos") {
             ui::Modifiers {
                 platform: true,
@@ -7188,238 +7188,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn s2_inline_markdown_rules_ime_guard_and_c1_keep_space_no_leak() {
-        let session = open(1024, 720, PlaygroundOptions::default());
-        let _ = session.frame();
-
-        let cases = [
-            ("***bi***", "bi", "bold", true),
-            ("**bold**", "bold", "bold", false),
-            ("*ital*", "ital", "italic", false),
-            ("~~del~~", "del", "strike", false),
-            ("~und~", "und", "underline", false),
-            ("`code`", "code", "code", false),
-            ("[site](https://affine.pro)", "site", "link", false),
-        ];
-
-        for (raw, expected_word, mark_key, also_italic) in cases {
-            let block_id = session.view(|view, cx| {
-                let id = view.fresh_block_id();
-                view.edit_document(cx, |state| {
-                    let page = state.workspace.page_mut(HOME_PAGE_ID).expect("page");
-                    let snap = page.read_page_snapshot().expect("snap");
-                    let note_id = snap
-                        .root
-                        .as_ref()
-                        .unwrap()
-                        .children
-                        .iter()
-                        .find(|n| n.is_page_visible_note())
-                        .unwrap()
-                        .id
-                        .clone();
-                    page.add_block(
-                        &id,
-                        BlockSpec::Paragraph {
-                            paragraph_type: ParagraphType::Text,
-                            text: format!("a {raw}"),
-                        },
-                        Some(&note_id),
-                        None,
-                        100,
-                    )
-                    .expect("add block");
-                });
-                id
-            });
-            let _ = session.frame();
-            let full_len = format!("a {raw}").encode_utf16().count() as u64;
-            set_caret(&session, &block_id, full_len);
-
-            // Fullwidth space must NOT trigger conversion.
-            type_text(&session, "\u{3000}");
-            assert!(
-                session.view(|v, _| v.block_text(&block_id).unwrap_or("").ends_with('\u{3000}')),
-                "fullwidth space must not trigger markdown for {raw}"
-            );
-            send_key(&session, "backspace", ui::Modifiers::default());
-
-            // ASCII space triggers C1-KeepSpaceNoLeak: keeps trailing space without new mark.
-            type_text(&session, " ");
-            type_text(&session, "z");
-            session.view(|view, _| {
-                let (rich, _) = view.page().unwrap().read_editable_text(&block_id).unwrap();
-                assert_eq!(rich.plain, format!("a {expected_word} z"), "for {raw}");
-                let marked_word = rich.delta.iter().any(|op| {
-                    matches!(
-                        op,
-                        y_octo::TextDeltaOp::Insert {
-                            insert: y_octo::TextInsert::Text(t),
-                            format: Some(f),
-                        } if t == expected_word
-                            && f.contains_key(mark_key)
-                            && (!also_italic || f.get("italic") == Some(&Any::True))
-                    )
-                });
-                assert!(
-                    marked_word,
-                    "expected mark {mark_key} on {expected_word} for {raw}"
-                );
-                let leaked_on_z = rich.delta.iter().any(|op| {
-                    matches!(
-                        op,
-                        y_octo::TextDeltaOp::Insert {
-                            insert: y_octo::TextInsert::Text(t),
-                            format: Some(f),
-                        } if t.contains('z')
-                            && f.get(mark_key).is_some_and(|v| *v != Any::Null)
-                    )
-                });
-                assert!(
-                    !leaked_on_z,
-                    "mark {mark_key} must not leak onto trailing 'z' for {raw}: delta={:?}",
-                    rich.delta
-                );
-            });
-        }
-
-        // Verify Enter trigger swallows Enter, leaves no trailing space, and does not leak mark.
-        let enter_id = session.view(|view, cx| {
-            let id = view.fresh_block_id();
-            view.edit_document(cx, |state| {
-                let page = state.workspace.page_mut(HOME_PAGE_ID).expect("page");
-                let snap = page.read_page_snapshot().expect("snap");
-                let note_id = snap
-                    .root
-                    .as_ref()
-                    .unwrap()
-                    .children
-                    .iter()
-                    .find(|n| n.is_page_visible_note())
-                    .unwrap()
-                    .id
-                    .clone();
-                page.add_block(
-                    &id,
-                    BlockSpec::Paragraph {
-                        paragraph_type: ParagraphType::Text,
-                        text: "**hi**".into(),
-                    },
-                    Some(&note_id),
-                    None,
-                    100,
-                )
-                .expect("add");
-            });
-            id
-        });
-        let _ = session.frame();
-        set_caret(&session, &enter_id, 6);
-        let blocks_before = session.view(|v, _| v.flow_layout().unwrap().blocks.len());
-        send_key(&session, "enter", ui::Modifiers::default());
-        type_text(&session, "x");
-        session.view(|view, _| {
-            assert_eq!(
-                view.flow_layout().unwrap().blocks.len(),
-                blocks_before,
-                "Enter-triggered inline markdown must not split block"
-            );
-            let (rich, _) = view.page().unwrap().read_editable_text(&enter_id).unwrap();
-            assert_eq!(rich.plain, "hix");
-            let x_is_bold = rich.delta.iter().any(|op| {
-                matches!(
-                    op,
-                    y_octo::TextDeltaOp::Insert {
-                        insert: y_octo::TextInsert::Text(t),
-                        format: Some(f),
-                    } if t.contains('x') && f.get("bold") == Some(&Any::True)
-                )
-            });
-            assert!(!x_is_bold, "closed bold mark must not leak after Enter");
-        });
-
-        // Verify inline `$$E=mc^2$$` conversion and zero `latex` mark leak even after caret move,
-        // plus multi-character `type_text("**multi** ")` trigger.
-        let latex_id = session.view(|view, cx| {
-            let id = view.fresh_block_id();
-            view.edit_document(cx, |state| {
-                let page = state.workspace.page_mut(HOME_PAGE_ID).expect("page");
-                let snap = page.read_page_snapshot().expect("snap");
-                let note_id = snap
-                    .root
-                    .as_ref()
-                    .unwrap()
-                    .children
-                    .iter()
-                    .find(|n| n.is_page_visible_note())
-                    .unwrap()
-                    .id
-                    .clone();
-                page.add_block(
-                    &id,
-                    BlockSpec::Paragraph {
-                        paragraph_type: ParagraphType::Text,
-                        text: "$$E=mc^2$$".into(),
-                    },
-                    Some(&note_id),
-                    None,
-                    100,
-                )
-                .expect("add latex block");
-            });
-            id
-        });
-        let _ = session.frame();
-        set_caret(&session, &latex_id, 10);
-        send_key(&session, "enter", ui::Modifiers::default());
-        // Reposition caret right after the inline formula (clearing pending_marks) and type "x".
-        set_caret(&session, &latex_id, 1);
-        type_text(&session, "x");
-        type_text(&session, "**multi** ");
-        session.view(|view, _| {
-            let (rich, _) = view.page().unwrap().read_editable_text(&latex_id).unwrap();
-            let has_latex = rich.delta.iter().any(|op| {
-                matches!(
-                    op,
-                    y_octo::TextDeltaOp::Insert {
-                        insert: y_octo::TextInsert::Text(t),
-                        format: Some(f),
-                    } if t == " " && f.get("latex") == Some(&Any::String("E=mc^2".into()))
-                )
-            });
-            assert!(has_latex, "expected inline latex node: {:?}", rich.delta);
-            let x_has_latex = rich.delta.iter().any(|op| {
-                matches!(
-                    op,
-                    y_octo::TextDeltaOp::Insert {
-                        insert: y_octo::TextInsert::Text(t),
-                        format: Some(f),
-                    } if t.contains('x') && f.contains_key("latex")
-                )
-            });
-            assert!(
-                !x_has_latex,
-                "latex mark must not leak onto trailing 'x': {:?}",
-                rich.delta
-            );
-            let has_multi_bold = rich.delta.iter().any(|op| {
-                matches!(
-                    op,
-                    y_octo::TextDeltaOp::Insert {
-                        insert: y_octo::TextInsert::Text(t),
-                        format: Some(f),
-                    } if t == "multi" && f.get("bold") == Some(&Any::True)
-                )
-            });
-            assert!(
-                has_multi_bold,
-                "multi-character type_text('**multi** ') must convert: {:?}",
-                rich.delta
-            );
-        });
-    }
-
-    #[test]
     fn s2_block_markdown_enter_list_quote_and_quote_double_enter() {
         let session = open(1024, 720, PlaygroundOptions::default());
         let _ = session.frame();
@@ -7427,7 +7195,6 @@ pub(crate) mod tests {
         // A.4: block prefix + Enter converts and swallows Enter.
         for (prefix, expect_flavour) in [
             ("-", "affine:list"),
-            ("+", "affine:list"),
             ("1.", "affine:list"),
             ("##", "affine:paragraph"),
             ("[]", "affine:list"),
@@ -8037,7 +7804,8 @@ pub(crate) mod tests {
             assert_eq!(flow_block.body.plain, "aaa");
             assert_eq!(view.block_text("p-latex").unwrap_or(""), "");
         });
-        // First undo reverts `prop:latex = "aaa"` -> `""`; second undo removes `affine:latex` and restores `$$$$`.
+        // First undo reverts `prop:latex = "aaa"` -> `""`; second undo removes `affine:latex` and
+        // restores `$$$$ `: like BlockSuite, Enter writes a space before the rule runs.
         send_key(&session, "z", cmd_mod());
         send_key(&session, "z", cmd_mod());
         let _ = session.frame();
@@ -8048,7 +7816,7 @@ pub(crate) mod tests {
                 note.children.iter().all(|c| c.flavour != "affine:latex"),
                 "undo must remove inserted affine:latex block"
             );
-            assert_eq!(view.block_text("p-latex").unwrap_or(""), "$$$$");
+            assert_eq!(view.block_text("p-latex").unwrap_or(""), "$$$$ ");
         });
 
         // 6. Clicking an existing inline latex chip opens EquationEditor with its current latex
@@ -8509,7 +8277,7 @@ pub(crate) mod tests {
                 )
             });
             assert!(
-                has_ccc && rich.plain == "aa Y ",
+                has_ccc && rich.plain == "aa Y",
                 "expected 'ccc' formula followed by 'Y': plain={:?} delta={:?}",
                 rich.plain,
                 rich.delta

@@ -405,6 +405,10 @@ impl PlaygroundView {
             self.editor.last_typing = None;
             return Ok(());
         }
+        if backwards && code && offset == 0 {
+            self.set_block_selection(vec![id], false, w, cx);
+            return Ok(());
+        }
         let before = sel.snapshot(self.page_mut()?)?;
         let mut focus = sel.focus.clone();
         let nested_empty_list_enter = key == "enter"
@@ -427,7 +431,6 @@ impl PlaygroundView {
             backwards && offset == 0 && matches!(node.content, BlockContent::List { .. });
         let last_nested = backwards
             && offset == 0
-            && !code
             && !demote_list_in_place
             && parent_of(&snapshot, &id).is_some_and(|(parent, pos)| {
                 matches!(
@@ -543,7 +546,7 @@ impl PlaygroundView {
             let mergeable = !code
                 && adjacent.editable()
                 && !matches!(adjacent.body.kind, block_flow::FlowKind::Code);
-            if backwards && !code && !mergeable && nesting.is_some() {
+            if backwards && !mergeable && nesting.is_some() {
                 self.page_mut()?.dedent_block(&id, now)?
             } else if !mergeable {
                 let remove_empty = (backwards
@@ -555,7 +558,6 @@ impl PlaygroundView {
                 }
                 if !backwards
                     || !text.is_empty()
-                    || code
                     || !parent_of(&snapshot, &id).is_some_and(|(p, _)| p.children.len() > 1)
                 {
                     return Ok(());
