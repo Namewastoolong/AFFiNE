@@ -984,7 +984,7 @@ mod tests {
                     .unwrap()
                     .body
                     .table_cells
-                    .clone()
+                    .to_vec()
             });
             let mut reversed_cells = cells.clone();
             reversed_cells.reverse();

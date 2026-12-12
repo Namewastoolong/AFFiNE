@@ -16,6 +16,7 @@ use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 pub use bi_index::TextBiIndex;
 pub use layout::{LaidOutRichLine, LaidOutRichParagraph};
+pub(crate) use paint::GlyphInkSpan;
 pub use paint::RichParagraphElement;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

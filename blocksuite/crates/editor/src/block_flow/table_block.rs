@@ -20,8 +20,8 @@ use crate::{
 
 use super::{
     BlockBody, CARD_BLOCK_MARGIN, CodeScroll, EditorTypography, FlowKind, FlowPass, FlowRect,
-    FlowTextLayout, InlineAlign, InlineBaseline, InlineStyle, Prim, TextSpec, body::TableCellHit,
-    layout_inline,
+    FlowTextLayout, InlineAlign, InlineBaseline, InlineStyle, Prim, TableCells, TextSpec,
+    body::TableCellHit, layout_inline,
 };
 
 const DEFAULT_COLUMN_WIDTH: f32 = 120.0;
@@ -259,6 +259,8 @@ impl FlowPass<'_> {
         let mut table_cells = Vec::with_capacity(cell_count);
         let mut y = TABLE_PAD_TOP;
         let mut plain = String::with_capacity(plain_len);
+        let mut glyphs = crate::rich_text::GlyphInkSpan::new(self.window.text_system());
+        let mut ink_reach = 0.0_f32;
 
         // Paint in row order and release each column after its last measurement.
         let mut row_layouts = Vec::with_capacity(ordered_cols.len());
@@ -326,6 +328,10 @@ impl FlowPass<'_> {
                 });
                 let text_x = cell_x + CELL_PAD_X;
                 let text_y = y + CELL_PAD_Y;
+                let (ink_top, ink_bottom) = layout.ink_extent(&mut glyphs);
+                ink_reach = ink_reach
+                    .max(y - (text_y + ink_top))
+                    .max(text_y + ink_bottom - (y + row_h));
                 prims.push(layout.prim(text_x, text_y));
                 table_cells.push(TableCellHit {
                     row_id: row.row_id.clone(),
@@ -385,7 +391,9 @@ impl FlowPass<'_> {
             prefix: None,
             code_scroll,
             pdf_controls: None,
-            table_cells,
+            // Device pixel snapping of the content mask and of the cell box edges adds at
+            // most one pixel each beyond what the cells measure.
+            table_cells: TableCells::new(table_cells, ink_reach + 2.0),
             caption_slot: None,
         }
     }
@@ -499,8 +507,434 @@ impl FlowPass<'_> {
             prefix: None,
             code_scroll: output.code_scroll,
             pdf_controls: None,
-            table_cells: Vec::new(),
+            table_cells: Default::default(),
             caption_slot: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use blocksuite_playground_doc::read::{
+        BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText, TableCell, TableColumn,
+        TableData, TableRow,
+    };
+    use ui::{
+        AppContext as _, Application, Bounds, ContentMask, Direction, HeadlessPlatform,
+        IntoElement, Styled as _, Window, WindowBounds, WindowOptions, canvas, point, px, size,
+    };
+    use y_octo::{Any, TextDeltaOp, TextInsert};
+
+    use crate::block_flow::{
+        BlockBody, BlockFlow, BlockPaint, FlowInput, FlowRect, FormFactor, Prim, TableCells,
+    };
+    use crate::theme::{PlaygroundTheme, register_bundled_fonts};
+
+    /// Combining marks stacked far above and below their base letters.
+    const STACKED_MARKS: &str = "Z\u{0351}\u{0352}\u{0357}\u{030d}\u{0310}\u{0346}\u{0300}\u{0301}\u{030b}\u{030f}\u{0312}\u{0313}\u{0314}\u{033d}\u{0309}\u{0363}\u{0364}\u{0365}\u{0366}\u{0367}\u{0368}\u{0369}\u{036a}a\u{0316}\u{0317}\u{0318}\u{0319}\u{031c}\u{031d}\u{031e}\u{031f}\u{0320}\u{0324}\u{0325}\u{0326}\u{0329}\u{032a}\u{032b}\u{032c}l\u{0330} 😀 汉字";
+
+    fn text(text: &str) -> RichText {
+        marked(text, None)
+    }
+
+    fn marked(text: &str, mark: Option<(&str, Any)>) -> RichText {
+        RichText {
+            plain: text.into(),
+            delta: vec![TextDeltaOp::Insert {
+                insert: TextInsert::Text(text.into()),
+                format: mark.map(|(key, value)| [(key.into(), value)].into()),
+            }],
+        }
+    }
+
+    fn plain_rows(count: usize) -> Vec<Vec<RichText>> {
+        (0..count)
+            .map(|r| (0..3).map(|c| text(&format!("row {r} col {c}"))).collect())
+            .collect()
+    }
+
+    /// A page with one `affine:table` that holds `rows`, with the given row and column
+    /// background colors.
+    fn table_page(
+        rows: Vec<Vec<RichText>>,
+        row_backgrounds: &[(usize, &str)],
+        column_backgrounds: &[(usize, &str)],
+    ) -> PageSnapshot {
+        let background = |list: &[(usize, &str)], at: usize| {
+            list.iter()
+                .find(|(index, _)| *index == at)
+                .map(|(_, color)| color.to_string())
+        };
+        let columns = rows.first().map_or(0, Vec::len);
+        let mut data = TableData {
+            rows: Vec::new(),
+            columns: (0..columns)
+                .map(|c| TableColumn {
+                    column_id: format!("c{c}"),
+                    order: format!("{c:04}"),
+                    width: None,
+                    background_color: background(column_backgrounds, c),
+                })
+                .collect(),
+            cells: BTreeMap::new(),
+        };
+        for (r, row) in rows.into_iter().enumerate() {
+            data.rows.push(TableRow {
+                row_id: format!("r{r}"),
+                order: format!("{r:06}"),
+                background_color: background(row_backgrounds, r),
+            });
+            for (c, text) in row.into_iter().enumerate() {
+                data.cells
+                    .insert((format!("r{r}"), format!("c{c}")), TableCell { text });
+            }
+        }
+        let node = |id: &str, content, children| BlockNode {
+            id: id.into(),
+            flavour: format!("affine:{id}"),
+            version: None,
+            content,
+            props: BTreeMap::new(),
+            children,
+        };
+        let table = node("table", BlockContent::Table(data), Vec::new());
+        let note = node(
+            "note",
+            BlockContent::Note {
+                display_mode: NoteDisplayMode::Both,
+                xywh: String::new(),
+                background: serde_json::Value::Null,
+                hidden: false,
+            },
+            vec![table],
+        );
+        let root = node(
+            "page",
+            BlockContent::Page {
+                title: RichText::default(),
+            },
+            vec![note],
+        );
+        PageSnapshot {
+            doc_id: "table-test".into(),
+            surface_ref_registration: Default::default(),
+            root: Some(root),
+            detached: Vec::new(),
+        }
+    }
+
+    fn layout_table(snapshot: &PageSnapshot, window: &Window) -> std::rc::Rc<BlockBody> {
+        let (titles, images) = (BTreeMap::new(), HashMap::new());
+        let layout = BlockFlow::new().layout(
+            &FlowInput {
+                typography: Default::default(),
+                snapshot,
+                width: 480.0,
+                theme: PlaygroundTheme::Light,
+                page_titles: &titles,
+                images: &images,
+                pdf_previews: None,
+                doc_directory: None,
+                equation_draft: None,
+                env_rev: 0,
+                direction: Direction::Ltr,
+                locale: ui_i18n::Locale::En,
+                form_factor: FormFactor::Desktop,
+                default_code_line_numbers: None,
+                utc_offset_minutes: 0,
+                utc_offset_at: None,
+            },
+            window,
+        );
+        layout.block("table").expect("table block").body.clone()
+    }
+
+    fn window_options() -> WindowOptions {
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(480.0), px(400.0)),
+            ))),
+            ..Default::default()
+        }
+    }
+
+    /// Lay out `snapshot` and hand the table body to `check`.
+    fn with_table(
+        snapshot: PageSnapshot,
+        check: impl FnOnce(&BlockBody, &ui::TextSystem) + 'static,
+    ) {
+        let platform = HeadlessPlatform::new(480, 400, 1.0);
+        let app = Application::with_platform(platform).run_embedded(move |cx| {
+            register_bundled_fonts(cx).expect("fonts");
+            let _ = cx.open_window(window_options(), move |window, cx| {
+                check(&layout_table(&snapshot, window), window.text_system());
+                cx.new(|_| ui::Empty)
+            });
+        });
+        drop(app);
+    }
+
+    /// Paints the table of a page at `origin_y` under a content mask from `mask_top` down,
+    /// with the rows the mask selects or, when `full`, with every row.
+    struct TablePaint {
+        snapshot: PageSnapshot,
+        origin_y: f32,
+        mask_top: f32,
+        full: bool,
+    }
+
+    impl ui::Render for TablePaint {
+        fn render(&mut self, window: &mut Window, _: &mut ui::Context<Self>) -> impl IntoElement {
+            let body = layout_table(&self.snapshot, window);
+            let (origin_y, mask_top, full) = (self.origin_y, self.mask_top, self.full);
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    let origin = point(bounds.origin.x, bounds.origin.y + px(origin_y));
+                    let mut mask = bounds;
+                    mask.origin.y = px(mask_top);
+                    window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+                        let state = BlockPaint::default();
+                        match full {
+                            true => body.paint_table_band(None, origin, &state, window, cx),
+                            false => body.paint(origin, &state, window, cx),
+                        }
+                    });
+                },
+            )
+            .size_full()
+        }
+    }
+
+    fn render_table(view: TablePaint, scale: f32) -> image::RgbaImage {
+        let platform = HeadlessPlatform::new(480, 400, scale);
+        let app = Application::with_platform(platform.clone())
+            .run_embedded(|cx| register_bundled_fonts(cx).expect("fonts"));
+        let window = app
+            .update(|cx| cx.open_window(window_options(), |_, cx| cx.new(|_| view)))
+            .expect("window");
+        platform.windows()[0].request_frame();
+        app.update(|cx| window.update(cx, |_, window, _| window.render_to_image()))
+            .expect("view")
+            .expect("frame")
+    }
+
+    #[test]
+    fn table_prims_pair_each_cell_box_with_its_text() {
+        let mut rows = plain_rows(5);
+        rows[1] = ["strike", "underline", "code"]
+            .map(|mark| marked("marked text", Some((mark, Any::True))))
+            .into();
+        rows[2][1] = text(STACKED_MARKS);
+        rows[3] = vec![text(""), text(""), text("")];
+        let page = table_page(rows, &[(3, "#ff0000")], &[(2, "#00ff00")]);
+        with_table(page, |body, _| {
+            let cells = &body.table_cells;
+            assert_eq!(cells.len(), 15);
+            assert_eq!(body.prims.len(), 2 * cells.len());
+            for (i, cell) in cells.iter().enumerate() {
+                assert!(
+                    matches!(&body.prims[2 * i], Prim::Quad { rect, .. } if *rect == cell.rect),
+                    "cell {i} box"
+                );
+                assert!(
+                    matches!(
+                        &body.prims[2 * i + 1],
+                        Prim::Rich { x, y, .. } | Prim::Text { x, y, .. }
+                            if (*x, *y) == cell.text_origin
+                    ),
+                    "cell {i} text"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn table_prims_keep_the_rows_within_the_ink_reach_of_a_band() {
+        with_table(table_page(plain_rows(1_000), &[], &[]), |body, _| {
+            let cells = &body.table_cells;
+            let reach = cells.ink_reach().expect("ordered rows");
+            assert!(reach >= 2.0, "reach {reach}");
+            let all = body.prims.len();
+            let row_h = cells[0].rect.h;
+            let mid = cells[1_500].rect.y;
+            let end = cells[cells.len() - 1].rect.bottom();
+            // Rows whose box pushed out by the reach overlaps the band, found by a scan.
+            let scan = |top: f32, bottom: f32| {
+                cells
+                    .iter()
+                    .filter(|cell| cell.rect.bottom() + reach > top && cell.rect.y - reach < bottom)
+                    .count()
+                    * 2
+            };
+            for (label, band, expected) in [
+                ("transformed", None, all),
+                ("empty band", Some((mid, mid)), all),
+                ("band not finite", Some((f32::NAN, mid)), all),
+                ("whole block", Some((-1e6, 1e6)), all),
+                ("above the rows", Some((-900.0, -reach)), 0),
+                ("below the rows", Some((end + reach, end + 900.0)), 0),
+                ("middle", Some((mid, mid + 400.0)), scan(mid, mid + 400.0)),
+                (
+                    "half rows at both edges",
+                    Some((mid + row_h * 0.5, mid + row_h * 10.5)),
+                    scan(mid + row_h * 0.5, mid + row_h * 10.5),
+                ),
+                (
+                    "edge exactly at the reach",
+                    Some((mid + reach, mid + 300.0)),
+                    scan(mid + reach, mid + 300.0),
+                ),
+            ] {
+                let prims = body.table_prims(band);
+                assert_eq!(prims.len(), expected, "{label}");
+                if expected > 0 && expected < all {
+                    let (top, bottom) = band.unwrap();
+                    let first = cells.in_band(top, bottom).start;
+                    assert!(
+                        std::ptr::eq(&prims[0], &body.prims[2 * first]),
+                        "{label}: prims keep their order"
+                    );
+                    assert!(expected < 120, "{label}: {expected} prims for a short band");
+                }
+            }
+
+            let mut odd = body.clone();
+            odd.prims.pop();
+            assert_eq!(odd.table_prims(Some((mid, mid + 400.0))).len(), all - 1);
+            let mut reversed = cells.to_vec();
+            reversed.reverse();
+            let mut endless = cells.to_vec();
+            endless[2].rect = FlowRect::new(0.0, f32::MAX, 10.0, f32::MAX);
+            for (label, unordered) in [
+                ("rows out of order", TableCells::new(reversed, reach)),
+                ("row bottom not finite", TableCells::new(endless, reach)),
+                ("unknown reach", cells.to_vec().into()),
+                (
+                    "reach not finite",
+                    TableCells::new(cells.to_vec(), f32::INFINITY),
+                ),
+            ] {
+                assert_eq!(unordered.ink_reach(), None, "{label}");
+                assert_eq!(
+                    unordered.in_band(mid, mid + 400.0),
+                    0..cells.len(),
+                    "{label}"
+                );
+            }
+        });
+        with_table(table_page(Vec::new(), &[], &[]), |body, _| {
+            assert!(body.table_cells.is_empty());
+            assert_eq!(
+                body.table_prims(Some((0.0, 10.0))).len(),
+                1,
+                "placeholder box"
+            );
+        });
+    }
+
+    #[test]
+    fn table_ink_reach_covers_every_cell_and_inline_kind() {
+        let reference = Any::Object(Box::new(
+            [
+                ("type".into(), Any::String("LinkedPage".into())),
+                ("pageId".into(), Any::String("doc".into())),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let mut rows = plain_rows(40);
+        rows[20] = ["strike", "underline", "code"]
+            .map(|mark| marked("marked text", Some((mark, Any::True))))
+            .into();
+        rows[21][1] = text(STACKED_MARKS);
+        rows[22] = vec![
+            marked(
+                "link",
+                Some(("link", Any::String("https://example.com".into()))),
+            ),
+            marked(" ", Some(("reference", reference))),
+            marked(" ", Some(("latex", Any::String("x^2".into())))),
+        ];
+        with_table(table_page(rows, &[], &[]), |body, text_system| {
+            let cells = &body.table_cells;
+            let reach = cells.ink_reach().expect("ordered rows");
+            let mut glyphs = crate::rich_text::GlyphInkSpan::new(text_system);
+            for (i, cell) in cells.iter().enumerate() {
+                let (top, bottom) = cell.text.ink_extent(&mut glyphs);
+                let overflow = (cell.rect.y - (cell.text_origin.1 + top))
+                    .max(cell.text_origin.1 + bottom - cell.rect.bottom());
+                assert!(overflow + 2.0 <= reach, "cell {i}: {overflow} past {reach}");
+            }
+            // A band that starts below the stacked marks row keeps it while it is in reach.
+            let stacked = cells[64].rect;
+            let band = |top: f32| cells.in_band(top, stacked.bottom() + 300.0).start;
+            assert!(band(stacked.bottom() + reach - 1.0) <= 63);
+            assert!(band(stacked.bottom() + reach) >= 66);
+        });
+    }
+
+    #[test]
+    fn culled_table_paint_matches_full_paint_at_mask_edges() {
+        let mut rows = plain_rows(6);
+        rows[2][1] = text(STACKED_MARKS);
+        let stacked = table_page(rows, &[(4, "#ff0000")], &[]);
+        let edge = std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0)));
+        let out = edge.clone();
+        with_table(stacked.clone(), move |body, _| {
+            out.set((
+                body.table_cells[7].rect.bottom(),
+                body.table_cells.ink_reach().unwrap(),
+            ))
+        });
+        let (bottom, reach) = edge.get();
+        // Below one device pixel per pixel, edge snapping reaches past the reach: a first
+        // row box at 10..46 under a mask from 48 shows one device pixel at a scale of 3/16.
+        let empty = table_page(vec![vec![text(""); 3]; 4], &[(0, "#ff0000")], &[]);
+        with_table(empty.clone(), |body, _| {
+            assert_eq!(
+                body.table_cells.in_band(48.0, 400.0).start,
+                3,
+                "a band skips row 0"
+            );
+        });
+        for (label, page, scale, origin_y, mask_top) in [
+            (
+                "marks in reach",
+                stacked.clone(),
+                1.0,
+                0.0,
+                bottom + reach - 1.0,
+            ),
+            (
+                "marks out of reach",
+                stacked.clone(),
+                1.0,
+                0.0,
+                bottom + reach,
+            ),
+            (
+                "marks out of reach at 2x",
+                stacked,
+                2.0,
+                0.0,
+                bottom + reach,
+            ),
+            ("below one device pixel", empty, 0.1875, 5.0, 53.0),
+        ] {
+            let render = |full| {
+                let view = TablePaint {
+                    snapshot: page.clone(),
+                    origin_y,
+                    mask_top,
+                    full,
+                };
+                render_table(view, scale)
+            };
+            assert!(render(false) == render(true), "{label}");
         }
     }
 }

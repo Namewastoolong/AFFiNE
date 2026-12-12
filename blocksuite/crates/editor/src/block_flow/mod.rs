@@ -46,7 +46,7 @@ pub use attachment_block::format_attachment_byte_size;
 pub use body::{
     AttachmentPdfControls, BlockBody, EmbedCardState, EquationDraft, FlowBlock, FlowInput,
     FlowKind, FlowLayout, FlowStats, FlowText, FlowTextLayout, FormFactor, TableCellHit,
-    paint_chevron,
+    TableCells, paint_chevron,
 };
 pub use code_preview::{
     CodePreviewKind, CodePreviewProvider, CodePreviewResult, CodePreviewSlot,

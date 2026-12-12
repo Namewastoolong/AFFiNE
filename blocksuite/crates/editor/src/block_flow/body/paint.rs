@@ -1,5 +1,5 @@
 use blocksuite_playground_doc::read::RichText;
-use ui::{App, Bounds, Corners, Hsla, Pixels, Point, Window, point, px};
+use ui::{App, Bounds, Corners, Hsla, Pixels, Point, TransformationMatrix, Window, point, px};
 
 use crate::{
     database::frozen_table_area, edgeless::EdgelessCamera, scroll::snap_device_pixel,
@@ -80,7 +80,7 @@ impl BlockBody {
             let bounds = scroll_cfg.area.bounds(origin);
             if self.kind == FlowKind::Table {
                 window.with_local_paint_mask(ui::ContentMask { bounds }, |window| {
-                    self.paint_prims(shifted, state, window, cx);
+                    self.paint_table(shifted, state, window, cx);
                 });
             } else {
                 let split_y = scroll_cfg.area.y;
@@ -106,7 +106,59 @@ impl BlockBody {
             }
             return;
         }
-        self.paint_prims(origin, state, window, cx);
+        if self.kind == FlowKind::Table {
+            self.paint_table(origin, state, window, cx);
+        } else {
+            self.paint_prims(origin, state, window, cx);
+        }
+    }
+
+    /// Paint the rows of a table that can draw into the content mask, in their order.
+    /// Under a paint transformation every row paints, as the renderer's own glyph cull
+    /// does, and so it does below one device pixel per pixel, where the device pixel
+    /// snapping of boxes and masks can move an edge further than the reach allows for.
+    fn paint_table(
+        &self,
+        origin: Point<Pixels>,
+        state: &BlockPaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let band = (window.scale_factor() >= 1.0
+            && window.paint_transformation() == TransformationMatrix::unit())
+        .then(|| {
+            let mask = window.content_mask().bounds;
+            let top = f32::from(mask.origin.y - origin.y);
+            (top, top + f32::from(mask.size.height))
+        });
+        self.paint_table_band(band, origin, state, window, cx);
+    }
+
+    /// Paint the table rows that [`Self::table_prims`] gives for `band`.
+    pub(in crate::block_flow) fn paint_table_band(
+        &self,
+        band: Option<(f32, f32)>,
+        origin: Point<Pixels>,
+        state: &BlockPaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for prim in self.table_prims(band) {
+            self.paint_single_prim(prim, origin, state, window, cx);
+        }
+    }
+
+    /// The prims of the table rows that can draw into the block-local band `top..bottom`:
+    /// every prim without a band, or when the prims are not one cell box and one text per
+    /// cell (an empty table has only its placeholder box).
+    pub(in crate::block_flow) fn table_prims(&self, band: Option<(f32, f32)>) -> &[Prim] {
+        match band {
+            Some((top, bottom)) if self.prims.len() == 2 * self.table_cells.len() => {
+                let cells = self.table_cells.in_band(top, bottom);
+                &self.prims[2 * cells.start..2 * cells.end]
+            }
+            _ => &self.prims,
+        }
     }
 
     /// Paint everything but the caption slot, so a canvas block can clip its content to its

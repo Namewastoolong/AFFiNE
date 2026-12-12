@@ -273,6 +273,21 @@ impl InlineLayout {
             );
         }
     }
+
+    /// Vertical span `(top, bottom)`, relative to the layout origin, outside which
+    /// [`Self::paint`] draws nothing into a content mask (see `GlyphInkSpan`).
+    pub(crate) fn ink_extent(&self, glyphs: &mut crate::rich_text::GlyphInkSpan<'_>) -> (f32, f32) {
+        let mut span = (f32::INFINITY, f32::NEG_INFINITY);
+        for piece in &self.pieces {
+            let top = piece.line as f32 * self.line_height + piece.baseline_shift;
+            glyphs.widen(
+                &piece.shaped,
+                top + baseline_in_line(self.line_height, &piece.shaped),
+                &mut span,
+            );
+        }
+        span
+    }
 }
 
 pub(super) fn baseline_in_line(line_height: f32, shaped: &ShapedLine) -> f32 {

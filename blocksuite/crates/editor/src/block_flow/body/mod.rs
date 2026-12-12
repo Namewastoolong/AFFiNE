@@ -156,6 +156,15 @@ impl FlowTextLayout {
         }
     }
 
+    /// Vertical span `(top, bottom)`, relative to the text origin, outside which the
+    /// text draws nothing into a content mask.
+    pub(super) fn ink_extent(&self, glyphs: &mut crate::rich_text::GlyphInkSpan<'_>) -> (f32, f32) {
+        match self {
+            Self::Rich(layout) => layout.ink_extent(glyphs),
+            Self::Plain(layout) => layout.ink_extent(glyphs),
+        }
+    }
+
     pub(super) fn prim(&self, x: f32, y: f32) -> Prim {
         match self {
             Self::Rich(layout) => Prim::Rich {
@@ -205,6 +214,71 @@ pub struct TableCellHit {
     pub rect: FlowRect,
     pub text_origin: (f32, f32),
     pub text: FlowTextLayout,
+}
+
+/// Cell hit boxes of an `affine:table` block in row order, with how far the paint of a
+/// row can reach past the top and bottom of its row box.
+#[derive(Clone, Default)]
+pub struct TableCells {
+    cells: Vec<TableCellHit>,
+    /// `None` when the rows cannot be bisected: then every row paints.
+    ink_reach: Option<f32>,
+}
+
+impl TableCells {
+    /// `ink_reach` is the largest distance above or below its row box at which any row
+    /// can draw into a content mask. The cells must come row by row with finite boxes
+    /// whose tops and bottoms never decrease; otherwise every row paints.
+    pub(super) fn new(cells: Vec<TableCellHit>, ink_reach: f32) -> Self {
+        let ordered = cells.windows(2).all(|pair| {
+            pair[0].rect.y <= pair[1].rect.y && pair[0].rect.bottom() <= pair[1].rect.bottom()
+        }) && cells
+            .iter()
+            .all(|cell| cell.rect.y.is_finite() && cell.rect.bottom().is_finite());
+        Self {
+            cells,
+            ink_reach: (ordered && ink_reach.is_finite() && ink_reach >= 0.0).then_some(ink_reach),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ink_reach(&self) -> Option<f32> {
+        self.ink_reach
+    }
+
+    /// Cells whose rows can draw into the block-local band `top..bottom`: every cell
+    /// when the band is empty or not finite, or when the rows cannot be bisected.
+    pub fn in_band(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let Some(reach) = self.ink_reach else {
+            return 0..self.cells.len();
+        };
+        if !(top.is_finite() && bottom.is_finite() && top < bottom) {
+            return 0..self.cells.len();
+        }
+        let start = self
+            .cells
+            .partition_point(|cell| cell.rect.bottom() + reach <= top);
+        let end = self
+            .cells
+            .partition_point(|cell| cell.rect.y - reach < bottom);
+        start..end.max(start)
+    }
+}
+
+impl std::ops::Deref for TableCells {
+    type Target = [TableCellHit];
+
+    fn deref(&self) -> &[TableCellHit] {
+        &self.cells
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<TableCellHit>> for TableCells {
+    /// Cells without a known reach: every row paints.
+    fn from(cells: Vec<TableCellHit>) -> Self {
+        Self::new(cells, f32::NAN)
+    }
 }
 
 impl TableCellHit {
@@ -258,7 +332,7 @@ pub struct BlockBody {
     /// Pagination buttons of an embedded PDF attachment block, if active.
     pub pdf_controls: Option<AttachmentPdfControls>,
     /// Cell hit boxes of an `affine:table` block.
-    pub table_cells: Vec<TableCellHit>,
+    pub table_cells: TableCells,
     /// Laid-out caption slot of a captioned block, when non-empty or actively edited.
     pub caption_slot: Option<CaptionSlot>,
     pub(super) prims: Vec<Prim>,
@@ -535,7 +609,7 @@ mod tests {
                 prefix: None,
                 code_scroll: None,
                 pdf_controls: None,
-                table_cells: Vec::new(),
+                table_cells: Default::default(),
                 caption_slot: None,
                 prims: Vec::new(),
             }

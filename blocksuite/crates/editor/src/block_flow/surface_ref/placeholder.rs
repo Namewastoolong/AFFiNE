@@ -142,7 +142,7 @@ impl FlowPass<'_> {
             prefix: None,
             code_scroll: None,
             pdf_controls: None,
-            table_cells: Vec::new(),
+            table_cells: Default::default(),
             caption_slot: None,
         }
     }

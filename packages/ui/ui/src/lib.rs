@@ -84,6 +84,7 @@ pub use elements::*;
 pub use executor::*;
 #[doc(hidden)]
 pub use fast::app_borrow::app_is_borrowed;
+pub use fast::glyphs::glyph_cull_reach;
 #[cfg(any(test, feature = "harness"))]
 pub use fast::stats::LayoutStats;
 pub use geometry::*;

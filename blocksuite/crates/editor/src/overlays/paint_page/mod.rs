@@ -335,7 +335,7 @@ impl Overlays {
                     let table_scroll_x = self.code_scroll_x(&block.block_id);
                     let vis_left = rect.x;
                     let vis_right = rect.right();
-                    for cell in &block.body.table_cells {
+                    for cell in block.body.table_cells.iter() {
                         let raw_target = cell.rect.translated(rect.x - table_scroll_x, rect.y);
                         let left = raw_target.x.max(vis_left);
                         let right = raw_target.right().min(vis_right);

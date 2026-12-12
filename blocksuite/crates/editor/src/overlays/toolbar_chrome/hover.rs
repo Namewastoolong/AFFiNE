@@ -536,7 +536,8 @@ mod tests {
                 text_origin: (8.0, 68.0),
                 text: empty_text,
             },
-        ];
+        ]
+        .into();
         let layout = Rc::new(FlowLayout {
             blocks: vec![FlowBlock {
                 block_id: "tbl-1".into(),
@@ -841,7 +842,8 @@ mod tests {
                     rect: FlowRect::new(0.0, 0.0, 200.0, 120.0),
                     text_origin: (8.0, 8.0),
                     text: empty_text.clone(),
-                }];
+                }]
+                .into();
                 blocks.push(FlowBlock {
                     block_id: "tbl-mid".into(),
                     is_title_block: false,

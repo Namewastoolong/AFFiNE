@@ -2,8 +2,8 @@ use std::{ops::Range, sync::Arc};
 
 use ui::gpui_util::ResultExt as _;
 use ui::{
-    App, Bounds, Hsla, IntoElement, Pixels, Point, Styled, TextAlign, UnderlineStyle, Window,
-    canvas, fill, point, px, size,
+    App, Bounds, FontId, Hsla, IntoElement, Pixels, Point, ShapedLine, Styled, TextAlign,
+    TextSystem, UnderlineStyle, Window, canvas, fill, point, px, size,
 };
 
 use super::{CaretPosition, DecorationKind, IconPaint, LaidOutRichParagraph};
@@ -44,6 +44,29 @@ impl LaidOutRichParagraph {
             Some(bounds) => window.with_local_paint_mask(ui::ContentMask { bounds }, paint),
             None => paint(window),
         }
+    }
+
+    /// Vertical span `(top, bottom)`, relative to the paragraph origin, outside which
+    /// [`Self::paint_block_at`] draws nothing into a content mask: the reach of each glyph
+    /// (see [`GlyphInkSpan`]), every decoration box, and every inline math image.
+    pub(crate) fn ink_extent(&self, glyphs: &mut GlyphInkSpan<'_>) -> (f32, f32) {
+        let mut span = (f32::INFINITY, f32::NEG_INFINITY);
+        for d in &self.decorations {
+            span.0 = span.0.min(f32::from(d.bounds.top()));
+            span.1 = span.1.max(f32::from(d.bounds.bottom()));
+        }
+        for line in &self.lines {
+            for fragment in &line.fragments {
+                if let Some((_, img_size, ascent)) = &fragment.math {
+                    let top = f32::from((line.baseline_y - *ascent).max(line.top));
+                    span.0 = span.0.min(top);
+                    span.1 = span.1.max(top + f32::from(img_size.height));
+                } else {
+                    glyphs.widen(&fragment.shaped, f32::from(line.baseline_y), &mut span);
+                }
+            }
+        }
+        span
     }
 
     fn paint_with_comment_focus(
@@ -189,6 +212,62 @@ impl LaidOutRichParagraph {
             let rect = self.caret_rect(*position);
             window.paint_quad(fill(Bounds::new(origin + rect.origin, rect.size), *color));
         }
+    }
+}
+
+/// The vertical span of glyph baselines pushed out by the reach of the renderer's glyph
+/// cull ([`ui::glyph_cull_reach`]), with the reach looked up once for each font and size.
+pub(crate) struct GlyphInkSpan<'a> {
+    text_system: &'a TextSystem,
+    reaches: Vec<(FontId, Pixels, f32)>,
+}
+
+impl<'a> GlyphInkSpan<'a> {
+    pub(crate) fn new(text_system: &'a TextSystem) -> Self {
+        Self {
+            text_system,
+            reaches: Vec::new(),
+        }
+    }
+
+    /// Widen `span` to the baselines of the glyphs of `shaped`, painted with its baseline
+    /// at `baseline`, pushed out by the reach of their font. Outside this span the renderer
+    /// skips every glyph, so a caller that skips the line draws the same pixels.
+    pub(crate) fn widen(&mut self, shaped: &ShapedLine, baseline: f32, span: &mut (f32, f32)) {
+        for run in &shaped.runs {
+            let Some(first) = run.glyphs.first() else {
+                continue;
+            };
+            let (mut low, mut high) = (first.position.y, first.position.y);
+            for glyph in &run.glyphs[1..] {
+                if glyph.position.y < low {
+                    low = glyph.position.y;
+                } else if glyph.position.y > high {
+                    high = glyph.position.y;
+                }
+            }
+            let reach = self.reach(run.font_id, shaped.font_size);
+            span.0 = span.0.min(baseline + f32::from(low) - reach);
+            span.1 = span.1.max(baseline + f32::from(high) + reach);
+        }
+    }
+
+    fn reach(&mut self, font_id: FontId, font_size: Pixels) -> f32 {
+        if let Some(&(_, _, reach)) = self
+            .reaches
+            .iter()
+            .find(|(id, size, _)| *id == font_id && *size == font_size)
+        {
+            return reach;
+        }
+        let reach = f32::from(ui::glyph_cull_reach(
+            self.text_system
+                .bounding_box(font_id, font_size)
+                .size
+                .height,
+        ));
+        self.reaches.push((font_id, font_size, reach));
+        reach
     }
 }
 

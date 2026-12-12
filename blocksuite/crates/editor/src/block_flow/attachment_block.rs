@@ -290,7 +290,7 @@ impl FlowPass<'_> {
                         page_index: pdf.page_index,
                         page_count: pdf.page_count,
                     }),
-                    table_cells: Vec::new(),
+                    table_cells: Default::default(),
                     caption_slot: None,
                 };
                 self.push_caption(block_id, &mut body, caption);
@@ -398,7 +398,7 @@ impl FlowPass<'_> {
                 prefix: None,
                 code_scroll: None,
                 pdf_controls: None,
-                table_cells: Vec::new(),
+                table_cells: Default::default(),
                 caption_slot: None,
             };
             self.push_caption(block_id, &mut body, caption);
@@ -510,7 +510,7 @@ impl FlowPass<'_> {
             prefix: None,
             code_scroll: None,
             pdf_controls: None,
-            table_cells: Vec::new(),
+            table_cells: Default::default(),
             caption_slot: None,
         };
         if !inline {

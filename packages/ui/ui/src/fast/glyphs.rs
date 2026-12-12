@@ -47,6 +47,11 @@ pub(crate) fn quantize_emoji_origin(origin: Point<ScaledPixels>) -> Point<Scaled
     })
 }
 
+/// How far past a content mask a glyph whose font box is `extent` tall (or wide) may draw.
+pub fn glyph_cull_reach(extent: Pixels) -> Pixels {
+    extent + Pixels(2.)
+}
+
 /// [`LineGlyphPainter::may_reach`] for a glyph on its own.
 
 /// [`LineGlyphPainter::may_reach`] for glyphs sized alike in one mask: the
@@ -83,7 +88,6 @@ impl GlyphReach {
     }
 
     fn new(size: Size<Pixels>, mask: &Bounds<Pixels>) -> Self {
-        const MARGIN: Pixels = Pixels(2.);
         // An empty mask's edges would let in the glyphs straddling it.
         if mask.is_empty() {
             return Self {
@@ -94,8 +98,8 @@ impl GlyphReach {
                 bottom: Pixels(f32::NEG_INFINITY),
             };
         }
-        let height = size.height + MARGIN;
-        let width = size.width + MARGIN;
+        let height = glyph_cull_reach(size.height);
+        let width = glyph_cull_reach(size.width);
         let end = mask.bottom_right();
         Self {
             size,
