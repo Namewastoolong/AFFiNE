@@ -1364,4 +1364,141 @@ mod tests {
             edgeless_vp.y + edgeless_vp.height
         );
     }
+
+    #[test]
+    fn input_overlays_take_and_return_editor_focus_and_builtin_text_sheets_focus_their_field() {
+        let host = MobileTestHost::open(None, None);
+        let sheets = host.update(|shell, _, cx| {
+            let doc_id = shell.state.active_workspace().docs[0].id.clone();
+            shell
+                .state
+                .open_doc(&doc_id, Origin::Direct(DirectKind::Home));
+            let mut slots = WindowContributions { shell };
+            for (id, presentation) in [
+                ("contrib.focus.sheet", ContributedPresentation::BottomSheet),
+                ("contrib.focus.full", ContributedPresentation::FullScreen),
+                (
+                    "contrib.focus.dock",
+                    ContributedPresentation::BottomDock {
+                        captures_input: true,
+                    },
+                ),
+            ] {
+                slots.register_bottom_sheet(ContributedSheet {
+                    id,
+                    title: "Composer",
+                    title_in: None,
+                    takes_text: true,
+                    presentation,
+                    visible: None,
+                    build: Rc::new(|_, _, cx| {
+                        cx.new(|_| StubOverlayView {
+                            id: "contrib.focus.body",
+                            height: 120.0,
+                        })
+                        .into()
+                    }),
+                });
+            }
+            let sheets = slots.sheets();
+            cx.notify();
+            sheets
+        });
+        host.pump();
+
+        // An overlay that captures input holds the focus on its wrapper, so no shell field and
+        // no page under it takes text, and the host keeps the keyboard down until a field inside
+        // the overlay takes the focus. When the overlay closes, the editor that had the focus gets
+        // it back with its selection; on Home, where no editor shows, no element keeps the focus.
+        let open_type_close = |id: &str| -> bool {
+            assert!(host.app.update(|cx| sheets.open_bottom_sheet(id, cx)));
+            host.pump();
+            let blocked = host.update(|shell, window, cx| {
+                shell.contrib_sheet_focus.is_focused(window)
+                    && !shell.sheet_text_field_focused(window, cx)
+            });
+            host.update(|shell, window, cx| {
+                let overlay = shell.contrib_sheet_focus.clone();
+                window.focus(&overlay, cx);
+            });
+            assert!(host.app.update(|cx| sheets.close_bottom_sheet(cx)));
+            host.pump();
+            blocked
+        };
+        let ids = [
+            "contrib.focus.sheet",
+            "contrib.focus.full",
+            "contrib.focus.dock",
+        ];
+        for id in ids {
+            let before = host.update(|shell, window, cx| {
+                let editor = shell.page_editor_entity().expect("page editor").clone();
+                editor.update(cx, |view, cx| view.focus_first_text_block(window, cx));
+                editor.read(cx).editor_selection(cx)
+            });
+            assert!(before.is_some(), "{id}: selection before open");
+            assert!(
+                open_type_close(id),
+                "{id}: no shell field takes text on open"
+            );
+            assert_eq!(
+                host.update(|shell, window, cx| {
+                    let editor = shell.page_editor_entity().expect("page editor");
+                    let editor = editor.read(cx);
+                    (
+                        editor.editor_input_is_focused(window),
+                        editor.editor_selection(cx),
+                    )
+                }),
+                (true, before),
+                "{id}: editor focus and selection after close"
+            );
+        }
+        let back = host.update(|shell, _, cx| {
+            let now = shell.clock_ms(cx);
+            let out = MobileBackCoordinator::handle_back(&mut shell.state, now);
+            cx.notify();
+            out
+        });
+        assert_eq!(back, BackOutcome::NavigatedBack);
+        host.pump();
+        assert_eq!(
+            host.update(|shell, _, _| shell.state.route.clone()),
+            MobileRoute::Home
+        );
+        for id in ids {
+            assert!(
+                open_type_close(id),
+                "{id} on Home: no shell field takes text on open"
+            );
+            assert!(
+                host.update(|_, window, cx| window.focused(cx).is_none()),
+                "{id} on Home: no focus after close"
+            );
+        }
+
+        // A built-in sheet with a text field focuses that field when it opens.
+        for sheet in [
+            MobileSheet::SignIn,
+            MobileSheet::AddServer,
+            MobileSheet::Members,
+        ] {
+            host.update(|shell, _, cx| {
+                let now = shell.clock_ms(cx);
+                shell.state.open_sheet(sheet, now);
+                cx.notify();
+            });
+            host.pump();
+            assert!(
+                host.update(|shell, window, _| shell.search_focus.is_focused(window)),
+                "{sheet:?}"
+            );
+            host.update(|shell, _, cx| {
+                let now = shell.clock_ms(cx);
+                shell.state.close_sheet(now);
+                cx.notify();
+            });
+            host.pump();
+        }
+    }
 }
