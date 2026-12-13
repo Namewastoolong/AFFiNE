@@ -520,6 +520,7 @@ mod tests {
             WorkspaceSession::from_local_workspace_db(db, 1, HostKind::Native, 200).unwrap();
         let mut bridge = MobileWorkspaceBridge::new(session);
         let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-09");
+        crate::show_session_workspace(&mut state, bridge.session());
         bridge.sync_into_state(&mut state, 200);
 
         let ws = state.active_workspace();

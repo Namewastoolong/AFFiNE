@@ -749,7 +749,8 @@ async fn search_create_doc_touch_and_a11y_persist_across_sqlite_cold_reopen() {
         .await
         .expect("load workspace session");
 
-    let state = seed_showcase_state(Locale::Ar, ThemeMode::Dark, "2026-11-25");
+    let mut state = seed_showcase_state(Locale::Ar, ThemeMode::Dark, "2026-11-25");
+    affine_mobile::show_session_workspace(&mut state, &session);
     let app = TestApp::launch_with_state(390, 844, state);
     app.update(|v, cx| {
         v.attach_workspace_bridge(MobileWorkspaceBridge::new(session), 1_100)

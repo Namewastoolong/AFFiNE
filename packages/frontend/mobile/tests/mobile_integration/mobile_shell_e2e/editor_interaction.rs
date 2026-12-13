@@ -41,12 +41,13 @@ fn search_doc_switch_media_undo_and_production_a11y_tree() {
         affine_store::LOCAL_USER_ID,
         42,
         HostKind::Native,
-        "affine-cloud",
+        "local",
         "https://app.affine.pro",
         1_000,
     )
     .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(ws_session);
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
 
     // Create real session documents for workspace switching, `@` directory search, and trashed readonly.
     let (arch_doc, _) = bridge

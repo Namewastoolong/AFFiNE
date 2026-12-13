@@ -33,7 +33,7 @@ const SERVER: &str = "affine-cloud";
 const WS_ID: &str = "ws-mobile-rust";
 
 fn mount_connected_shell(
-    state: MobileAppState,
+    mut state: MobileAppState,
     bridge: MobileWorkspaceBridge,
     unbound: Option<MobileWorkspaceBridge>,
     host: SqliteSyncHost,
@@ -43,6 +43,7 @@ fn mount_connected_shell(
     WindowHandle<MobileShellView>,
     Rc<Cell<i64>>,
 ) {
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     let platform = HeadlessPlatform::new(390, 844, 1.0);
     let completed = Rc::new(Cell::new(0));
     let counter = completed.clone();
@@ -297,6 +298,7 @@ async fn tick_projects_interleaved_peer_and_shell_edits_to_the_same_page() {
         .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     bridge.sync_into_state(&mut state, 1_000);
     let (doc, _) = bridge
         .create_and_open_document(&mut state, "Shared", None, 1_010)

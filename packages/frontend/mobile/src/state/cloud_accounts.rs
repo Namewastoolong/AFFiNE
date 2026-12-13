@@ -132,6 +132,13 @@ impl MobileAppState {
         self.cloud
             .shadow_sealed
             .insert((scope.clone(), workspace_id.map(str::to_string)));
+        // A revoked workspace never shows the summaries of its pages again.
+        for ws in self.workspace_store.iter_mut().filter(|ws| {
+            workspace_account_scope(ws).as_ref() == Some(scope)
+                && workspace_id.is_none_or(|id| ws.scope.workspace_id == id)
+        }) {
+            ws.clear_previews();
+        }
         if workspace_id.is_none()
             && let Some(info) = self.cloud.accounts.get_mut(scope)
         {

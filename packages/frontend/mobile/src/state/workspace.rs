@@ -19,7 +19,10 @@ use affine_store::{
 };
 use blocksuite_playground_doc::refs::DocRefEdge;
 
-use super::derived::DerivedCache;
+use super::{
+    derived::DerivedCache,
+    doc_previews::{DocPreviews, StoredRead},
+};
 use ui_i18n::Locale;
 
 static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -194,6 +197,8 @@ pub struct WorkspaceData {
     pub sync_status: WorkspaceSyncStatus,
     /// Authoritative Yjs V1 CRDT state bytes per document id (single persistence/reload source of truth).
     pub(crate) doc_crdt_updates: BTreeMap<String, Vec<u8>>,
+    /// The source and freshness of the summary of each document card (`body_preview`).
+    pub(crate) previews: DocPreviews,
     /// Bytes of media that the shell imported, by blob key, until a store keeps them.
     pub(crate) local_blobs: BTreeMap<String, LocalMediaBlob>,
     /// The shell connected the workspace to a SQLite store, which then holds its pages.
@@ -256,6 +261,7 @@ impl WorkspaceData {
             doc_roles: BTreeMap::new(),
             sync_status: WorkspaceSyncStatus::Offline,
             doc_crdt_updates: BTreeMap::new(),
+            previews: DocPreviews::default(),
             local_blobs: BTreeMap::new(),
             store_backed: false,
             doc_created_ms: BTreeMap::new(),
@@ -359,6 +365,59 @@ impl WorkspaceData {
     pub fn set_collection_rules(&mut self, id: &str, rules: Vec<CollectionRule>) {
         self.collection_rules.insert(id.to_string(), rules);
         self.navigation_revision = next_revision();
+    }
+
+    /// A card of `doc_id` shows in this frame. Only a store-backed workspace has stored pages to
+    /// read.
+    pub(crate) fn want_preview(&self, doc_id: &str) {
+        if self.store_backed {
+            self.derived.want_preview(doc_id);
+        }
+    }
+
+    /// Forget every card summary and its text, as a revoked workspace must not show them again.
+    pub(crate) fn clear_previews(&mut self) {
+        self.previews.clear();
+        if self.docs().iter().any(|doc| !doc.body_preview.is_empty()) {
+            for doc in self.docs_mut() {
+                doc.body_preview.clear();
+            }
+        }
+    }
+
+    /// Apply the answers of a read of `epoch` that started at the `recheck` count of its tick
+    /// checks, and show their summaries. A read of an older
+    /// epoch, or for a document that left the workspace, changes nothing. Returns the number of
+    /// cards whose text changed.
+    pub(crate) fn apply_stored_reads(
+        &mut self,
+        epoch: u64,
+        recheck: u64,
+        reads: Vec<(String, StoredRead)>,
+        now_ms: f64,
+    ) -> usize {
+        if epoch != self.previews.epoch() {
+            return 0;
+        }
+        let mut changed = 0;
+        for (doc_id, read) in reads {
+            if self.doc(&doc_id).is_none() {
+                self.previews.forget(&doc_id);
+                continue;
+            }
+            let Some(text) = self.previews.apply(&doc_id, read, recheck, now_ms) else {
+                continue;
+            };
+            if self
+                .doc(&doc_id)
+                .is_some_and(|doc| doc.body_preview != text)
+                && let Some(doc) = self.doc_mut(&doc_id)
+            {
+                doc.body_preview = text;
+                changed += 1;
+            }
+        }
+        changed
     }
 
     /// Set the role for a document in this workspace. Use `Unknown` while a role is pending.

@@ -659,6 +659,10 @@ impl Render for MobileShellView {
             }
         };
 
+        // The cards of this frame asked for the summaries that they lack.
+        #[cfg(not(target_family = "wasm"))]
+        self.show_preview_cards(cx);
+
         // Schedule the next animation frame automatically while any transition is mid-flight.
         if self.state.has_active_animation(now_ms) {
             window.request_animation_frame();

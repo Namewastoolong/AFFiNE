@@ -898,7 +898,8 @@ async fn mobile_shell_home_new_document_button_persists_to_sqlite_and_reopens() 
         .await
         .expect("load session");
     let bridge = MobileWorkspaceBridge::new(session);
-    let state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
 
     let platform = HeadlessPlatform::new(390, 844, 1.0);
     let handle_cell: std::rc::Rc<std::cell::RefCell<Option<WindowHandle<MobileShellView>>>> =
@@ -1026,7 +1027,8 @@ async fn mobile_shell_home_new_document_button_persists_to_sqlite_and_reopens() 
         .await
         .unwrap();
     let bridge2 = MobileWorkspaceBridge::new(session2);
-    let state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state2, bridge2.session());
 
     let platform2 = HeadlessPlatform::new(390, 844, 1.0);
     let handle_cell2: std::rc::Rc<std::cell::RefCell<Option<WindowHandle<MobileShellView>>>> =

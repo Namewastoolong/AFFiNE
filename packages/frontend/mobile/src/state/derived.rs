@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use affine_client::{SearchHit, WorkspaceBreadcrumbSnapshot, search::SearchDocumentRef};
 
@@ -65,6 +65,10 @@ pub struct WorkStats {
     pub explorer_mounted_rows: u64,
     /// Document rows that the last Home frame built.
     pub home_mounted_rows: u64,
+    /// Stored pages decoded for card summaries.
+    pub stored_preview_decodes: u64,
+    /// Store reads for card summaries.
+    pub stored_preview_reads: u64,
 }
 
 struct SearchKey {
@@ -115,6 +119,10 @@ pub(crate) struct DerivedCache {
     home_builds: AtomicU64,
     explorer_mounted_rows: AtomicU64,
     home_mounted_rows: AtomicU64,
+    /// Documents whose cards showed without a current summary since the shell last read them.
+    preview_wants: Mutex<BTreeSet<String>>,
+    stored_preview_decodes: AtomicU64,
+    stored_preview_reads: AtomicU64,
 }
 
 /// A cloned slice starts with empty caches and zero counters.
@@ -165,6 +173,8 @@ impl DerivedCache {
             live_clocks_builds: self.live_clocks_builds.load(Ordering::Relaxed),
             explorer_mounted_rows: self.explorer_mounted_rows.load(Ordering::Relaxed),
             home_mounted_rows: self.home_mounted_rows.load(Ordering::Relaxed),
+            stored_preview_decodes: self.stored_preview_decodes.load(Ordering::Relaxed),
+            stored_preview_reads: self.stored_preview_reads.load(Ordering::Relaxed),
         }
     }
 
@@ -187,6 +197,27 @@ impl DerivedCache {
 
     pub(crate) fn record_home_mounted_rows(&self, rows: usize) {
         self.home_mounted_rows.store(rows as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn want_preview(&self, doc_id: &str) {
+        let mut wants = self.preview_wants.lock().unwrap_or_else(|e| e.into_inner());
+        if !wants.contains(doc_id) {
+            wants.insert(doc_id.to_owned());
+        }
+    }
+
+    /// Take the documents whose cards want a summary.
+    pub(crate) fn take_preview_wants(&self) -> BTreeSet<String> {
+        std::mem::take(&mut *self.preview_wants.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn count_stored_preview_read(&self) {
+        self.stored_preview_reads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn count_stored_preview_decodes(&self, decodes: usize) {
+        self.stored_preview_decodes
+            .fetch_add(decodes as u64, Ordering::Relaxed);
     }
 }
 

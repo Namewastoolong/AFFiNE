@@ -3663,7 +3663,7 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_busy_detach() {
         HostKind, MemoryHostBridge, PickedMediaInput, SqliteSyncHost, SqliteWorkspaceStore,
     };
     use affine_mobile::MobileWorkspaceBridge;
-    const SERVER: &str = "affine-cloud";
+    const SERVER: &str = "local";
     const WS_URL: &str = "https://app.affine.pro";
     let file = ONE_PIXEL_PNG.to_vec();
     for upload_fails in [true, false] {
@@ -3679,14 +3679,9 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_busy_detach() {
                     .await
                     .unwrap(),
             );
-            let mut session = store
+            let session = store
                 .load_workspace_session("alice", 41, HostKind::Native, SERVER, WS_URL, 1_000)
                 .await
-                .unwrap();
-            session
-                .bind_document_peer(Box::new(
-                    memory_peer::MemoryDocumentPeer::with_empty_server(),
-                ))
                 .unwrap();
             let mut bridge = MobileWorkspaceBridge::new(session);
             let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
@@ -3780,12 +3775,10 @@ async fn enable_cloud_copies_an_unopened_page_and_png_after_busy_detach() {
                 .unwrap(),
         );
         assert_eq!(store.get_blob(&key).await.unwrap().unwrap().data, file);
-        let mut session = store
+        let session = store
             .load_workspace_session("alice", 42, HostKind::Native, SERVER, WS_URL, 2_000)
             .await
             .unwrap();
-        let peer = memory_peer::MemoryDocumentPeer::with_empty_server();
-        session.bind_document_peer(Box::new(peer)).unwrap();
         let transport = Arc::new(Mutex::new(MemoryHostBridge::new(
             HostKind::Native,
             "mobile",
@@ -3946,10 +3939,9 @@ fn busy_tick_keeps_the_workspace_mounted_and_switch_retry_saves_it() {
         runtime.handle().clone(),
     );
     let completed = Rc::new(std::cell::Cell::new(0));
-    let (platform, app, view, _) = spawn_test_shell(
-        seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01"),
-        None,
-    );
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+    affine_mobile::show_session_workspace(&mut state, &session);
+    let (platform, app, view, _) = spawn_test_shell(state, None);
     app.update(|cx| {
         view.update(cx, |v, _, cx| {
             let completed = completed.clone();
@@ -4078,6 +4070,7 @@ fn verify_peer_projection_before_detach(switch_workspace: bool) {
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
     let other = state.workspace_store[1].scope.workspace_id.clone();
     let mut bridge = MobileWorkspaceBridge::new(session);
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     bridge.sync_into_state(&mut state, 1_000);
     let (doc, _) = bridge
         .create_and_open_document(&mut state, "Shared", None, 1_010)
@@ -4270,10 +4263,9 @@ async fn take_bridge_writes_while_transport_is_held() {
         URL.into(),
         tokio::runtime::Handle::current(),
     );
-    let (_, app, view, _) = spawn_test_shell(
-        seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01"),
-        None,
-    );
+    let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+    affine_mobile::show_session_workspace(&mut state, &session);
+    let (_, app, view, _) = spawn_test_shell(state, None);
     app.update(|cx| {
         view.update(cx, |v, _, cx| {
             v.connect_workspace(MobileWorkspaceBridge::new(session), host, 1_100, |_| {}, cx)
@@ -4354,6 +4346,7 @@ async fn disconnect_returns_a_blob_write_error_and_keeps_the_blob_for_retry() {
         tokio::runtime::Handle::current(),
     );
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+    affine_mobile::show_session_workspace(&mut state, &session);
     state.open_document("doc-arch", 1.0);
     let (platform, app, view, _) = spawn_test_shell(state, None);
     app.update(|cx| {
@@ -4418,7 +4411,7 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
         HostKind, MemoryHostBridge, PickedMediaInput, SqliteSyncHost, SqliteWorkspaceStore,
     };
     use affine_mobile::MobileWorkspaceBridge;
-    const SERVER: &str = "affine-cloud";
+    const SERVER: &str = "local";
     const WS_URL: &str = "https://app.affine.pro";
     let png = ONE_PIXEL_PNG.to_vec();
     let dir =
@@ -4437,12 +4430,10 @@ async fn enable_cloud_keeps_reading_the_store_after_a_switch_and_copies_imported
         )
     };
     let open_session = |store: Arc<SqliteWorkspaceStore>, client: u64| async move {
-        let mut session = store
+        let session = store
             .load_workspace_session("alice", client, HostKind::Native, SERVER, WS_URL, 2_000)
             .await
             .unwrap();
-        let peer = memory_peer::MemoryDocumentPeer::with_empty_server();
-        session.bind_document_peer(Box::new(peer)).unwrap();
         MobileWorkspaceBridge::new(session)
     };
 
@@ -6604,4 +6595,100 @@ fn mobile_wait_until_synced_session_expired_current_revoke_and_cleanup_retry() {
     activate("mobile.sheet.account.device_revoke_confirm");
     assert_eq!(shared.lock().unwrap().sign_out_calls, sign_outs + 1);
     assert!(!shared.lock().unwrap().vault.records.contains_key(&scope));
+}
+
+/// A bridge of another workspace, or of the same workspace ID of a cloud account, does not
+/// attach, and the attached bridge stays.
+#[test]
+fn a_bridge_of_another_workspace_or_account_leaves_the_attached_bridge() {
+    let session = |id: &str, server: &str| {
+        affine_client::WorkspaceSession::new(
+            id,
+            "alice",
+            7,
+            HostKind::Native,
+            server,
+            "https://app.affine.pro",
+            1,
+        )
+        .unwrap()
+    };
+    let (_platform, app, view, _) = spawn_test_shell(
+        seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-12"),
+        None,
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = Arc::new(runtime.block_on(async {
+        affine_client::SqliteWorkspaceStore::open_in_memory("ws-mobile-rust")
+            .await
+            .unwrap()
+    }));
+    let host = affine_client::SqliteSyncHost::new(
+        store,
+        Arc::new(Mutex::new(affine_client::MemoryHostBridge::new(
+            HostKind::Native,
+            "mobile",
+        ))),
+        "https://app.affine.pro".into(),
+        runtime.handle().clone(),
+    );
+    app.update(|cx| {
+        view.update(cx, |v, _, cx| {
+            v.attach_workspace_bridge(
+                affine_mobile::MobileWorkspaceBridge::new(session("ws-mobile-rust", "local")),
+                1,
+            )
+            .unwrap();
+            for other in [
+                session("ws-other", "local"),
+                session("ws-mobile-rust", "affine-cloud"),
+            ] {
+                assert!(
+                    v.attach_workspace_bridge(affine_mobile::MobileWorkspaceBridge::new(other), 2)
+                        .is_err()
+                );
+                let bridge = v.workspace_bridge().unwrap();
+                assert_eq!(bridge.session().space_id(), "ws-mobile-rust");
+                assert_eq!(bridge.session().account_scope(), None);
+            }
+            assert!(
+                v.connect_workspace(
+                    affine_mobile::MobileWorkspaceBridge::new(session(
+                        "ws-mobile-rust",
+                        "affine-cloud"
+                    )),
+                    host.clone(),
+                    2,
+                    |_| {},
+                    cx,
+                )
+                .is_err()
+            );
+            let bridge = v.workspace_bridge().unwrap();
+            assert_eq!(bridge.session().space_id(), "ws-mobile-rust");
+            assert_eq!(bridge.session().account_scope(), None);
+            drop(bridge);
+
+            let cloud = session("ws-mobile-rust", "affine-cloud");
+            affine_mobile::show_session_workspace(&mut v.state, &cloud);
+            v.attach_workspace_bridge(affine_mobile::MobileWorkspaceBridge::new(cloud), 3)
+                .unwrap();
+            for other in [
+                session("ws-other", "affine-cloud"),
+                session("ws-mobile-rust", "local"),
+            ] {
+                assert!(
+                    v.attach_workspace_bridge(affine_mobile::MobileWorkspaceBridge::new(other), 4)
+                        .is_err()
+                );
+                let bridge = v.workspace_bridge().unwrap();
+                assert_eq!(bridge.session().space_id(), "ws-mobile-rust");
+                assert!(bridge.session().account_scope().is_some());
+            }
+        })
+    })
+    .unwrap();
 }

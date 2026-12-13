@@ -17,6 +17,7 @@ mod cloud_source;
 mod collab_actions;
 pub mod contributions;
 mod database_cell_actions;
+mod doc_summary;
 pub use contributions::{
     CONTRIBUTED_ID_PREFIX, CollectionDirectoryEntry, ContextAction, ContributedPresentation,
     ContributedSheet, DocDirectoryEntry, DocScope, DocSyncStatus, EditorError, HeaderAction,
@@ -30,6 +31,8 @@ mod connected_workspace;
 mod editor_awareness;
 mod explorer_model;
 mod export;
+#[cfg(not(target_family = "wasm"))]
+mod stored_previews;
 pub use export::{ExportFormat, ExportOutcome, ExportPayload};
 mod home_model;
 #[cfg(not(target_family = "wasm"))]
@@ -55,7 +58,7 @@ pub use a11y::{
     perform_a11y_action, perform_a11y_action_with_viewport, validate_accessibility_tree,
 };
 pub use public_reader::{PublicDocViewer, PublicReaderPhase};
-pub use showcase::{seed_showcase_database_backlink, seed_showcase_state};
+pub use showcase::{seed_showcase_database_backlink, seed_showcase_state, show_session_workspace};
 pub use state::{
     BackOutcome, ExperimentalFlag, MobileAppState, MobileBackCoordinator, MobileCollection,
     MobileDocBlock, MobileDocRecord, MobileRoute, MobileSheet, MobileTab, SettingRowInteraction,

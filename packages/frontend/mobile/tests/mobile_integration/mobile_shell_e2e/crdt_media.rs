@@ -241,6 +241,7 @@ fn ingest_media_into_workspace_session_created_doc_resolves_dynamic_note_parent(
     .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     // `WorkspaceSession::create_document` creates `"note-1"` (NOT `"note-root"`).
     let (created_doc, _) = bridge
         .create_and_open_document(&mut state, "Dynamic Note Doc", None, 2_000)

@@ -1236,6 +1236,50 @@ mod local_tests {
     use super::*;
     use crate::{EditorDocMode, WorkspaceSyncStatus};
 
+    /// A flush that fails before its commit notes no document, and the next flush notes the
+    /// documents that its commit wrote, without a new edit, and no document of an empty update
+    /// that it did not store.
+    #[tokio::test]
+    async fn a_flush_notes_only_the_documents_that_its_commit_wrote() {
+        let dir = std::env::temp_dir().join(crate::random_uuid_v4().unwrap());
+        let store = SqliteWorkspaceStore::open(&dir, "workspace", "local", "ws-noted")
+            .await
+            .unwrap();
+        let mut session = store
+            .load_workspace_session("user", 1, HostKind::Native, "", "", 1_000)
+            .await
+            .unwrap();
+        let (doc, updates) = session
+            .create_document("Noted", EditorDocMode::Page, None, 1_001)
+            .unwrap();
+        session.enqueue_pending_persist_updates(updates);
+        let path = resolve_workspace_db_path(&dir, "workspace", "local", "ws-noted").unwrap();
+        let read_only = SqliteWorkspaceStore::open_existing_file(&path)
+            .await
+            .unwrap();
+        let mut written = std::collections::BTreeSet::new();
+        assert!(
+            read_only
+                .flush_session_mutations_noting(&mut session, None, 1_002, &mut written)
+                .await
+                .is_err()
+        );
+        assert!(written.is_empty());
+        session.enqueue_pending_persist_updates(vec![PendingDocUpdate {
+            doc_id: "empty-page".into(),
+            update: vec![0, 0],
+        }]);
+        store
+            .flush_session_mutations_noting(&mut session, None, 1_003, &mut written)
+            .await
+            .unwrap();
+        assert!(written.contains(doc.id.as_str()));
+        assert!(!written.contains("empty-page"));
+        read_only.close().await;
+        store.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn sqlite_session_persists_and_hydrates_a_local_document() {
         let store = SqliteWorkspaceStore::open_in_memory("local").await.unwrap();

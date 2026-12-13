@@ -178,6 +178,7 @@ fn bridge_case(n: usize) -> Result<Value> {
     )?;
     let mut bridge = MobileWorkspaceBridge::new(session);
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     bridge.sync_into_state(&mut state, 1_000);
     for i in 0..n {
         bridge.create_and_open_document(

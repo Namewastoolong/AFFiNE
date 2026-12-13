@@ -12,6 +12,7 @@ mod derived;
 mod discussion;
 mod doc_info;
 mod doc_info_cells;
+mod doc_previews;
 mod home;
 mod navigation;
 mod page_chrome;
@@ -72,6 +73,10 @@ pub(crate) use doc_info::{
     unique_property_name,
 };
 pub(crate) use doc_info_cells::CellEditor;
+#[cfg(test)]
+pub(crate) use doc_previews::MAX_PREVIEW_READ_BATCH;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use doc_previews::StoredRead;
 use home::HomeState;
 pub(crate) use home::{NEW_PAGE_ID, TAB_BAR_HEIGHT};
 pub use page_chrome::{

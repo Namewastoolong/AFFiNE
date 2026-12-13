@@ -23,12 +23,13 @@ use super::page_directory::{
     sync_directory_snapshot,
 };
 use crate::{
+    doc_summary::doc_summary_from_snapshot,
     editor_awareness::PageAwareness,
     state::{
         DocMode, MobileAppState, MobileDocBlock, MobileDocRecord, MobileSheet, TocEntry,
         WorkspaceData,
     },
-    workspace_bridge::{first_paragraph_text, snapshot_blocks},
+    workspace_bridge::snapshot_blocks,
 };
 
 /// Populate `DocState` from `doc` inside a real `PageDocSession` with a clean undo stack.
@@ -259,10 +260,16 @@ pub(super) fn sync_playground_edits_back(
 }
 
 fn sync_document_projection(ws: &mut WorkspaceData, doc_id: &str, snap: &PageSnapshot) {
+    if ws.doc(doc_id).is_none() {
+        return;
+    }
+    // The editor shows the page, so its summary wins over a stored one.
+    ws.previews.mark_live(doc_id);
     let Some(doc) = ws.doc(doc_id) else {
         return;
     };
     let title = snap.title();
+    let preview = doc_summary_from_snapshot(snap);
     let mut blocks = snapshot_blocks(snap, &|_| None).peekable();
     let unchanged = doc
         .blocks
@@ -272,7 +279,7 @@ fn sync_document_projection(ws: &mut WorkspaceData, doc_id: &str, snap: &PageSna
     if unchanged == doc.blocks.len()
         && blocks.peek().is_none()
         && doc.title == title
-        && doc.body_preview == first_paragraph_text(&doc.blocks)
+        && doc.body_preview == preview
     {
         return;
     }
@@ -298,9 +305,8 @@ fn sync_document_projection(ws: &mut WorkspaceData, doc_id: &str, snap: &PageSna
         if doc.title != title {
             doc.title = title.to_owned();
         }
-        let preview = first_paragraph_text(&doc.blocks);
         if doc.body_preview != preview {
-            doc.body_preview = preview.to_owned();
+            doc.body_preview.clone_from(&preview);
         }
     }
 }
@@ -1388,7 +1394,10 @@ mod projection_tests {
         let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
         let ws = state.active_workspace_mut();
         sync_document_projection(ws, ID, &before);
-        assert_eq!(ws.doc(ID).unwrap().body_preview, "  First text  ");
+        assert_eq!(
+            ws.doc(ID).unwrap().body_preview,
+            doc_summary_from_snapshot(&before)
+        );
         let original = ws.clone();
 
         for case in [
@@ -1453,13 +1462,7 @@ mod projection_tests {
             }
 
             let expected = blocks_from_snapshot(&after, &|_| None);
-            let preview = expected
-                .iter()
-                .find_map(|block| match block {
-                    MobileDocBlock::Paragraph { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .unwrap_or_default();
+            let preview = doc_summary_from_snapshot(&after);
             let revision = ws.docs_revision();
             let bulk = ws.doc_bulk_revision();
             sync_document_projection(&mut ws, ID, &after);
@@ -1499,7 +1502,7 @@ mod projection_tests {
         let MobileDocBlock::Paragraph { id, text } = keep else {
             unreachable!()
         };
-        let storage = (id.as_ptr(), text.as_ptr(), doc.body_preview.as_ptr());
+        let storage = (id.as_ptr(), text.as_ptr());
         let capacity = doc.blocks.capacity();
 
         let blocks = &mut snapshot.root.as_mut().unwrap().children[0].children;
@@ -1510,10 +1513,8 @@ mod projection_tests {
         let MobileDocBlock::Paragraph { id, text } = &doc.blocks[1] else {
             unreachable!()
         };
-        assert_eq!(
-            storage,
-            (id.as_ptr(), text.as_ptr(), doc.body_preview.as_ptr())
-        );
+        assert_eq!(storage, (id.as_ptr(), text.as_ptr()));
+        assert_eq!(doc.body_preview, doc_summary_from_snapshot(&snapshot));
         assert_eq!(doc.blocks.len(), 4);
         assert!(doc.blocks.capacity() < capacity);
     }

@@ -1,7 +1,7 @@
 //! Atomic SQLite mutation flush, deferred server-state checks, and unopened subdoc hydration for
 //! [`SqliteWorkspaceStore`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(feature = "cloud-sync")]
 use affine_store::PeerSyncEvent;
@@ -34,7 +34,32 @@ impl SqliteWorkspaceStore {
         peer: Option<&str>,
         now_ms: i64,
     ) -> ClientResult<usize> {
-        let written = self.commit_session_mutations(session, peer, now_ms).await?;
+        self.flush_and_note(session, peer, now_ms, None).await
+    }
+
+    /// Flush as [`Self::flush_session_mutations`] does, and add to `written` the documents that
+    /// the committed transaction wrote, also when a step after the commit fails.
+    pub async fn flush_session_mutations_noting(
+        &self,
+        session: &mut WorkspaceSession,
+        peer: Option<&str>,
+        now_ms: i64,
+        written_docs: &mut BTreeSet<String>,
+    ) -> ClientResult<usize> {
+        self.flush_and_note(session, peer, now_ms, Some(written_docs))
+            .await
+    }
+
+    async fn flush_and_note(
+        &self,
+        session: &mut WorkspaceSession,
+        peer: Option<&str>,
+        now_ms: i64,
+        written_docs: Option<&mut BTreeSet<String>>,
+    ) -> ClientResult<usize> {
+        let written = self
+            .commit_session_mutations(session, peer, now_ms, written_docs)
+            .await?;
         session.release_settled_unopened_docs();
         #[cfg(feature = "cloud-sync")]
         self.hydrate_unpushed_subdocs(session, now_ms).await?;
@@ -50,7 +75,23 @@ impl SqliteWorkspaceStore {
         ws_url: &str,
         now_ms: i64,
     ) -> ClientResult<Vec<PeerSyncEvent>> {
-        self.flush_session_mutations(session, None, now_ms).await?;
+        self.flush_and_note(session, None, now_ms, None).await?;
+        session.on_tick(host, ws_url, now_ms)
+    }
+
+    /// Run a sync tick as [`Self::on_sync_tick`] does, and add to `written` the documents that
+    /// its committed flush wrote, also when the tick fails after the commit.
+    #[cfg(feature = "cloud-sync")]
+    pub async fn on_sync_tick_noting(
+        &self,
+        session: &mut WorkspaceSession,
+        host: &mut dyn HostBridge,
+        ws_url: &str,
+        now_ms: i64,
+        written: &mut BTreeSet<String>,
+    ) -> ClientResult<Vec<PeerSyncEvent>> {
+        self.flush_and_note(session, None, now_ms, Some(written))
+            .await?;
         session.on_tick(host, ws_url, now_ms)
     }
 
@@ -59,6 +100,7 @@ impl SqliteWorkspaceStore {
         session: &mut WorkspaceSession,
         peer: Option<&str>,
         now_ms: i64,
+        written_docs: Option<&mut BTreeSet<String>>,
     ) -> ClientResult<usize> {
         session.flush_page_edits(now_ms, false)?;
         self.persist_queued_blobs(session, peer).await?;
@@ -227,6 +269,12 @@ impl SqliteWorkspaceStore {
             )
             .await?;
         rollback.committed = true;
+        if let Some(written_docs) = written_docs {
+            // The deleted documents, and the updates that the transaction stored: it skips empty
+            // updates and the updates of deleted documents.
+            written_docs.extend(rollback.deleted.iter().cloned());
+            written_docs.extend(commit.rows.iter().flatten().map(|row| row.doc_id.clone()));
+        }
         let session = &mut *rollback.session;
         if has_peer {
             session.clock_receipts.mark_offered(&session.doc_sync);

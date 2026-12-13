@@ -38,6 +38,7 @@ async fn remote_permanent_delete_clears_projection_cache_and_open_page() {
             .unwrap();
         let mut bridge = MobileWorkspaceBridge::new(load_session(&store, 7101, 1_000).await);
         let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+        affine_mobile::show_session_workspace(&mut state, bridge.session());
         bridge.sync_into_state(&mut state, 1_000);
 
         let mut ids = Vec::with_capacity(docs);
@@ -132,6 +133,7 @@ async fn remote_permanent_delete_clears_projection_cache_and_open_page() {
             .unwrap();
         let mut bridge = MobileWorkspaceBridge::new(load_session(&store, 7102, 5_000).await);
         let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-01");
+        affine_mobile::show_session_workspace(&mut state, bridge.session());
         bridge.sync_into_state(&mut state, 5_000);
         assert!(state.doc_by_id(&victim).is_none(), "{docs} docs: revived");
         assert_eq!(state.active_workspace().docs().len(), docs - 1);

@@ -644,6 +644,7 @@ mod tests {
         .unwrap();
         let mut bridge = crate::MobileWorkspaceBridge::new(session);
         let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-25");
+        crate::show_session_workspace(&mut state, bridge.session());
         let (doc, _) = bridge
             .create_and_open_document(&mut state, "Quarterly Plan", None, 200)
             .unwrap();

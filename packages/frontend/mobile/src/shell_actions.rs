@@ -92,6 +92,11 @@ impl MobileShellView {
         bridge: MobileWorkspaceBridge,
         now_ms: i64,
     ) -> ClientResult<()> {
+        if !bridge.is_for(self.state.active_workspace()) {
+            return Err(ClientError::Store(
+                "select the workspace of the account before attaching".into(),
+            ));
+        }
         self.prepare_workspace_detach(now_ms)?;
         self.mount_workspace_bridge(bridge, now_ms);
         Ok(())

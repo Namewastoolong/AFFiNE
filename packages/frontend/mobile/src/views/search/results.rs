@@ -287,6 +287,7 @@ fn render_doc_hit_list(
         let doc_id = hit.doc_id.clone();
         let hit_id = ui::SharedString::from(format!("mobile.search.hit.{doc_id}"));
         let doc = state.doc_by_id(&doc_id);
+        state.active_workspace().want_preview(&doc_id);
         let body_preview = doc.map_or("", |d| d.body_preview.as_str());
         let doc_icon = doc
             .map_or(HomeDocIcon::Page, |d| {

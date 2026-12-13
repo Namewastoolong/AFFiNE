@@ -264,6 +264,7 @@ fn mobile_shell_500_doc_incremental_sync_and_showcase_eviction() {
     );
 
     let mut bridge = MobileWorkspaceBridge::new(session);
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     bridge.sync_into_state(&mut state, 1_700_000_000_000);
 
     // (1) Non-session demo docs must be evicted cleanly on real session sync.
@@ -350,6 +351,7 @@ async fn mobile_shell_soft_trash_then_permanent_delete_purges_root_doc_across_re
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
     state.workspace_store[0].scope.workspace_id = ws_id.to_string();
     let mut bridge = MobileWorkspaceBridge::new(session);
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     bridge.sync_into_state(&mut state, 1_700_000_000_000);
 
     let (created, pending) = bridge
@@ -514,6 +516,7 @@ async fn mobile_shell_favorite_and_folder_subtree_persist_across_sqlite_reopen()
         .expect("reload session");
     let mut bridge2 = MobileWorkspaceBridge::new(reloaded_session);
     let mut state2 = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state2, bridge2.session());
     bridge2.sync_into_state(&mut state2, 2_010);
 
     assert!(
@@ -578,6 +581,7 @@ fn remote_doc_properties_project_without_a_root_change() {
     .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     let (doc, _) = bridge
         .create_and_open_document(&mut state, "Page", None, 200)
         .unwrap();
@@ -627,6 +631,7 @@ fn remote_favorite_table_updates_refresh_mobile_projection() {
     .unwrap();
     let mut bridge = MobileWorkspaceBridge::new(session);
     let mut state = seed_showcase_state(Locale::En, ThemeMode::Light, "2026-11-28");
+    affine_mobile::show_session_workspace(&mut state, bridge.session());
     let (doc, _) = bridge
         .create_and_open_document(&mut state, "Page", None, 200)
         .unwrap();

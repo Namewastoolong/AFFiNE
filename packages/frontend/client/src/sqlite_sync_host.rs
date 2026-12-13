@@ -64,7 +64,7 @@ impl SqliteSyncHost {
         session.flush_page_edits(now_ms, true)?;
         self.save_local_with(|runtime, store| {
             runtime
-                .block_on(store.commit_session_mutations(session, None, now_ms))
+                .block_on(store.commit_session_mutations(session, None, now_ms, None))
                 .map(|_| ())
         })
     }

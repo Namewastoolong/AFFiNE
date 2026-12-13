@@ -281,6 +281,7 @@ impl MobileAppState {
         ws.docs_mut().retain(|d| !doc_ids.contains(&d.id));
         ws.recent_doc_ids.retain(|doc| !doc_ids.contains(doc));
         for doc_id in doc_ids {
+            ws.previews.forget(doc_id);
             ws.doc_roles.remove(doc_id);
             ws.remove_doc_crdt_update(doc_id);
             ws.doc_created_ms.remove(doc_id);

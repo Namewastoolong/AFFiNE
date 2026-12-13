@@ -29,7 +29,7 @@ pub use scope::{
     parse_scoped_peer_key, quarantine_peer_key, receipt_ledger_peer_key, resolve_account_scope,
     resolve_peer_key, scoped_peer_key,
 };
-pub use storage::{SqliteDocStorage, SqliteImmediateWriteLock};
+pub use storage::{ChangedDocRead, SqliteDocStorage, SqliteImmediateWriteLock};
 
 /// Convert Unix epoch milliseconds to a UTC `NaiveDateTime`.
 pub fn millis_to_naive_utc(ms: i64) -> NaiveDateTime {

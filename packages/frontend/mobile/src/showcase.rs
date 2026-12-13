@@ -259,6 +259,7 @@ fn build_primary_workspace(locale: Locale, today_date: &str) -> WorkspaceData {
         doc_roles: Default::default(),
         sync_status: WorkspaceSyncStatus::Offline,
         doc_crdt_updates: std::collections::BTreeMap::new(),
+        previews: Default::default(),
         local_blobs: std::collections::BTreeMap::new(),
         store_backed: false,
         doc_created_ms: std::collections::BTreeMap::new(),
@@ -391,6 +392,7 @@ fn build_personal_workspace(locale: Locale) -> WorkspaceData {
         doc_roles: Default::default(),
         sync_status: WorkspaceSyncStatus::Offline,
         doc_crdt_updates: std::collections::BTreeMap::new(),
+        previews: Default::default(),
         local_blobs: std::collections::BTreeMap::new(),
         store_backed: false,
         doc_created_ms: std::collections::BTreeMap::new(),
@@ -625,4 +627,33 @@ pub fn seed_showcase_database_backlink(
         .active_workspace_mut()
         .set_doc_crdt_update(source, update);
     Ok(())
+}
+
+/// Show the workspace of `session` as the active workspace of `state`, as a host selects a
+/// workspace before it mounts its session: the workspace takes the ID of the session, and for a
+/// cloud session also its account, which signs in.
+pub fn show_session_workspace(
+    state: &mut MobileAppState,
+    session: &affine_client::WorkspaceSession,
+) {
+    let id = session.space_id().to_owned();
+    let scope = match session.account_scope() {
+        Some(account) => {
+            if !state.cloud.accounts.contains_key(account) {
+                state.register_signed_in_account(
+                    account.clone(),
+                    &format!("{}@example.com", account.user_id),
+                    "Cloud",
+                    0.0,
+                );
+                state.close_sheet(0.0);
+            }
+            Scope::new(&account.user_id, account.origin.as_str(), &id)
+        }
+        None => Scope::new(affine_store::LOCAL_USER_ID, "", &id),
+    };
+    let ws = state.active_workspace_mut();
+    ws.summary.is_cloud = session.account_scope().is_some();
+    ws.summary.id.clone_from(&id);
+    ws.scope = scope;
 }

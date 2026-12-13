@@ -129,6 +129,9 @@ impl MobileWorkspaceBridge {
         if !self.pruned_non_session_docs {
             let ws = state.active_workspace_mut();
             ws.docs_mut().retain(|d| persisted_ids.contains(&d.id));
+            // A new session holds no page yet: every card summary is checked against the store.
+            ws.previews.retain(|id| persisted_ids.contains(id));
+            ws.previews.restart();
             let stale: Vec<String> = ws
                 .doc_crdt_updates()
                 .keys()
@@ -264,14 +267,23 @@ impl MobileWorkspaceBridge {
         let Some(snap) = self.session.doc_snapshot(doc_id) else {
             return;
         };
+        let summary = crate::doc_summary::doc_summary_from_snapshot(&snap);
+        let preview_changed = existing.body_preview != summary;
         let blocks = blocks_from_snapshot(&snap, &|k| self.session.blob_record(k).cloned());
-        if (!blocks.is_empty() || had_blocks)
-            && ws.doc(doc_id).is_some_and(|d| d.blocks != blocks)
+        let blocks_changed = (!blocks.is_empty() || had_blocks)
+            && ws.doc(doc_id).is_some_and(|d| d.blocks != blocks);
+        // One write marks the document changed once for its blocks and its summary together.
+        if (blocks_changed || preview_changed)
             && let Some(doc) = ws.doc_mut(doc_id)
         {
-            doc.body_preview = body_preview_from_blocks(&blocks);
-            doc.blocks = blocks;
+            if blocks_changed {
+                doc.blocks = blocks;
+            }
+            if preview_changed {
+                doc.body_preview.clone_from(&summary);
+            }
         }
+        ws.previews.mark_live(doc_id);
     }
 
     /// Project a single document's authoritative CRDT update and blocks into `state` on demand.
@@ -306,11 +318,22 @@ impl MobileWorkspaceBridge {
     /// documents into `state` in O(1) when nothing changed. Returns whether anything the shell
     /// shows changed (sync status, documents, cached bytes, folders, route, or sheet).
     pub fn sync_into_state(&mut self, state: &mut MobileAppState, now_ms: i64) -> bool {
+        // The session projects only into its own workspace of its own account.
+        if !self.is_for(state.active_workspace()) {
+            return false;
+        }
         let before = VisibleStamp::of(state);
         let _ = self.sync_from_state(state, now_ms);
         let status = self.session.sync_status();
         state.set_sync_status(status);
         state.apply_bridge_sync_status(status, state.last_now_ms);
+        // A revoked permission seals the workspace and can select another one: the session
+        // writes nothing more into the shell.
+        if status == affine_client::WorkspaceSyncStatus::PermissionRevoked
+            || !self.is_for(state.active_workspace())
+        {
+            return before != VisibleStamp::of(state);
+        }
         self.sync_root_and_folders_into_state(state);
 
         let dirty_docs: Vec<(String, u64)> = self
@@ -424,6 +447,85 @@ mod tests {
         state.open_sheet(MobileSheet::DocInfo, 1.0);
         assert!(state.toggle_doc_property_definition(PROPERTY_ID));
         (bridge, state)
+    }
+
+    /// A session projects nothing into a workspace with another ID or another account, a local
+    /// one included, also the first time, and nothing once a revoked permission or an account
+    /// switch shows another workspace after a projection.
+    #[test]
+    fn a_session_projects_only_into_its_workspace_of_its_account() {
+        let session = |server: &str| {
+            WorkspaceSession::new(
+                "ws-mobile-rust",
+                "user-1",
+                1,
+                HostKind::Native,
+                server,
+                "https://app.affine.pro",
+                1,
+            )
+            .unwrap()
+        };
+        fn cloud(state: &mut MobileAppState, user: &str) {
+            let ws = state.active_workspace_mut();
+            ws.scope = affine_client::Scope::new(user, "https://app.affine.pro", "ws-mobile-rust");
+            ws.summary.is_cloud = true;
+        }
+        type Case = (&'static str, Option<&'static str>, fn(&mut MobileAppState));
+        let cases: [Case; 7] = [
+            (
+                "a local session, a cloud workspace",
+                Some("local"),
+                |state| cloud(state, "user-1"),
+            ),
+            (
+                "a cloud session, a local workspace",
+                Some("affine-cloud"),
+                |_| {},
+            ),
+            (
+                "a cloud session, another account",
+                Some("affine-cloud"),
+                |state| cloud(state, "user-2"),
+            ),
+            (
+                "a local session, another workspace",
+                Some("local"),
+                |state| {
+                    state.active_workspace_mut().scope.workspace_id = "ws-other".into();
+                },
+            ),
+            (
+                "a cloud session, another workspace",
+                Some("affine-cloud"),
+                |state| {
+                    cloud(state, "user-1");
+                    state.active_workspace_mut().scope.workspace_id = "ws-other".into();
+                },
+            ),
+            ("another workspace after a projection", None, |state| {
+                state.active_workspace_mut().scope.workspace_id = "ws-other".into();
+            }),
+            ("another account after a projection", None, |state| {
+                cloud(state, "user-2")
+            }),
+        ];
+        for (case, server, shown) in cases {
+            let (mut bridge, mut state) = match server {
+                Some(server) => (
+                    MobileWorkspaceBridge::new(session(server)),
+                    seed_showcase_state(Locale::En, ThemeMode::Light, "2026-12-12"),
+                ),
+                None => doc_info_projection(),
+            };
+            shown(&mut state);
+            let before = state.active_workspace().clone();
+            assert!(!bridge.sync_into_state(&mut state, 2), "{case}");
+            let ws = state.active_workspace();
+            assert_eq!(ws.docs_revision(), before.docs_revision(), "{case}");
+            assert_eq!(ws.doc_properties, before.doc_properties, "{case}");
+            assert_eq!(ws.docs().len(), before.docs().len(), "{case}");
+        }
     }
 
     #[test]

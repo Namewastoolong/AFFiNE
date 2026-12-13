@@ -179,6 +179,7 @@ fn render_card(
         return None;
     };
     let workspace = state.active_workspace();
+    workspace.want_preview(doc_id);
     let meta = card.meta.get_or_init(|| {
         let doc = workspace.doc(doc_id);
         CardRenderMeta {

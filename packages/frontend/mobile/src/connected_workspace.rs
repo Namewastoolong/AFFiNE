@@ -35,7 +35,7 @@ pub(crate) struct ConnectedWorkspace {
     pub(crate) host: SqliteSyncHost,
     pub(crate) now_ms: Box<dyn Fn() -> i64>,
     // A cloud move can keep the bridge between reads. Count only scheduled sync and media work.
-    work: Arc<()>,
+    pub(crate) work: Arc<()>,
     /// The workspace that a selection asked for while sync work kept this one attached.
     deferred: Option<WorkspaceKey>,
     /// A local edit of a workspace with a ready document peer or a host signal starts the next
@@ -46,6 +46,10 @@ pub(crate) struct ConnectedWorkspace {
     /// the timed save.
     _edits: Option<ui::Subscription>,
     _timer: ui::Task<()>,
+    /// A read of stored card summaries runs (`stored_previews.rs`).
+    pub(crate) preview_read_in_flight: bool,
+    /// The scheduler time of the one wake that retries a failed summary read.
+    pub(crate) preview_wake_at: Option<f64>,
 }
 
 impl ConnectedWorkspace {
@@ -138,13 +142,13 @@ impl MobileShellView {
         mut completed: impl FnMut(ClientResult<Vec<PeerSyncEvent>>) + 'static,
         cx: &mut Context<Self>,
     ) -> ClientResult<()> {
-        let workspace_id = self.state.active_workspace_id().to_owned();
-        let account = workspace_account_scope(self.state.active_workspace());
-        if bridge.session().space_id() != workspace_id {
+        if !bridge.is_for(self.state.active_workspace()) {
             return Err(ClientError::Store(
-                "select the workspace before connecting".into(),
+                "select the workspace of the account before connecting".into(),
             ));
         }
+        let workspace_id = self.state.active_workspace_id().to_owned();
+        let account = workspace_account_scope(self.state.active_workspace());
         self.prepare_workspace_detach(now_ms)?;
         host.connect(bridge.session_mut(), now_ms)?;
         let blob_wake = SyncWake::default();
@@ -217,6 +221,8 @@ impl MobileShellView {
             wake: wake.clone(),
             blob_wake: blobs.is_some().then(|| blob_wake.clone()),
             _edits: edits,
+            preview_read_in_flight: false,
+            preview_wake_at: None,
             _timer: cx.spawn(async move |view, cx| {
                 let mut woken = false;
                 let mut last_tick = start;
@@ -316,6 +322,8 @@ impl MobileShellView {
                             }
                         }
                         let save = needs_flush.then(|| (Arc::clone(shared), work));
+                        // The cards of the pages that a committed flush wrote check their clocks.
+                        let written = bridge.take_written_docs();
                         drop(bridge);
                         if !fetched.is_empty()
                             && let Some(editor) = shell.page_editor()
@@ -324,6 +332,9 @@ impl MobileShellView {
                             editor.update(cx, |editor, cx| {
                                 editor.edit_document(cx, |doc| doc.blobs.extend_synced(fetched));
                             });
+                        }
+                        if !written.is_empty() {
+                            shell.recheck_preview_cards(written, cx);
                         }
                         let resumed = shell.maybe_resume_waiting_sign_out(cx);
                         if changed || resumed {

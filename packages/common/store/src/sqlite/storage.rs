@@ -12,10 +12,10 @@ use sqlx::{
 };
 
 use super::{
-    DocRecord, DocUpdate, merge_updates,
+    DocRecord, DocUpdate,
     migrations::{get_migrator, try_repair_migration_3_checksum},
 };
-use crate::error::{StoreError, StoreResult};
+use crate::error::StoreResult;
 
 /// Rows in one multi-row snapshot upsert (3 bound values each, below the 999 limit).
 const SNAPSHOT_UPSERT_CHUNK: usize = 300;
@@ -395,67 +395,142 @@ impl SqliteDocStorage {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let mut snapshots = BTreeMap::new();
-        let mut updates: BTreeMap<String, Vec<DocUpdate>> = BTreeMap::new();
+        let mut parts = DocParts::default();
         let mut tx = self.pool.begin().await?;
         for chunk in unique.chunks(KEY_LOOKUP_CHUNK) {
-            let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT doc_id, data AS bin, updated_at AS timestamp FROM snapshots WHERE doc_id",
-            );
-            push_key_list(&mut qb, chunk);
-            for row in qb.build().fetch_all(&mut *tx).await? {
-                let record = DocRecord {
-                    doc_id: row.try_get("doc_id")?,
-                    bin: row.try_get("bin")?,
-                    timestamp: row.try_get("timestamp")?,
-                };
-                snapshots.insert(record.doc_id.clone(), record);
+            parts.read(&mut tx, chunk).await?;
+        }
+        tx.commit().await?;
+        for doc_id in unique {
+            if let Some(record) = parts.merge(doc_id) {
+                docs.insert(doc_id.to_owned(), record?);
             }
+        }
+        Ok(docs)
+    }
+
+    /// Read the documents of `known` whose clock differs from the known one, without writing
+    /// back. The clock of a document is the time of its newest snapshot or update, in
+    /// milliseconds. One deferred transaction reads the clocks of all documents with one
+    /// statement for each chunk, then the bytes of the changed documents only. A merge that
+    /// fails fails only its own document.
+    pub async fn read_docs_if_changed(
+        &self,
+        known: &BTreeMap<String, Option<i64>>,
+    ) -> StoreResult<BTreeMap<String, ChangedDocRead>> {
+        let ids: Vec<&str> = known.keys().map(String::as_str).collect();
+        let mut clocks: BTreeMap<String, chrono::NaiveDateTime> = BTreeMap::new();
+        let mut parts = DocParts::default();
+        let mut tx = self.pool.begin().await?;
+        // Each statement binds the chunk twice, so it takes half as many keys.
+        for chunk in ids.chunks(KEY_LOOKUP_CHUNK / 2) {
             let mut qb = QueryBuilder::<Sqlite>::new(
-                "SELECT doc_id, created_at AS timestamp, data AS bin FROM updates WHERE doc_id",
+                "SELECT doc_id, updated_at AS timestamp FROM snapshots WHERE doc_id",
             );
             push_key_list(&mut qb, chunk);
-            qb.push(" ORDER BY doc_id ASC, created_at ASC, rowid ASC");
+            qb.push(" UNION ALL SELECT doc_id, created_at AS timestamp FROM updates WHERE doc_id");
+            push_key_list(&mut qb, chunk);
             for row in qb.build().fetch_all(&mut *tx).await? {
-                let update = DocUpdate {
-                    doc_id: row.try_get("doc_id")?,
-                    timestamp: row.try_get("timestamp")?,
-                    bin: row.try_get("bin")?,
+                let doc_id: String = row.try_get("doc_id")?;
+                let timestamp: chrono::NaiveDateTime = row.try_get("timestamp")?;
+                let clock = clocks.entry(doc_id).or_insert(timestamp);
+                *clock = (*clock).max(timestamp);
+            }
+        }
+        let changed: Vec<&str> = clocks
+            .iter()
+            .filter(|(id, clock)| {
+                known.get(*id).copied().flatten() != Some(super::naive_utc_to_millis(**clock))
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        for chunk in changed.chunks(KEY_LOOKUP_CHUNK) {
+            parts.read(&mut tx, chunk).await?;
+        }
+        tx.commit().await?;
+        Ok(known
+            .keys()
+            .map(|doc_id| {
+                let read = match parts.merge(doc_id) {
+                    Some(record) => ChangedDocRead::Changed(record),
+                    None if clocks.contains_key(doc_id) => ChangedDocRead::Unchanged,
+                    None => ChangedDocRead::Missing,
                 };
-                match updates.get_mut(&update.doc_id) {
-                    Some(list) => list.push(update),
-                    None => {
-                        updates.insert(update.doc_id.clone(), vec![update]);
-                    }
+                (doc_id.clone(), read)
+            })
+            .collect())
+    }
+}
+
+/// The answer of [`SqliteDocStorage::read_docs_if_changed`] for one document.
+#[derive(Debug)]
+pub enum ChangedDocRead {
+    /// The clock of the document is the known one: no bytes were read.
+    Unchanged,
+    /// No snapshot and no update hold the document.
+    Missing,
+    /// The merged document at its new clock, or the error of this document alone.
+    Changed(StoreResult<DocRecord>),
+}
+
+/// The snapshots and updates of documents that one read transaction collected.
+#[derive(Default)]
+struct DocParts {
+    snapshots: BTreeMap<String, DocRecord>,
+    updates: BTreeMap<String, Vec<DocUpdate>>,
+}
+
+impl DocParts {
+    async fn read(&mut self, conn: &mut sqlx::SqliteConnection, chunk: &[&str]) -> StoreResult<()> {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT doc_id, data AS bin, updated_at AS timestamp FROM snapshots WHERE doc_id",
+        );
+        push_key_list(&mut qb, chunk);
+        for row in qb.build().fetch_all(&mut *conn).await? {
+            let record = DocRecord {
+                doc_id: row.try_get("doc_id")?,
+                bin: row.try_get("bin")?,
+                timestamp: row.try_get("timestamp")?,
+            };
+            self.snapshots.insert(record.doc_id.clone(), record);
+        }
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT doc_id, created_at AS timestamp, data AS bin FROM updates WHERE doc_id",
+        );
+        push_key_list(&mut qb, chunk);
+        qb.push(" ORDER BY doc_id ASC, created_at ASC, rowid ASC");
+        for row in qb.build().fetch_all(&mut *conn).await? {
+            let update = DocUpdate {
+                doc_id: row.try_get("doc_id")?,
+                timestamp: row.try_get("timestamp")?,
+                bin: row.try_get("bin")?,
+            };
+            match self.updates.get_mut(&update.doc_id) {
+                Some(list) => list.push(update),
+                None => {
+                    self.updates.insert(update.doc_id.clone(), vec![update]);
                 }
             }
         }
-        tx.commit().await?;
-        for (doc_id, list) in updates {
-            let snapshot = snapshots.remove(&doc_id);
-            let timestamp = list
-                .last()
-                .map(|u| u.timestamp)
-                .max(snapshot.as_ref().map(|r| r.timestamp))
-                .ok_or(StoreError::ConcurrentModification)?;
-            let parts: Vec<&[u8]> = snapshot
-                .as_ref()
-                .map(|r| r.bin.as_slice())
-                .into_iter()
-                .chain(list.iter().map(|u| u.bin.as_slice()))
-                .collect();
-            let bin = merge_updates(&parts)?;
-            docs.insert(
-                doc_id.clone(),
+        Ok(())
+    }
+
+    /// Merge the parts of `doc_id`, as [`SqliteDocStorage::get_doc_readonly`] does, or `None`
+    /// when no part holds it.
+    fn merge(&mut self, doc_id: &str) -> Option<StoreResult<DocRecord>> {
+        let snapshot = self.snapshots.remove(doc_id);
+        let Some(updates) = self.updates.remove(doc_id) else {
+            return snapshot.map(Ok);
+        };
+        Some(
+            super::doc::merge_record(snapshot.as_ref(), &updates).map(|(bin, timestamp)| {
                 DocRecord {
-                    doc_id,
+                    doc_id: doc_id.to_owned(),
                     bin,
                     timestamp,
-                },
-            );
-        }
-        docs.append(&mut snapshots);
-        Ok(docs)
+                }
+            }),
+        )
     }
 }
 
@@ -481,6 +556,7 @@ mod tests {
     use super::*;
     use crate::{
         directory::{CreateDocId, CreateDocRequest, DocMode, WorkspaceDirectory},
+        error::StoreError,
         sqlite::{SetBlob, millis_to_naive_utc},
         workspace_db::{PageIdSource, WorkspaceDb, WorkspaceDbTableName},
     };
@@ -1278,6 +1354,56 @@ mod tests {
             reader.close().await;
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_docs_if_changed_reads_only_changed_documents_and_isolates_a_bad_merge() {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+        for (doc_id, payload, ms) in [("same", 1, 1_000), ("newer", 2, 1_000), ("bad", 3, 1_000)] {
+            storage
+                .set_doc_snapshot(&snapshot(doc_id, payload, ms))
+                .await
+                .unwrap();
+        }
+        storage.push_update("bad", [0u8, 0], 2_000).await.unwrap();
+        let known: BTreeMap<String, Option<i64>> = [
+            ("same", Some(1_000)),
+            ("newer", Some(500)),
+            ("bad", None),
+            ("missing", None),
+        ]
+        .map(|(id, known)| (id.to_owned(), known))
+        .into();
+        let reads = storage.read_docs_if_changed(&known).await.unwrap();
+        let ids: Vec<&str> = reads.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["bad", "missing", "newer", "same"]);
+        assert!(
+            matches!(reads["same"], ChangedDocRead::Unchanged),
+            "{reads:?}"
+        );
+        assert!(
+            matches!(&reads["newer"], ChangedDocRead::Changed(Ok(record)) if *record == snapshot("newer", 2, 1_000)),
+            "{reads:?}"
+        );
+        assert!(
+            matches!(
+                reads["bad"],
+                ChangedDocRead::Changed(Err(StoreError::InvalidBinary(_)))
+            ),
+            "{reads:?}"
+        );
+        assert!(
+            matches!(reads["missing"], ChangedDocRead::Missing),
+            "{reads:?}"
+        );
+        assert!(
+            storage
+                .read_docs_if_changed(&BTreeMap::new())
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

@@ -20,22 +20,6 @@ use blocksuite_playground_doc::read::{BlockContent, PageSnapshot};
 
 use crate::state::{DocMode, MobileAppState, MobileDocBlock, MobileDocRecord, NavigationTargets};
 
-fn body_preview_from_blocks(blocks: &[MobileDocBlock]) -> String {
-    first_paragraph_text(blocks).trim().to_owned()
-}
-
-pub(super) fn first_paragraph_text(blocks: &[MobileDocBlock]) -> &str {
-    blocks
-        .iter()
-        .find_map(|block| match block {
-            MobileDocBlock::Paragraph { text, .. } if !text.trim().is_empty() => {
-                Some(text.as_str())
-            }
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
 pub(super) enum SnapshotBlock<'a> {
     Paragraph { id: &'a str, text: &'a str },
     Media(MobileDocBlock),
@@ -166,11 +150,21 @@ pub struct MobileWorkspaceBridge {
     stored_blobs: HashSet<String>,
     #[cfg(not(target_family = "wasm"))]
     rejected_picked_blobs: BTreeSet<String>,
+    /// The documents that committed flushes wrote since the shell last took them.
+    #[cfg(not(target_family = "wasm"))]
+    written_docs: BTreeSet<String>,
     #[cfg(not(target_family = "wasm"))]
     cloud_blob_uploads: Option<blobs::CloudBlobUploads>,
 }
 
 impl MobileWorkspaceBridge {
+    /// Whether the session is the workspace `ws`: the same ID of the same account, `None` for a
+    /// local workspace on both sides.
+    pub fn is_for(&self, ws: &crate::state::WorkspaceData) -> bool {
+        self.session.space_id() == ws.scope.workspace_id
+            && self.session.account_scope() == crate::state::workspace_account_scope(ws).as_ref()
+    }
+
     pub fn new(session: WorkspaceSession) -> Self {
         Self {
             session,
@@ -193,6 +187,8 @@ impl MobileWorkspaceBridge {
             stored_blobs: HashSet::new(),
             #[cfg(not(target_family = "wasm"))]
             rejected_picked_blobs: BTreeSet::new(),
+            #[cfg(not(target_family = "wasm"))]
+            written_docs: BTreeSet::new(),
             #[cfg(not(target_family = "wasm"))]
             cloud_blob_uploads: None,
         }
@@ -346,8 +342,20 @@ impl MobileWorkspaceBridge {
         self.store_pending_blobs(store).await?;
         self.restore_blob_uploads(store, now_ms).await?;
         store
-            .on_sync_tick(&mut self.session, host, ws_url, now_ms)
+            .on_sync_tick_noting(
+                &mut self.session,
+                host,
+                ws_url,
+                now_ms,
+                &mut self.written_docs,
+            )
             .await
+    }
+
+    /// Take the documents that committed flushes wrote since the last call.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn take_written_docs(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.written_docs)
     }
 
     fn forget_bridged_docs<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {

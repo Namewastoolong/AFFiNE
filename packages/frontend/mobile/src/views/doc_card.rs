@@ -25,6 +25,7 @@ pub(super) fn doc_card(
     bounds: &A11yBoundsMap,
     cx: &mut Context<MobileShellView>,
 ) -> ui::Stateful<ui::Div> {
+    workspace.want_preview(&doc.id);
     let card_id = format!("mobile.home.doc.{}", doc.id);
     let favorite_id = format!("mobile.home.star.{}", doc.id);
     let doc_id = doc.id.clone();

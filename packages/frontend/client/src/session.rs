@@ -311,6 +311,12 @@ impl WorkspaceSession {
         self.active_doc_id.as_deref()
     }
 
+    /// The account of a cloud workspace, `None` for a local one.
+    #[cfg(feature = "cloud-sync")]
+    pub fn account_scope(&self) -> Option<&AccountScope> {
+        self.sync_scope.as_ref()
+    }
+
     pub fn auth(&self) -> &AuthController {
         &self.auth
     }

@@ -284,6 +284,9 @@ pub(super) fn render_journals(
     let has_entry = selected_doc.is_some();
     let (card_eyebrow, card_title) =
         journal_card_copy(&selected_date, &state.today_date, selected_doc, locale);
+    if let Some(doc) = selected_doc {
+        state.active_workspace().want_preview(&doc.id);
+    }
     let card_preview = selected_doc
         .map(|d| d.body_preview.clone())
         .unwrap_or_else(|| Key::MobileShellNoJournalForDate.t(locale).to_string());

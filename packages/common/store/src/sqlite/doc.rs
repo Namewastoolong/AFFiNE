@@ -36,7 +36,7 @@ pub fn merge_updates(updates: &[&[u8]]) -> StoreResult<Vec<u8>> {
 }
 
 /// Merge `snapshot` and then `updates`. The time is the latest time of the merged parts.
-fn merge_record(
+pub(super) fn merge_record(
     snapshot: Option<&DocRecord>,
     updates: &[DocUpdate],
 ) -> StoreResult<(Vec<u8>, NaiveDateTime)> {

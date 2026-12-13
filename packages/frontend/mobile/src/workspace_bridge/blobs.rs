@@ -273,7 +273,7 @@ impl MobileWorkspaceBridge {
     ) -> ClientResult<usize> {
         self.store_pending_blobs(store).await?;
         store
-            .flush_session_mutations(&mut self.session, None, now_ms)
+            .flush_session_mutations_noting(&mut self.session, None, now_ms, &mut self.written_docs)
             .await
     }
 }
