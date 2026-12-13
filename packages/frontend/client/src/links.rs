@@ -344,6 +344,33 @@ impl LinkGraph {
     }
 }
 
+/// Append a paragraph with a JS-compatible inline LinkedPage reference to the given note.
+pub fn append_linked_doc(
+    page: &mut blocksuite_playground_doc::session::PageDocSession,
+    note: &str,
+    child: &str,
+    block: &str,
+    now: u64,
+) -> blocksuite_playground_doc::DocResult<Option<Vec<u8>>> {
+    use blocksuite_playground_doc::schema::{BlockSpec, ParagraphType};
+
+    let delta: [_; 1] = serde_json::from_value(serde_json::json!([{
+        "insert": " ",
+        "format": { "reference": { "type": "LinkedPage", "pageId": child } },
+    }]))?;
+    Ok(page
+        .untracked_edit(|page| {
+            let spec = BlockSpec::Paragraph {
+                paragraph_type: ParagraphType::Text,
+                text: String::new(),
+            };
+            page.add_block(block, spec, Some(note), None, now)?;
+            page.apply_text_delta(block, "prop:text", &delta, now)?;
+            Ok(())
+        })?
+        .map(|commit| commit.update))
+}
+
 #[cfg(test)]
 mod tests {
     use blocksuite_playground_doc::read::{BlockContent, BlockNode, PageSnapshot, RichText};

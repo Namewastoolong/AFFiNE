@@ -142,6 +142,102 @@ impl MobileWorkspaceBridge {
         Ok(summary)
     }
 
+    pub(crate) fn create_home_doc(
+        &mut self,
+        state: &mut MobileAppState,
+        action: &crate::home_model::HomeAdd,
+        now_ms: i64,
+    ) -> ClientResult<bool> {
+        use crate::{home_model::HomeAdd, state_ops::random_entity_id};
+        use affine_client::{
+            DirectKind, EditorDocMode,
+            links::append_linked_doc,
+            organize::{FolderDrop, LinkKind, plan_link_drop},
+        };
+        use blocksuite_playground_doc::{
+            read::BlockContent, session::PageDocSession, try_random_client_id,
+        };
+
+        if !self.is_for(state.active_workspace())
+            || self.session.sync_status() == affine_client::WorkspaceSyncStatus::PermissionRevoked
+            || !action.permitted(state)
+        {
+            return Ok(false);
+        }
+        self.sync_from_state(state, now_ms)?;
+        self.sync_root_and_folders_into_state(state);
+        if !action.permitted(state) {
+            return Ok(false);
+        }
+        let note = if let HomeAdd::LinkedDoc(parent) = action {
+            let Some(root) = self
+                .session
+                .doc_snapshot(parent)
+                .and_then(|snapshot| snapshot.root)
+            else {
+                return Ok(false);
+            };
+            root.walk()
+                .find(|node| matches!(node.content, BlockContent::Note { .. }))
+                .map(|node| node.id.clone())
+        } else {
+            None
+        };
+        let error = |err: blocksuite_playground_doc::DocError| ClientError::Store(err.to_string());
+        let intent = random_entity_id("home-doc").map_err(error)?;
+        let (summary, pending) =
+            self.session
+                .create_document("", EditorDocMode::Page, Some(&intent), now_ms)?;
+        self.session.enqueue_pending_persist_updates(pending);
+        let id = summary.id.as_str();
+        let mut origin = Origin::Direct(DirectKind::Home);
+        match action {
+            HomeAdd::Favorite => {
+                let _ = self.session.place_favorite(
+                    &FavoriteRef::new(FavoriteKind::Doc, id),
+                    FavoritePosition::First,
+                    now_ms,
+                );
+            }
+            HomeAdd::Folder(folder) => {
+                let drop = FolderDrop::Inside(folder);
+                if let Ok(link) = random_entity_id("l")
+                    && let Some(plan) = plan_link_drop(
+                        &state.active_workspace().folder_rows,
+                        LinkKind::Doc,
+                        id,
+                        &link,
+                        drop,
+                    )
+                    && self
+                        .session
+                        .drop_folder_link(LinkKind::Doc, id, &link, &plan, drop, now_ms)
+                        .is_ok_and(|rows| rows.is_some())
+                {
+                    origin = Origin::Placement { link_id: link };
+                }
+            }
+            HomeAdd::LinkedDoc(parent) => {
+                let link = (|| {
+                    let note = note.as_deref()?;
+                    let bytes = self.session.doc_update_v1(parent)?;
+                    let mut page =
+                        PageDocSession::new(parent, try_random_client_id().ok()?).ok()?;
+                    page.apply_remote_update_v1(&bytes).ok()?;
+                    let block = random_entity_id("p").ok()?;
+                    append_linked_doc(&mut page, note, id, &block, now_ms.max(0) as u64).ok()?
+                })();
+                if let Some(bytes) = link {
+                    let _ = self.session.merge_local_doc_update(parent, &bytes, now_ms);
+                }
+            }
+        }
+        self.sync_into_state(state, now_ms);
+        state.open_doc(id, origin);
+        self.sync_single_doc_into_state(state, id, true);
+        Ok(true)
+    }
+
     /// Rename `doc_id` authoritatively in `WorkspaceRootDoc` + `PageDocSession` and project into `state`.
     pub fn rename_document(
         &mut self,

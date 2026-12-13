@@ -493,10 +493,20 @@ pub(crate) fn perform_a11y_action_with_layout(
                 state.home_scroll_y,
                 &model,
             );
-            model.rows[geometry.tree_window(model.rows.len()).visible_range]
+            model.rows[geometry.tree_window(&model).visible_range]
                 .iter()
-                .find(|row| row.id == node_id)
-                .is_some_and(|row| crate::home_model::activate_home_row(state, &row.action))
+                .find(|row| {
+                    row.id == node_id
+                        || (row.disclosure().is_some()
+                            && node_id.strip_suffix(".toggle") == Some(row.id.as_str()))
+                })
+                .is_some_and(|row| {
+                    if row.id == node_id {
+                        crate::home_model::activate_home_row(state, row)
+                    } else {
+                        state.toggle_home_disclosure(row)
+                    }
+                })
         }
         _ if node_id.starts_with("mobile.search.hit.") => {
             let doc_id = &node_id["mobile.search.hit.".len()..];

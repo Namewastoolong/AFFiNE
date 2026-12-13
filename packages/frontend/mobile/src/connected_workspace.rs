@@ -525,6 +525,7 @@ impl MobileShellView {
         self.set_editor_awareness_workspace(None);
         self.connection = None;
         self.workspace_bridge = None;
+        self.state.home.write_binding = None;
         Ok(())
     }
 

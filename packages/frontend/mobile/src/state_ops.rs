@@ -91,6 +91,17 @@ impl MobileAppState {
     /// Create a new document in the active workspace, optionally placing a folder link under
     /// `folder_id`, and immediately open it.
     pub fn create_doc(&mut self, folder_id: Option<&str>, now_ms: f64) -> String {
+        self.create_doc_with_placement(folder_id, false, DirectKind::AllDocs, now_ms)
+    }
+
+    pub(crate) fn create_doc_with_placement(
+        &mut self,
+        folder_id: Option<&str>,
+        at_start: bool,
+        direct: DirectKind,
+        now_ms: f64,
+    ) -> String {
+        use affine_client::organize::{FolderDrop, LinkKind, plan_link_drop};
         if self.active_workspace_read_only() {
             return String::new();
         }
@@ -103,6 +114,17 @@ impl MobileAppState {
         let updated_at_ms = self.scheduler_doc_time_ms(now_ms);
         let (doc_id, origin) = {
             let ws = self.active_workspace_mut();
+            let plan = if at_start && let (Some(folder), Some(link)) = (folder_id, &link_id) {
+                plan_link_drop(
+                    &ws.folder_rows,
+                    LinkKind::Doc,
+                    &doc_id,
+                    link,
+                    FolderDrop::Inside(folder),
+                )
+            } else {
+                None
+            };
             ws.docs_mut().insert(
                 0,
                 MobileDocRecord {
@@ -123,7 +145,19 @@ impl MobileAppState {
             );
             ws.link_graph.replace_edges(&doc_id, Vec::new(), 1);
 
-            let origin = if let (Some(fid), Some(link_id)) = (folder_id, link_id) {
+            let origin = if let (Some(plan), Some(link_id)) = (plan, &link_id) {
+                for change in plan.rows {
+                    if let Some(row) = ws.folder_rows.iter_mut().find(|row| row.id == change.id) {
+                        row.index = change.index;
+                    } else {
+                        ws.folder_rows.push(change);
+                    }
+                }
+                ws.folder_revision += 1;
+                Origin::Placement {
+                    link_id: link_id.clone(),
+                }
+            } else if !at_start && let (Some(fid), Some(link_id)) = (folder_id, link_id) {
                 let max_idx = ws
                     .folder_rows
                     .iter()
@@ -142,7 +176,7 @@ impl MobileAppState {
                 ws.folder_revision += 1;
                 Origin::Placement { link_id }
             } else {
-                Origin::Direct(DirectKind::AllDocs)
+                Origin::Direct(direct)
             };
             (doc_id, origin)
         };
@@ -285,6 +319,7 @@ impl MobileAppState {
             ws.doc_roles.remove(doc_id);
             ws.remove_doc_crdt_update(doc_id);
             ws.doc_created_ms.remove(doc_id);
+            ws.forget_outbound_refs(doc_id);
             ws.link_graph.replace_edges(doc_id, Vec::new(), u64::MAX);
         }
         let rows_before = ws.folder_rows.len();

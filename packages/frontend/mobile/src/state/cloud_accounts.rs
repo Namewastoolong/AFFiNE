@@ -139,6 +139,7 @@ impl MobileAppState {
         }) {
             ws.clear_previews();
         }
+        self.home.discard_expansions(scope, workspace_id);
         if workspace_id.is_none()
             && let Some(info) = self.cloud.accounts.get_mut(scope)
         {

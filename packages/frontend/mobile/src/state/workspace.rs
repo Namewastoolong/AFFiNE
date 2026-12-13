@@ -141,6 +141,7 @@ pub(crate) struct DocRevisions {
     changes: Vec<(u64, String)>,
     crdt: HashMap<String, u64>,
     crdt_generation: u64,
+    outbound_refs_ready: BTreeSet<String>,
     index: OnceLock<HashMap<String, usize>>,
     journal_dates: OnceLock<HashMap<String, JournalSlots>>,
 }
@@ -154,6 +155,7 @@ impl Default for DocRevisions {
             changes: Vec::new(),
             crdt: HashMap::new(),
             crdt_generation: rev,
+            outbound_refs_ready: BTreeSet::new(),
             index: OnceLock::new(),
             journal_dates: OnceLock::new(),
         }
@@ -375,9 +377,16 @@ impl WorkspaceData {
         }
     }
 
+    /// Start a new preview epoch for a new session and invalidate stored outbound-ref readiness.
+    pub(crate) fn restart_previews(&mut self) {
+        self.previews.restart();
+        self.revisions.outbound_refs_ready.clear();
+    }
+
     /// Forget every card summary and its text, as a revoked workspace must not show them again.
     pub(crate) fn clear_previews(&mut self) {
         self.previews.clear();
+        self.revisions.outbound_refs_ready.clear();
         if self.docs().iter().any(|doc| !doc.body_preview.is_empty()) {
             for doc in self.docs_mut() {
                 doc.body_preview.clear();
@@ -389,6 +398,7 @@ impl WorkspaceData {
     /// checks, and show their summaries. A read of an older
     /// epoch, or for a document that left the workspace, changes nothing. Returns the number of
     /// cards whose text changed.
+    #[cfg(test)]
     pub(crate) fn apply_stored_reads(
         &mut self,
         epoch: u64,
@@ -396,24 +406,80 @@ impl WorkspaceData {
         reads: Vec<(String, StoredRead)>,
         now_ms: f64,
     ) -> usize {
+        self.apply_stored_reads_with_edges(
+            epoch,
+            recheck,
+            reads
+                .into_iter()
+                .map(|(id, read)| (id, read, None))
+                .collect(),
+            now_ms,
+        )
+    }
+
+    /// Apply stored preview reads and any decoded outgoing document links from the same snapshot.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(crate) fn apply_stored_reads_with_edges(
+        &mut self,
+        epoch: u64,
+        recheck: u64,
+        reads: Vec<(
+            String,
+            StoredRead,
+            Option<Vec<blocksuite_playground_doc::refs::DocRefEdge>>,
+        )>,
+        now_ms: f64,
+    ) -> usize {
         if epoch != self.previews.epoch() {
             return 0;
         }
         let mut changed = 0;
-        for (doc_id, read) in reads {
+        for (doc_id, read, outgoing_edges) in reads {
             if self.doc(&doc_id).is_none() {
                 self.previews.forget(&doc_id);
                 continue;
             }
-            let Some(text) = self.previews.apply(&doc_id, read, recheck, now_ms) else {
+            let is_unchanged = matches!(read, StoredRead::Unchanged);
+            let text = self.previews.apply(&doc_id, read, recheck, now_ms);
+            if is_unchanged
+                && self.previews.is_stored_confirmed(&doc_id)
+                && !self.revisions.outbound_refs_ready.contains(&doc_id)
+            {
+                self.mark_outbound_refs_ready(&doc_id);
+                changed += 1;
+            }
+            let Some(text) = text else {
                 continue;
             };
-            if self
-                .doc(&doc_id)
-                .is_some_and(|doc| doc.body_preview != text)
-                && let Some(doc) = self.doc_mut(&doc_id)
-            {
-                doc.body_preview = text;
+            let has_edges = outgoing_edges.is_some();
+            let mut doc_changed = false;
+            let mut new_clock = None;
+            let mut updated_edges = None;
+            if let Some(doc) = self.doc_mut(&doc_id) {
+                if doc.body_preview != text {
+                    doc.body_preview = text;
+                    doc_changed = true;
+                }
+                if let Some(edges) = outgoing_edges
+                    && doc.outgoing_edges != edges
+                {
+                    doc.outgoing_edges.clone_from(&edges);
+                    doc.clock = doc.clock.saturating_add(1);
+                    if !doc.trashed {
+                        new_clock = Some(doc.clock);
+                        updated_edges = Some(edges);
+                    }
+                    doc_changed = true;
+                }
+            }
+            if let (Some(clock), Some(edges)) = (new_clock, updated_edges) {
+                self.link_graph.replace_edges(&doc_id, edges, clock);
+            }
+            if has_edges && !self.revisions.outbound_refs_ready.contains(&doc_id) {
+                self.mark_outbound_refs_ready(&doc_id);
+                doc_changed = true;
+            }
+            if doc_changed {
                 changed += 1;
             }
         }
@@ -422,7 +488,9 @@ impl WorkspaceData {
 
     /// Set the role for a document in this workspace. Use `Unknown` while a role is pending.
     pub fn set_doc_role(&mut self, doc_id: &str, role: DocRole) {
-        self.doc_roles.insert(doc_id.to_string(), role);
+        if self.doc_roles.insert(doc_id.to_string(), role) != Some(role) {
+            self.navigation_revision = next_revision();
+        }
     }
 
     /// Count of documents in this workspace's Docs list.
@@ -554,6 +622,23 @@ impl WorkspaceData {
         } else {
             Vec::new()
         }
+    }
+
+    /// Whether the shell has read the outgoing references of a document's snapshot.
+    pub(crate) fn outbound_refs_are_ready(&self, doc_id: &str) -> bool {
+        (!self.store_backed && !self.summary.is_cloud)
+            || self.revisions.outbound_refs_ready.contains(doc_id)
+    }
+
+    pub(crate) fn mark_outbound_refs_ready(&mut self, doc_id: &str) {
+        if !self.revisions.outbound_refs_ready.contains(doc_id) {
+            self.revisions.outbound_refs_ready.insert(doc_id.to_owned());
+            self.navigation_revision = next_revision();
+        }
+    }
+
+    pub(crate) fn forget_outbound_refs(&mut self, doc_id: &str) {
+        self.revisions.outbound_refs_ready.remove(doc_id);
     }
 
     /// Cached Yjs V1 CRDT state bytes per document id.

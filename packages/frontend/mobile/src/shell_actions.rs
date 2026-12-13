@@ -49,13 +49,12 @@ impl MobileShellView {
     /// Construct a `MobileShellView` backed by an authoritative [`MobileWorkspaceBridge`].
     pub fn with_workspace_bridge(
         state: MobileAppState,
-        mut bridge: MobileWorkspaceBridge,
+        bridge: MobileWorkspaceBridge,
         cx: &mut ui::Context<Self>,
     ) -> Self {
         let mut view = Self::new(state, cx);
         let now_ms = view.now_ms(cx).max(1.0) as i64;
-        bridge.sync_into_state(&mut view.state, now_ms);
-        view.workspace_bridge = Some(Arc::new(Mutex::new(bridge)));
+        view.mount_workspace_bridge(bridge, now_ms);
         view
     }
 
@@ -112,6 +111,12 @@ impl MobileShellView {
         {
             self.connection = None;
         }
+        self.state.home.write_binding = bridge.is_for(self.state.active_workspace()).then(|| {
+            (
+                self.state.active_workspace_id().to_owned(),
+                crate::state::workspace_account_scope(self.state.active_workspace()),
+            )
+        });
         bridge.sync_into_state(&mut self.state, now_ms);
         self.workspace_bridge = Some(Arc::new(Mutex::new(bridge)));
     }
@@ -153,6 +158,7 @@ impl MobileShellView {
         {
             self.connection = None;
         }
+        self.state.home.write_binding = None;
         self.clear_history_revert();
         Some(Ok(bridge))
     }

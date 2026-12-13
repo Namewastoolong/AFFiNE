@@ -109,26 +109,30 @@ impl MobileShellView {
                             .into_iter()
                             .map(|(doc_id, read)| {
                                 let read = match read {
-                                    ChangedDocRead::Unchanged => StoredRead::Unchanged,
-                                    ChangedDocRead::Missing => StoredRead::Missing,
+                                    ChangedDocRead::Unchanged => (StoredRead::Unchanged, None),
+                                    ChangedDocRead::Missing => (StoredRead::Missing, None),
                                     // A page that does not merge or decode fails alone.
-                                    ChangedDocRead::Changed(Err(_)) => StoredRead::Failed,
+                                    ChangedDocRead::Changed(Err(_)) => (StoredRead::Failed, None),
                                     ChangedDocRead::Changed(Ok(record)) => {
-                                        match crate::doc_summary::decode_doc_summary(
+                                        match crate::doc_summary::decode_doc_preview(
                                             &doc_id,
                                             &record.bin,
                                         ) {
-                                            Some(text) => StoredRead::Page {
-                                                clock_ms: affine_store::sqlite::naive_utc_to_millis(
-                                                    record.timestamp,
-                                                ),
-                                                text,
-                                            },
-                                            None => StoredRead::Failed,
+                                            Some(decoded) => (
+                                                StoredRead::Page {
+                                                    clock_ms:
+                                                        affine_store::sqlite::naive_utc_to_millis(
+                                                            record.timestamp,
+                                                        ),
+                                                    text: decoded.summary,
+                                                },
+                                                Some(decoded.outgoing_edges),
+                                            ),
+                                            None => (StoredRead::Failed, None),
                                         }
                                     }
                                 };
-                                (doc_id, read)
+                                (doc_id, read.0, read.1)
                             })
                             .collect::<Vec<_>>(),
                     )
@@ -150,27 +154,66 @@ impl MobileShellView {
                     let pages = answer.unwrap_or_else(|_| {
                         requested
                             .into_iter()
-                            .map(|id| (id, StoredRead::Failed))
+                            .map(|id| (id, StoredRead::Failed, None))
                             .collect()
                     });
                     let now_ms = if pages
                         .iter()
-                        .any(|(_, read)| matches!(read, StoredRead::Failed))
+                        .any(|(_, read, _)| matches!(read, StoredRead::Failed))
                     {
                         (connection.now_ms)() as f64
                     } else {
                         0.0
                     };
                     let ws = shell.state.active_workspace_mut();
-                    if epoch == ws.previews.epoch() {
+                    let epoch_matches = epoch == ws.previews.epoch();
+                    let missing_cloud_docs: Vec<String> = if epoch_matches && ws.summary.is_cloud {
+                        pages
+                            .iter()
+                            .filter(|(_, read, _)| matches!(read, StoredRead::Missing))
+                            .map(|(id, _, _)| id.clone())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    if epoch_matches {
                         let decodes = pages
                             .iter()
-                            .filter(|(_, read)| matches!(read, StoredRead::Page { .. }))
+                            .filter(|(_, read, _)| matches!(read, StoredRead::Page { .. }))
                             .count();
                         ws.derived.count_stored_preview_decodes(decodes);
                     }
-                    if ws.apply_stored_reads(epoch, recheck, pages, now_ms) > 0 {
+                    if ws.apply_stored_reads_with_edges(epoch, recheck, pages, now_ms) > 0 {
                         cx.notify();
+                    }
+                    if !missing_cloud_docs.is_empty() {
+                        let expanded: std::collections::BTreeSet<String> =
+                            crate::home_model::home_model(&mut shell.state)
+                                .rows
+                                .iter()
+                                .filter_map(|row| match &row.action {
+                                    crate::home_model::HomeRowAction::OpenDoc(
+                                        id,
+                                        _,
+                                        _,
+                                        Some(true),
+                                    ) => Some(id.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+                        let to_hydrate: Vec<String> = missing_cloud_docs
+                            .into_iter()
+                            .filter(|doc_id| expanded.contains(doc_id))
+                            .collect();
+                        if !to_hydrate.is_empty() {
+                            let hydrate_now_ms = shell
+                                .connection
+                                .as_ref()
+                                .map_or(now_ms as i64, |c| (c.now_ms)());
+                            for doc_id in to_hydrate {
+                                let _ = shell.hydrate_connected_doc(&doc_id, hydrate_now_ms);
+                            }
+                        }
                     }
                 }
                 // The cards that still wait read next, without a new frame.

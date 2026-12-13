@@ -580,7 +580,7 @@ fn home_explorer_and_search_render_yesterday_today_tomorrow_journal_icons() {
         let row_id = format!("mobile.home.fav.{doc_id}");
         // A `24px` icon in the `32px` `iconContainer`, after the `8px` list and row paddings.
         assert_row_icon(
-            "home", &home_snap, &home_img, 2.0, &row_id, 20.0, 10.0, 24, icon,
+            "home", &home_snap, &home_img, 2.0, &row_id, 20.0, 12.0, 24, icon,
         );
     }
 

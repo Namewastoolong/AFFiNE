@@ -1,5 +1,6 @@
 //! Home content viewport and inline navigation tree.
 
+use affine_client::DirectKind;
 use ui::prelude::FluentBuilder;
 use ui::{
     Context, Direction, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -9,10 +10,11 @@ use ui_kit::LogicalStyled;
 use ui_tokens::icons;
 
 use crate::{
+    MobileRoute,
     contributions::{DocScope, HeaderAction},
     home_model::{
-        DENSE_AT, HEADER_H, HomeGeometry, HomeRow, HomeRowAction, HomeSection, ROW_H, TOP_H,
-        activate_home_row, clamp_scroll, home_model, recent_max_scroll,
+        DENSE_AT, HEADER_H, HomeAdd, HomeGeometry, HomeRow, HomeRowAction, HomeSection, TOP_H,
+        TREE_BOTTOM_PAD, activate_home_row, clamp_scroll, home_model, recent_max_scroll,
     },
     state::MobileAppState,
 };
@@ -48,7 +50,7 @@ pub(super) fn render_home(
         recent_max_scroll(model.recent.len(), width),
     );
     let dense = geometry.scroll_y >= DENSE_AT;
-    let window = geometry.tree_window(model.rows.len());
+    let window = geometry.tree_window(&model);
     state
         .active_workspace()
         .derived
@@ -78,7 +80,11 @@ pub(super) fn render_home(
     }
     content = content.child(spacer(window.leading_spacer));
     for idx in window.visible_range {
-        let visible = geometry.contains(geometry.tree_top + idx as f32 * ROW_H, ROW_H);
+        let visible = geometry.contains(geometry.row_top(&model, idx), model.rows[idx].height());
+        if visible && let HomeRowAction::OpenDoc(doc_id, _, _, Some(true)) = &model.rows[idx].action
+        {
+            state.active_workspace().want_preview(doc_id);
+        }
         content = content.child(render_row(
             &model.rows[idx],
             width,
@@ -89,7 +95,7 @@ pub(super) fn render_home(
             cx,
         ));
     }
-    content = content.child(spacer(window.trailing_spacer + 16.0));
+    content = content.child(spacer(window.trailing_spacer + TREE_BOTTOM_PAD));
 
     div()
         .id("mobile.home")
@@ -153,6 +159,7 @@ pub(super) fn section_header(
 ) -> ui::Stateful<ui::Div> {
     let id = section.id();
     let toggle_id = format!("{id}.toggle");
+    let is_tree = section != HomeSection::Recent;
     // `CollapsibleSectionTrigger`: the `headlineRegular` title and, `2px` after it, the
     // `16px` `ToggleRightIcon` in `icon/tertiary`, turned `90deg` while the section is open.
     // A closed section points its toggle to the inline end, also in a right-to-left layout.
@@ -161,13 +168,15 @@ pub(super) fn section_header(
         .when(visible, |el| el.snapshot(id, Some("mobile.home.scroll")))
         .relative()
         .w_full()
-        .h(px(ROW_H))
+        .h(px(section.height(expanded)))
         .flex_shrink(0.0)
         .ps(px(LIST_PAD + 16.0), dir)
         .pe(px(LIST_PAD + 16.0), dir)
+        .pt(px(section.top_padding()))
+        .when(is_tree && expanded, |el| el.pb(px(8.0)))
         .gap(px(2.0))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.state.toggle_home_section(section);
+            this.toggle_home_section_action(section);
             cx.notify();
         }))
         .child(a11y_bounds_probe(id, bounds.clone()))
@@ -205,7 +214,7 @@ pub(super) fn section_header(
 }
 
 fn render_row(
-    row: &HomeRow,
+    row: &std::sync::Arc<HomeRow>,
     width: f32,
     visible: bool,
     palette: MobilePalette,
@@ -225,27 +234,47 @@ fn render_row(
     let icon = match &row.action {
         HomeRowAction::Folder(..)
         | HomeRowAction::Navigate(affine_client::NavTarget::Folder(_)) => {
-            Some(tree_icon(icons::FOLDER, palette))
+            Some(tree_icon(icons::FOLDER, palette.icon_primary))
         }
-        HomeRowAction::OpenDoc(_, _, doc_icon) => Some(tree_icon(doc_icon.icon_def(), palette)),
+        HomeRowAction::OpenDoc(_, _, doc_icon, _) => {
+            Some(tree_icon(doc_icon.icon_def(), palette.icon_primary))
+        }
+        HomeRowAction::Add(_) => Some(tree_icon(icons::PLUS, palette.text_tertiary)),
         HomeRowAction::Tag(_, color) => Some(tag_dot_icon(palette.tag_dot_color(color.as_deref()))),
-        HomeRowAction::Navigate(affine_client::NavTarget::Tag(_)) => {
-            Some(tag_dot_icon(palette.tag_dot_color(None)))
-        }
-        HomeRowAction::Navigate(_) => Some(tree_icon(icons::VIEW_LAYERS, palette)),
+        HomeRowAction::Navigate(_) => Some(tree_icon(icons::VIEW_LAYERS, palette.icon_primary)),
         _ => None,
     };
     // The collapse arrow of `NavigationPanelTreeNode` at the end of the row: a `16px`
     // `ArrowDownSmallIcon`, turned `-90deg` while the node is collapsed. A collapsed arrow
     // points to the inline end, as the mirrored right-to-left layout of this shell needs.
-    let arrow = match row.action {
-        HomeRowAction::Folder(_, expanded) => {
-            let arrow_id = format!("{id}.toggle");
-            Some(
+    let arrow = row.disclosure().map(|expanded| {
+        let row = std::sync::Arc::clone(row);
+        let arrow_id = row.disclosure_id();
+        let hit_id = format!("{arrow_id}.hit");
+        div()
+            .id(hit_id.clone())
+            .when(visible, |el| {
+                el.snapshot(hit_id, Some("mobile.home.scroll"))
+            })
+            .size(px(24.0))
+            .flex_shrink(0.0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .ms(px(-4.0), dir)
+            .me(px(-4.0), dir)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let now = this.now_ms(cx);
+                if this.perform_home_row(&row, true, now) {
+                    cx.notify();
+                }
+            }))
+            .child(
                 div()
                     .id(arrow_id.clone())
                     .when(visible, |el| {
-                        el.snapshot(arrow_id, Some("mobile.home.scroll"))
+                        el.snapshot(arrow_id.clone(), Some("mobile.home.scroll"))
                     })
                     .size(px(16.0))
                     .flex_shrink(0.0)
@@ -259,11 +288,10 @@ fn render_row(
                             .size(px(16.0))
                             .mirror_in_rtl(!expanded)
                             .text_color(palette.icon_primary),
-                    ),
+                    )
+                    .child(a11y_bounds_probe(arrow_id, bounds.clone())),
             )
-        }
-        _ => None,
-    };
+    });
     let divider_id = format!("{id}.divider");
     // `itemRoot`: `8px` padding, `12px` gaps, and a `0.5px` `borderColor` line along its
     // bottom edge from the start of the indented node to the end of the list.
@@ -281,10 +309,10 @@ fn render_row(
                 .align_start_for(dir)
                 .text_size(px(17.0))
                 .line_height(px(22.0))
-                .text_color(if can_activate {
-                    palette.text_primary
-                } else {
-                    palette.text_secondary
+                .text_color(match row.action {
+                    HomeRowAction::Add(_) => palette.text_tertiary,
+                    HomeRowAction::None => palette.text_secondary,
+                    _ => palette.text_primary,
                 })
                 .child(row.title.clone()),
         )
@@ -309,16 +337,18 @@ fn render_row(
         })
         .relative()
         .w_full()
-        .h(px(ROW_H))
+        .h(px(row.height()))
         .flex_shrink(0.0)
         .ps(px(LIST_PAD + indent), dir)
         .pe(px(LIST_PAD), dir);
     if can_activate {
-        let action = row.action.clone();
+        let row = std::sync::Arc::clone(row);
         el = el
             .on_click(cx.listener(move |this, _, _, cx| {
-                activate_home_row(&mut this.state, &action);
-                cx.notify();
+                let now = this.now_ms(cx);
+                if this.perform_home_row(&row, false, now) {
+                    cx.notify();
+                }
             }))
             .child(a11y_bounds_probe(id.clone(), bounds.clone()));
     }
@@ -326,12 +356,12 @@ fn render_row(
 }
 
 /// A `24px` icon in the `32px` `iconContainer` of a node.
-fn tree_icon(icon: icons::IconDef, palette: MobilePalette) -> ui::AnyElement {
+fn tree_icon(icon: icons::IconDef, color: ui::Hsla) -> ui::AnyElement {
     icon_container(
         svg()
             .data(icon.svg.as_bytes())
             .size(px(24.0))
-            .text_color(palette.icon_primary)
+            .text_color(color)
             .into_any_element(),
     )
 }
@@ -356,4 +386,141 @@ fn icon_container(child: ui::AnyElement) -> ui::AnyElement {
         .justify_center()
         .child(child)
         .into_any_element()
+}
+
+impl MobileShellView {
+    pub(super) fn perform_home_row(&mut self, row: &HomeRow, disclosure: bool, now: f64) -> bool {
+        if self.state.route != MobileRoute::Home {
+            return false;
+        }
+        if disclosure {
+            #[cfg(not(target_family = "wasm"))]
+            if let HomeRowAction::OpenDoc(id, _, _, Some(false)) = &row.action
+                && self.connection.is_some()
+            {
+                let _ = self.hydrate_connected_doc(id, self.doc_edit_time_ms(now));
+            }
+            let changed = self.state.toggle_home_disclosure(row);
+            if changed {
+                self.state.persist_home_expansion();
+            }
+            return changed;
+        }
+        if let HomeRowAction::Add(action) = &row.action {
+            return self.create_home_row_doc(action, now);
+        }
+        let changed = activate_home_row(&mut self.state, row);
+        if changed
+            && matches!(
+                row.action,
+                HomeRowAction::Section(..) | HomeRowAction::Folder(..)
+            )
+        {
+            self.state.persist_home_expansion();
+        }
+        changed
+    }
+
+    pub(super) fn toggle_home_section_action(&mut self, section: HomeSection) {
+        self.state.toggle_home_section(section);
+        self.state.persist_home_expansion();
+    }
+
+    fn create_home_row_doc(&mut self, action: &HomeAdd, now: f64) -> bool {
+        if !action.permitted(&self.state) {
+            return false;
+        }
+        let time = self.doc_edit_time_ms(now);
+        #[cfg(not(target_family = "wasm"))]
+        if let HomeAdd::LinkedDoc(id) = action
+            && self.connection.is_some()
+            && let Err(affine_client::ClientError::DocumentLoading(_)) =
+                self.hydrate_connected_doc(id, time)
+        {
+            return false;
+        }
+        let changed = if let Some(shared) = &self.workspace_bridge {
+            shared
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .create_home_doc(&mut self.state, action, time)
+                .unwrap_or(false)
+        } else {
+            match action {
+                HomeAdd::Favorite => {
+                    let id =
+                        self.state
+                            .create_doc_with_placement(None, true, DirectKind::Home, now);
+                    if id.is_empty() {
+                        return false;
+                    }
+                    let workspace = self.state.active_workspace_id().to_owned();
+                    self.state.toggle_favorite_scoped(&workspace, &id);
+                    true
+                }
+                HomeAdd::Folder(folder) => !self
+                    .state
+                    .create_doc_with_placement(Some(folder), true, DirectKind::Home, now)
+                    .is_empty(),
+                HomeAdd::LinkedDoc(parent) => self.create_showcase_linked_doc(parent, time, now),
+            }
+        };
+        if changed {
+            self.play_haptic(4);
+        }
+        changed
+    }
+
+    fn create_showcase_linked_doc(&mut self, parent: &str, time: i64, now: f64) -> bool {
+        use blocksuite_playground_doc::{
+            read::BlockContent, refs::extract_outbound_doc_refs, session::PageDocSession,
+            try_random_client_id,
+        };
+        let child = self
+            .state
+            .create_doc_with_placement(None, true, DirectKind::Home, now);
+        if child.is_empty() {
+            return false;
+        }
+        let _ = (|| {
+            let ws = self.state.active_workspace();
+            let record = ws.doc(parent)?;
+            let actor = try_random_client_id().ok()?;
+            let mut source =
+                playground::room_client::DocState::new(&ws.scope.workspace_id, actor).ok()?;
+            super::page_editor::load_doc_into_playground_state(
+                &mut source,
+                &ws.scope.workspace_id,
+                record,
+                ws.doc_crdt_updates().get(parent).map(Vec::as_slice),
+            );
+            let base = source.workspace.page(parent)?.encode_update_v1().ok()?;
+            let mut page = PageDocSession::new(parent, try_random_client_id().ok()?).ok()?;
+            page.apply_remote_update_v1(&base).ok()?;
+            let root = page.read_page_snapshot().ok()?.root?;
+            let note = root
+                .walk()
+                .find(|node| matches!(node.content, BlockContent::Note { .. }))?;
+            let block = crate::state_ops::random_entity_id("p").ok()?;
+            affine_client::links::append_linked_doc(
+                &mut page,
+                &note.id,
+                &child,
+                &block,
+                time.max(0) as u64,
+            )
+            .ok()??;
+            let edges = extract_outbound_doc_refs(&page.read_page_snapshot().ok()?);
+            let bytes = page.encode_update_v1().ok()?;
+            let ws = self.state.active_workspace_mut();
+            ws.set_doc_crdt_update(parent, bytes);
+            let doc = ws.doc_mut(parent)?;
+            doc.outgoing_edges.clone_from(&edges);
+            doc.clock += 1;
+            let clock = doc.clock;
+            ws.link_graph.replace_edges(parent, edges, clock);
+            Some(())
+        })();
+        true
+    }
 }

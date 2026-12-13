@@ -97,6 +97,15 @@ impl DocPreviews {
         }
     }
 
+    /// Whether `doc_id` has a stored summary confirmed at a known clock in the current epoch.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub(crate) fn is_stored_confirmed(&self, doc_id: &str) -> bool {
+        self.entries.get(doc_id).is_some_and(|entry| {
+            matches!(entry.origin, PreviewOrigin::Stored { clock_ms: Some(_) })
+                && matches!(entry.confirmed, Some((epoch, _)) if epoch == self.epoch)
+        })
+    }
+
     /// Whether the card text of `doc_id` comes from a projection or a read of its page, so an
     /// empty text means an empty page and not a page that no read answered yet.
     #[cfg(test)]

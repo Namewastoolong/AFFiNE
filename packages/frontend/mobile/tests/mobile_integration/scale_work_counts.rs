@@ -256,10 +256,9 @@ fn home_deep_scroll_clamps_and_resets_when_workspace_shrinks_or_switches() {
             .retain(|d| !d.id.starts_with("doc-scale-"));
     });
     let clamped = shell.frame(|s| s.home_scroll_y);
-    assert!(
-        (0.0..800.0).contains(&clamped),
-        "clamped scroll was {clamped}"
-    );
+    assert!((0.0..scroll_deep).contains(&clamped));
+    shell.frame(|s| s.home_scroll_y = 200_000.0);
+    assert_eq!(shell.frame(|s| s.home_scroll_y), clamped);
     shell.frame(|s| s.home_scroll_y = 0.0);
     let (scroll_after_shrink, has_first_doc, first_doc_y, has_a11y_doc) = shell
         .app
@@ -398,6 +397,7 @@ fn launch_with_viewport(w: u32, h: u32, state: MobileAppState) -> Shell {
 fn home_recent_cards_and_placeholders_keep_fixed_geometry_at_each_viewport() {
     let card_id = "mobile.home.doc.doc-scale-00999";
     let last_id = "mobile.home.placement.l-scale-00999";
+    let row_height = 48.0;
     for (w, h) in [(390, 844), (320, 568), (844, 390)] {
         let mut state = scale_state(1_000);
         state
@@ -430,7 +430,7 @@ fn home_recent_cards_and_placeholders_keep_fixed_geometry_at_each_viewport() {
             })
             .unwrap();
         // Bring the last placement above the bottom bar. More sections follow it.
-        shell.frame(|s| s.home_scroll_y = 44_500.0);
+        shell.frame(|s| s.home_scroll_y = 1_000.0 * row_height + 500.0);
         shell
             .app
             .update(|cx| {
@@ -446,7 +446,7 @@ fn home_recent_cards_and_placeholders_keep_fixed_geometry_at_each_viewport() {
                             )
                         })
                         .bounds;
-                    assert!((row.height - 44.0).abs() < 0.1);
+                    assert!((row.height - row_height).abs() < 0.1);
                     let semantic = &view.published_a11y_tree().nodes[last_id].bounds;
                     assert!((semantic.y - row.y).abs() <= 1.0);
                     assert!((semantic.height - row.height).abs() <= 1.0);

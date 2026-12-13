@@ -7,11 +7,10 @@ use affine_store::directory::{CreateDocId, CreateDocRequest, DocId};
 use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode},
     refs::{DocRefEdge, OutboundRefKind, extract_outbound_doc_refs},
-    schema::{BlockSpec, ParagraphType},
+    schema::ParagraphType,
     session::PageDocSession,
     try_random_client_id,
 };
-use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
 use super::{
     DesktopDocMeta, DesktopDocStore, DocHydrationState, LiveDocEntry, OutlineHeading,
@@ -80,27 +79,9 @@ impl DesktopDocStore {
         adopt_client_if_required(&mut entry.session);
         let now = now_ms.max(0) as u64;
         let block = format!("p-{rand_id:x}");
-        let reference = Any::Object(Box::new(
-            [
-                ("type".into(), Any::String("LinkedPage".into())),
-                ("pageId".into(), Any::String(child.to_owned())),
-            ]
-            .into_iter()
-            .collect(),
-        ));
-        let Ok(Some(commit)) = entry.session.untracked_edit(|page| {
-            let spec = BlockSpec::Paragraph {
-                paragraph_type: ParagraphType::Text,
-                text: String::new(),
-            };
-            page.add_block(&block, spec, Some(&note), None, now)?;
-            let insert = TextDeltaOp::Insert {
-                insert: TextInsert::Text(" ".into()),
-                format: Some(TextAttributes::from([("reference".into(), reference)])),
-            };
-            page.apply_text_delta(&block, "prop:text", &[insert], now)?;
-            Ok(())
-        }) else {
+        let Ok(Some(update)) =
+            affine_client::links::append_linked_doc(&mut entry.session, &note, child, &block, now)
+        else {
             return false;
         };
         let links = if let Ok(snapshot) = entry.session.read_page_snapshot() {
@@ -117,7 +98,7 @@ impl DesktopDocStore {
             self.update_link_graph(parent, edges, trashed, revision, changed);
         }
         self.touch_meta();
-        self.enqueue_doc_update(parent, commit.update);
+        self.enqueue_doc_update(parent, update);
         true
     }
 
@@ -365,10 +346,7 @@ mod tests {
     use std::rc::Rc;
 
     use affine_store::directory::DocMode;
-    use blocksuite_playground_doc::{
-        client_id_from_seed,
-        schema::{BlockSpec, ParagraphType},
-    };
+    use blocksuite_playground_doc::{client_id_from_seed, schema::BlockSpec};
     use y_octo::{Any, TextAttributes, TextDeltaOp, TextInsert};
 
     use super::*;

@@ -725,8 +725,9 @@ pub(super) fn insert_home_a11y_nodes(
     children: &mut Vec<String>,
 ) {
     use crate::home_model::{
-        CARD_GAP, CARD_H, CARD_PAD, CARD_W, DENSE_AT, HEADER_H, HomeGeometry, HomeRowAction,
-        HomeSection, ROW_H, TOP_H, clamp_scroll, home_model, recent_max_scroll,
+        CARD_GAP, CARD_H, CARD_PAD, CARD_W, DENSE_AT, DISCLOSURE_WIDTH, HEADER_H, HomeGeometry,
+        HomeRowAction, HomeSection, RECENT_HEADER_H, TOP_H, clamp_scroll, home_model,
+        recent_max_scroll,
     };
 
     let model = home_model(state);
@@ -849,9 +850,9 @@ pub(super) fn insert_home_a11y_nodes(
         );
     }
 
-    if !model.recent.is_empty() && geometry.visible(TOP_H, ROW_H) {
+    if !model.recent.is_empty() && geometry.visible(TOP_H, RECENT_HEADER_H) {
         let y = (content_y + TOP_H).max(HEADER_H);
-        let h = (content_y + TOP_H + ROW_H).min(height) - y;
+        let h = (content_y + TOP_H + RECENT_HEADER_H).min(height) - y;
         add(
             HomeSection::Recent.id(),
             HomeSection::Recent.title(state.locale()),
@@ -864,7 +865,7 @@ pub(super) fn insert_home_a11y_nodes(
             h,
         );
     }
-    let card_top = TOP_H + ROW_H + 8.0;
+    let card_top = TOP_H + RECENT_HEADER_H + 8.0;
     if model.recent_expanded && !model.recent.is_empty() && geometry.visible(card_top, CARD_H) {
         let y = (content_y + card_top).max(HEADER_H);
         let h = (content_y + card_top + CARD_H).min(height) - y;
@@ -930,18 +931,17 @@ pub(super) fn insert_home_a11y_nodes(
             }
         }
     }
-    for idx in geometry.tree_window(model.rows.len()).visible_range {
+    for idx in geometry.tree_window(&model).visible_range {
         let row = &model.rows[idx];
-        let top = geometry.tree_top + idx as f32 * ROW_H;
-        if !geometry.contains(top, ROW_H) {
+        let top = geometry.row_top(&model, idx);
+        let row_h = row.height();
+        if !geometry.contains(top, row_h) {
             continue;
         }
         let y = (content_y + top).max(HEADER_H);
-        let h = (content_y + top + ROW_H).min(height) - y;
+        let h = (content_y + top + row_h).min(height) - y;
         let expanded = match row.action {
-            HomeRowAction::Section(_, expanded) | HomeRowAction::Folder(_, expanded) => {
-                Some(expanded)
-            }
+            HomeRowAction::Section(_, expanded) => Some(expanded),
             _ => None,
         };
         let role = if matches!(row.action, HomeRowAction::None) {
@@ -949,6 +949,26 @@ pub(super) fn insert_home_a11y_nodes(
         } else {
             AccessibilityRole::Button
         };
-        add(&row.id, &row.title, role, expanded, false, 0.0, y, width, h);
+        let row_width = if row.disclosure().is_some() {
+            width - DISCLOSURE_WIDTH - 4.0
+        } else {
+            width
+        };
+        add(
+            &row.id, &row.title, role, expanded, false, 0.0, y, row_width, h,
+        );
+        if let Some(expanded) = row.disclosure() {
+            add(
+                &row.disclosure_id(),
+                &row.title,
+                AccessibilityRole::Button,
+                Some(expanded),
+                false,
+                row_width,
+                y,
+                DISCLOSURE_WIDTH,
+                h,
+            );
+        }
     }
 }

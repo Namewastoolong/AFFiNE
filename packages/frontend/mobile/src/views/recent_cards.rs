@@ -6,8 +6,8 @@ use ui_kit::LogicalStyled;
 
 use crate::{
     home_model::{
-        CARD_GAP, CARD_H, CARD_PAD, CARD_W, HomeGeometry, HomeModel, HomeSection, ROW_H, TOP_H,
-        clamp_scroll, recent_max_scroll,
+        CARD_GAP, CARD_H, CARD_PAD, CARD_W, HomeGeometry, HomeModel, HomeSection, RECENT_HEADER_H,
+        TOP_H, clamp_scroll, recent_max_scroll,
     },
     state::MobileAppState,
 };
@@ -36,7 +36,7 @@ pub(super) fn recent_cards(
             HomeSection::Recent,
             HomeSection::Recent.title(state.locale()),
             model.recent_expanded,
-            geometry.contains(TOP_H, ROW_H),
+            geometry.contains(TOP_H, RECENT_HEADER_H),
             palette,
             dir,
             bounds,
@@ -49,7 +49,7 @@ pub(super) fn recent_cards(
     let max_scroll = recent_max_scroll(model.recent.len(), width);
     let offset = clamp_scroll(state.home.recent_scroll_x, max_scroll);
     let mut strip = div().absolute().inset_0();
-    let card_top = TOP_H + ROW_H + 8.0;
+    let card_top = TOP_H + RECENT_HEADER_H + 8.0;
     for (index, doc) in model.recent.iter().enumerate() {
         let start = CARD_PAD + index as f32 * (CARD_W + CARD_GAP) - offset;
         if start + CARD_W <= 0.0 || start >= width {
@@ -76,9 +76,10 @@ pub(super) fn recent_cards(
     section.pb(px(24.0)).child(
         div()
             .id("mobile.home.recent.viewport")
-            .when(geometry.contains(TOP_H + ROW_H, CARD_H + 16.0), |el| {
-                el.snapshot("mobile.home.recent.viewport", Some("mobile.home.scroll"))
-            })
+            .when(
+                geometry.contains(TOP_H + RECENT_HEADER_H, CARD_H + 16.0),
+                |el| el.snapshot("mobile.home.recent.viewport", Some("mobile.home.scroll")),
+            )
             .relative()
             .w_full()
             .h(px(CARD_H + 16.0))

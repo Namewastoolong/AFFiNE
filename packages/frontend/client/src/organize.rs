@@ -360,6 +360,14 @@ impl FolderForest {
         self.group_links.get(folder_id).map_or(&[], Vec::as_slice)
     }
 
+    /// Document placements directly in the organization root.
+    pub fn root_doc_links(&self) -> impl Iterator<Item = &FolderPlacement> {
+        self.doc_slots
+            .iter()
+            .flatten()
+            .filter(|link| link.ancestors.is_empty())
+    }
+
     /// Return all valid document placements whose direct parent folder is `folder_id`.
     pub fn doc_links_in_folder(&self, folder_id: &str) -> Vec<&FolderPlacement> {
         self.doc_link_ids_by_folder
@@ -1170,6 +1178,13 @@ mod tests {
 
         // Root doc (`parent_id == None`) must never enter `doc_link_ids_by_folder`.
         assert_eq!(forest.placements_for_doc("doc-root").len(), 1);
+        assert_eq!(
+            forest
+                .root_doc_links()
+                .map(|link| link.doc_id.as_str())
+                .collect::<Vec<_>>(),
+            ["doc-root"],
+        );
         let empty_docs: Vec<&str> = forest
             .doc_links_in_folder("")
             .into_iter()

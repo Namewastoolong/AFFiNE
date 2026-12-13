@@ -407,7 +407,7 @@ impl MobileAppState {
             return;
         }
         self.active_workspace_idx = idx;
-        self.home = HomeState::default();
+        self.home.switch_workspace(&self.workspace_store[idx].scope);
         self.page_session = PageSession::default();
         self.cloud.clear_collaborators();
         self.selected_journal_date = self.today_date.clone();

@@ -38,16 +38,27 @@ pub(crate) fn doc_summary_from_snapshot(snapshot: &PageSnapshot) -> String {
     summary
 }
 
-/// Decode the stored Yjs V1 state of one page into its summary without the workspace session.
+/// Summary and outgoing document links decoded from one stored `PageSnapshot`.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn decode_doc_summary(doc_id: &str, bin: &[u8]) -> Option<String> {
+pub(crate) struct DecodedDocPreview {
+    pub(crate) summary: String,
+    pub(crate) outgoing_edges: Vec<blocksuite_playground_doc::refs::DocRefEdge>,
+}
+
+/// Decode the stored Yjs V1 state of one page into its summary and outgoing links without the
+/// workspace session.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn decode_doc_preview(doc_id: &str, bin: &[u8]) -> Option<DecodedDocPreview> {
     /// The reader never writes, so any client ID serves.
     const READER_CLIENT_ID: u64 = 1;
     let mut page =
         blocksuite_playground_doc::session::PageDocSession::new(doc_id, READER_CLIENT_ID).ok()?;
     page.apply_remote_update_v1(bin).ok()?;
     let snap = page.read_page_snapshot().ok()?;
-    Some(doc_summary_from_snapshot(&snap))
+    Some(DecodedDocPreview {
+        summary: doc_summary_from_snapshot(&snap),
+        outgoing_edges: blocksuite_playground_doc::refs::extract_outbound_doc_refs(&snap),
+    })
 }
 
 #[cfg(test)]

@@ -458,8 +458,11 @@ impl MobileShellView {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_prefs_path(&mut self, path: PathBuf) {
         let prefs = &self.contributions.preferences;
+        let expansion_dir = path.with_file_name("mobile-home-expansions");
         prefs.bind_path(path);
         self.state.settings.restore_device_preferences(prefs);
+        let scope = self.state.active_workspace().scope.clone();
+        self.state.home.bind_expansion_dir(&scope, expansion_dir);
     }
 
     pub(crate) fn update_device_preferences<R>(

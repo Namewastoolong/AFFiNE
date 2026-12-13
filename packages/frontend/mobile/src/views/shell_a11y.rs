@@ -197,6 +197,36 @@ impl MobileShellView {
             cx.notify();
             return true;
         }
+        if node_id.starts_with("mobile.home.")
+            && self.state.route == MobileRoute::Home
+            && self.state.active_sheet == MobileSheet::None
+            && self.published_a11y_tree.nodes.contains_key(node_id)
+        {
+            if action == MobileA11yAction::Focus
+                && (node_id.ends_with(".add") || node_id.ends_with(".toggle"))
+            {
+                self.state.focused_a11y_id = Some(node_id.to_string());
+                cx.notify();
+                return true;
+            }
+            if action == MobileA11yAction::Activate {
+                if node_id == crate::home_model::HomeSection::Recent.id() {
+                    self.toggle_home_section_action(crate::home_model::HomeSection::Recent);
+                    cx.notify();
+                    return true;
+                }
+                let model = crate::home_model::home_model(&mut self.state);
+                let row_id = node_id.strip_suffix(".toggle").unwrap_or(node_id);
+                if let Some(row) = model.rows.iter().find(|row| row.id == row_id) {
+                    let now = self.now_ms(cx);
+                    let changed = self.perform_home_row(row, row_id != node_id, now);
+                    if changed {
+                        cx.notify();
+                    }
+                    return changed;
+                }
+            }
+        }
         let now_ms = self.now_ms(cx);
         if action == MobileA11yAction::Activate
             && (self.perform_export_a11y_action(node_id, cx)

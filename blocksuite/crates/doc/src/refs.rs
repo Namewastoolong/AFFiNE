@@ -2,7 +2,7 @@
 //!
 //! Matches Web `reader.ts`: covers inline `@` mentions (`attributes.reference.pageId`,
 //! including both `"LinkedPage"` and `"Subpage"`), `affine:embed-linked-doc`,
-//! `affine:embed-synced-doc`, and `affine:database` title/cell rich-text references
+//! `affine:embed-synced-doc`, and rich-text references in tables and databases
 //! while stripping self-references, empty IDs, and in-page `affine:surface-ref` blocks.
 
 use std::collections::HashSet;
@@ -111,6 +111,20 @@ fn extract_block_refs<'a>(
                     edges,
                     seen,
                 );
+            }
+        }
+        "affine:table" => {
+            if let BlockContent::Table(table) = &node.content {
+                for cell in table.cells.values() {
+                    extract_rich_text_refs(
+                        source_doc_id,
+                        &node.id,
+                        &cell.text,
+                        OutboundRefKind::InlineMention,
+                        edges,
+                        seen,
+                    );
+                }
             }
         }
         "affine:database" => {
@@ -381,5 +395,59 @@ mod tests {
                 edge("d", "y", OutboundRefKind::InlineMention),
             ]
         );
+    }
+
+    #[test]
+    fn ordinary_table_mentions_appear_in_live_and_reloaded_snapshots() -> crate::DocResult {
+        use crate::{schema::BlockSpec, session::PageDocSession};
+
+        let mut live = PageDocSession::new("src", 410)?;
+        live.add_block(
+            "page",
+            BlockSpec::Page {
+                title: String::new(),
+            },
+            None,
+            None,
+            1,
+        )?;
+        live.add_block(
+            "note",
+            BlockSpec::Note { xywh: None },
+            Some("page"),
+            None,
+            2,
+        )?;
+        live.add_block(
+            "table",
+            BlockSpec::Table {
+                rows: vec![vec![String::new(), String::new()]],
+            },
+            Some("note"),
+            None,
+            3,
+        )?;
+        for (column, targets) in [("col-0", ["other", "src"]), ("col-1", ["other", " "])] {
+            let delta: [_; 2] = serde_json::from_value(json!(targets.map(|page_id| json!({
+                "insert": " ",
+                "format": { "reference": { "type": "LinkedPage", "pageId": page_id } },
+            }))))?;
+            live.apply_table_cell_text_delta("table", "row-0", column, &delta, 4)?;
+        }
+        let mut reloaded = PageDocSession::new("src", 411)?;
+        reloaded.apply_remote_update_v1(&live.encode_update_v1()?)?;
+        for (source, document) in [("live", live), ("reloaded", reloaded)] {
+            assert_eq!(
+                extract_outbound_doc_refs(&document.read_page_snapshot()?),
+                [DocRefEdge {
+                    source_doc_id: "src".into(),
+                    source_block_id: "table".into(),
+                    target_doc_id: "other".into(),
+                    kind: OutboundRefKind::InlineMention,
+                }],
+                "{source}",
+            );
+        }
+        Ok(())
     }
 }

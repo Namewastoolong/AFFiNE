@@ -131,7 +131,7 @@ impl MobileWorkspaceBridge {
             ws.docs_mut().retain(|d| persisted_ids.contains(&d.id));
             // A new session holds no page yet: every card summary is checked against the store.
             ws.previews.retain(|id| persisted_ids.contains(id));
-            ws.previews.restart();
+            ws.restart_previews();
             let stale: Vec<String> = ws
                 .doc_crdt_updates()
                 .keys()
@@ -187,6 +187,7 @@ impl MobileWorkspaceBridge {
                 } else {
                     page.title
                 };
+                let visibility_changed = existing.trashed != page.trashed;
                 let unchanged = existing.title == title
                     && existing.tags == page.tags
                     && previous_created_ms == Some(page.create_date_ms)
@@ -206,11 +207,21 @@ impl MobileWorkspaceBridge {
                     doc.journal_date = journal_date;
                     doc.primary_mode = primary_mode;
                 }
+                if visibility_changed {
+                    if page.trashed {
+                        ws.link_graph.mark_trashed(&page.id);
+                    } else if let Some(doc) = ws.doc(&page.id) {
+                        let (edges, clock) = (doc.outgoing_edges.clone(), doc.clock);
+                        ws.link_graph.replace_edges(&page.id, edges, clock);
+                    }
+                }
                 self.synced_state_title.insert(page.id, title);
             } else {
                 self.synced_state_title
                     .insert(page.id.clone(), page.title.clone());
-                ws.link_graph.replace_edges(&page.id, Vec::new(), 1);
+                if !page.trashed {
+                    ws.link_graph.replace_edges(&page.id, Vec::new(), 1);
+                }
                 added.push(MobileDocRecord {
                     id: page.id,
                     title: page.title,
@@ -263,17 +274,17 @@ impl MobileWorkspaceBridge {
         let Some(existing) = ws.doc(doc_id) else {
             return;
         };
-        let had_blocks = !existing.blocks.is_empty();
         let Some(snap) = self.session.doc_snapshot(doc_id) else {
             return;
         };
         let summary = crate::doc_summary::doc_summary_from_snapshot(&snap);
         let preview_changed = existing.body_preview != summary;
         let blocks = blocks_from_snapshot(&snap, &|k| self.session.blob_record(k).cloned());
-        let blocks_changed = (!blocks.is_empty() || had_blocks)
-            && ws.doc(doc_id).is_some_and(|d| d.blocks != blocks);
-        // One write marks the document changed once for its blocks and its summary together.
-        if (blocks_changed || preview_changed)
+        let blocks_changed = existing.blocks != blocks;
+        let edges = blocksuite_playground_doc::refs::extract_outbound_doc_refs(&snap);
+        let edges_changed = existing.outgoing_edges != edges;
+        // One write marks the document changed once for its blocks, summary, and outgoing edges.
+        if (blocks_changed || preview_changed || edges_changed)
             && let Some(doc) = ws.doc_mut(doc_id)
         {
             if blocks_changed {
@@ -282,6 +293,18 @@ impl MobileWorkspaceBridge {
             if preview_changed {
                 doc.body_preview.clone_from(&summary);
             }
+            if edges_changed {
+                doc.outgoing_edges.clone_from(&edges);
+                doc.clock = doc.clock.saturating_add(1);
+                let clock = doc.clock;
+                let trashed = doc.trashed;
+                if !trashed {
+                    ws.link_graph.replace_edges(doc_id, edges, clock);
+                }
+            }
+        }
+        if snap.root.is_some() {
+            ws.mark_outbound_refs_ready(doc_id);
         }
         ws.previews.mark_live(doc_id);
     }

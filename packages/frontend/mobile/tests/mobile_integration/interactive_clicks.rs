@@ -3364,6 +3364,70 @@ fn home_recent_favorite_and_section_controls_do_not_open_the_card() {
 }
 
 #[test]
+fn home_doc_disclosure_and_add_are_separate_a11y_actions() {
+    let t = TestApp::launch(390, 844, Locale::En);
+    t.click_id("mobile.home.section.recent");
+    let arrow = "mobile.home.fav.doc-arch.toggle";
+    let action = "mobile.home.fav.doc-arch.add";
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |view, _, cx| {
+                let tree = view.published_a11y_tree();
+                assert_eq!(tree.nodes[arrow].state.expanded, Some(false));
+                assert!(!tree.nodes.contains_key(action));
+                assert!(view.perform_a11y_action(arrow, MobileA11yAction::Focus, cx));
+                assert!(view.perform_a11y_action(arrow, MobileA11yAction::Activate, cx));
+                assert_eq!(view.state.route, MobileRoute::Home);
+            })
+            .unwrap();
+    });
+    t.platform.run_until_parked();
+    t.headless_win.request_frame();
+    t.app.update(|cx| {
+        t.window_handle
+            .update(cx, |view, _, cx| {
+                let tree = view.published_a11y_tree();
+                assert_eq!(tree.nodes[arrow].state.expanded, Some(true));
+                assert_eq!(tree.nodes[action].name, "New linked doc");
+                assert!(view.perform_a11y_action(action, MobileA11yAction::Focus, cx));
+                assert!(view.perform_a11y_action(action, MobileA11yAction::Activate, cx));
+                let child = view
+                    .state
+                    .page_doc_id()
+                    .expect("created and opened linked doc");
+                assert_eq!(
+                    view.state.doc_by_id("doc-arch").unwrap().outgoing_edges[0].target_doc_id,
+                    child
+                );
+                assert_eq!(
+                    view.state
+                        .active_workspace()
+                        .history
+                        .current()
+                        .unwrap()
+                        .origin,
+                    Origin::Direct(DirectKind::Home)
+                );
+            })
+            .unwrap();
+    });
+}
+
+#[test]
+fn home_folder_body_and_toggle_fold_its_subtree() {
+    let t = TestApp::launch(390, 844, Locale::En);
+    t.click_id("mobile.home.section.recent");
+    t.click_id("mobile.home.folder.f-eng");
+    assert_eq!(
+        t.read(|view, _| view.state.route.clone()),
+        MobileRoute::Home
+    );
+    assert!(!t.has_element("mobile.home.folder.f-eng.add"));
+    t.click_id("mobile.home.folder.f-eng.toggle");
+    assert!(t.has_element("mobile.home.folder.f-eng.add"));
+}
+
+#[test]
 fn sheet_header_drag_dismisses_or_returns_after_an_interruption() {
     use ui::TouchPhase::{Cancelled, Ended, Moved, Started};
 
@@ -5048,10 +5112,8 @@ fn home_tree_rows_end_with_folder_arrows_and_divider_lines() {
         assert!(line.3 <= 0.5, "{row} {line:?}");
     }
     assert!(t.has_element("mobile.home.fav.doc-arch.divider"));
-    // `0.27.5` `NavigationPanelTreeNode` puts the arrow on every row, documents included.
-    // Here a document row has no arrow yet: it comes with the expansion of its linked
-    // documents, and the shell shows no arrow that does nothing.
-    assert!(!t.has_element("mobile.home.fav.doc-arch.toggle"));
+    // Document rows now expand their linked documents and show a trailing disclosure arrow.
+    assert!(t.has_element("mobile.home.fav.doc-arch.toggle"));
 
     // The accessibility tree keeps the order and the bounds of the rows.
     let order = [
