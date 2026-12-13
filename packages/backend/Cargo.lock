@@ -6059,9 +6059,9 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "y-octo"
-version = "0.4.3"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39f545545da7703535ab0fdce22d6006c91a1e4b159ba863f2f5d3edb90d4d98"
+checksum = "e6e65bb1a48f544378944b7a4733e263c3e8425c4f76297e68a9b7f4370a7643"
 dependencies = [
  "ahash",
  "arbitrary",
