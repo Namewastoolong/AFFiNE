@@ -95,6 +95,7 @@ mod cache_splice;
 mod content_summary;
 mod database;
 mod database_views;
+mod decode_leaf;
 mod heading;
 mod mentions;
 pub(crate) use mentions::MentionIndex;

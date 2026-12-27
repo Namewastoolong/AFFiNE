@@ -11,8 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use serde_json::Value as JsonValue;
-use y_octo::{Any, PathSegment, SessionCommit, SessionReadValue, TypeIdentity, TypeTarget};
+use y_octo::{Any, PathSegment, SessionCommit, SessionReadValue, TypeTarget};
 
 use crate::{
     DocError, DocResult,
@@ -20,21 +19,23 @@ use crate::{
 };
 
 use super::{
-    BlockContent, BlockLookup, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, RawBlock,
-    SnapshotReadMode, SnapshotReader, any_as_f64,
+    BlockContent, BlockLookup, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, SnapshotReadMode,
+    SnapshotReader,
     assembled_paths::AssembledPaths,
     block_lookup::{
         TRIM_SURFACE_ELEMENTS, TrimmedPropsMeta, standard_trimmed_mask, trimmed_prop_bit,
     },
     cache_assemble::{
-        CachedLeafBlock, CachedSurfaceElements, LeafPayload, OwnedLeafPayload,
-        SurfaceElementDirtyPatch, assemble_snapshot, assign_numbered_indices,
-        decode_surface_element, leaf_content, patch_surface_leaf_parts, reclaim_from_prev,
-        resolve_node_mut, resolve_node_ref, surface_has_mindmap,
+        CachedLeafBlock, LeafPayload, OwnedLeafPayload, SurfaceElementDirtyPatch,
+        assemble_snapshot, assign_numbered_indices, leaf_content, patch_surface_leaf_parts,
+        reclaim_from_prev, resolve_node_mut, resolve_node_ref, surface_has_mindmap,
     },
     cache_searchable::assemble_searchable_snapshot,
     cache_splice::{AssembledUpdate, DirectTopologyHint},
+    decode_leaf::read_raw_block,
 };
+
+pub(super) use super::decode_leaf::{decode_leaf_block, decode_surface_prop_elements};
 
 type SearchableProjector =
     fn(&PageDocSession, &mut SnapshotReadCache) -> DocResult<Option<PageSnapshot>>;
@@ -651,154 +652,9 @@ pub(super) fn snapshot_reader(page: &PageDocSession) -> SnapshotReader<'_> {
     }
 }
 
-fn read_raw_block(page: &PageDocSession, identity: TypeIdentity) -> DocResult<RawBlock> {
-    let session = page.inner();
-    let mut flavour = String::new();
-    let mut version = None;
-    let mut children = Vec::new();
-    let mut irregular_children = false;
-    let mut entries = BTreeMap::new();
-    for (key, value) in session.read_map(&TypeTarget::Identity(identity))? {
-        match (key.as_str(), value) {
-            ("sys:flavour", SessionReadValue::Any(Any::String(s))) => flavour = s,
-            ("sys:version", SessionReadValue::Any(any)) => {
-                version = any_as_f64(&any).map(|v| v as i64);
-            }
-            ("sys:children", SessionReadValue::Array(array)) => {
-                for item in session.read_array(&TypeTarget::Identity(array))? {
-                    if let SessionReadValue::Any(Any::String(child)) = item {
-                        children.push(child);
-                    } else {
-                        irregular_children = true;
-                    }
-                }
-            }
-            (_, value) => {
-                entries.insert(key, value);
-            }
-        }
-    }
-    Ok(RawBlock {
-        flavour,
-        version: version.unwrap_or_default(),
-        has_version: version.is_some(),
-        children,
-        irregular_children,
-        entries,
-    })
-}
-
-pub(super) fn decode_leaf_block(
-    page: &PageDocSession,
-    block_id: &str,
-    identity: TypeIdentity,
-) -> DocResult<CachedLeafBlock> {
-    let raw = read_raw_block(page, identity)?;
-    let sys_created_at = raw.entries.get("sys:createdAt").and_then(|v| match v {
-        SessionReadValue::Any(any) => any_as_f64(any).map(|n| n as i64),
-        _ => None,
-    });
-    let is_surface = raw.flavour == "affine:surface";
-    let mut props = BTreeMap::new();
-    let mut trimmed_flags = 0u8;
-    for (key, value) in &raw.entries {
-        if !key.starts_with("prop:") {
-            continue;
-        }
-        if let Some(bit) = trimmed_prop_bit(&raw.flavour, key, value) {
-            trimmed_flags |= bit;
-        } else if !super::rich_blocks::skip_prop_export(&raw.flavour, key, value) {
-            props.insert(key.clone(), page.export_y_value(value)?);
-        }
-    }
-    let (content, surface) = if is_surface {
-        let (content, surface, trimmed_elements) = decode_surface_prop_elements(
-            page,
-            block_id,
-            raw.entries.get("prop:elements"),
-            &mut props,
-        )?;
-        if trimmed_elements {
-            trimmed_flags |= TRIM_SURFACE_ELEMENTS;
-        }
-        (content, surface)
-    } else {
-        (
-            snapshot_reader(page).decode_leaf_content(block_id, &raw, &mut props)?,
-            None,
-        )
-    };
-    Ok(CachedLeafBlock {
-        flavour: raw.flavour,
-        version: raw.has_version.then_some(raw.version),
-        children: raw.children,
-        irregular_children: raw.irregular_children,
-        sys_created_at,
-        payload: LeafPayload::Owned(Box::new(OwnedLeafPayload { props, content })),
-        surface: surface.map(Box::new),
-        trimmed_flags,
-    })
-}
-
-pub(super) fn decode_surface_prop_elements(
-    page: &PageDocSession,
-    block_id: &str,
-    value: Option<&SessionReadValue>,
-    props: &mut BTreeMap<String, JsonValue>,
-) -> DocResult<(BlockContent, Option<CachedSurfaceElements>, bool)> {
-    let (mut elements, mut surface, mut trimmed_elements) = (Vec::new(), None, false);
-    if let Some(SessionReadValue::Map(outer_id)) = value {
-        let session = page.inner();
-        let outer = session.read_map(&TypeTarget::Identity(outer_id.clone()))?;
-        let mut outer_json = serde_json::Map::new();
-        let reader = snapshot_reader(page);
-        for (k, v) in outer {
-            if k == "value"
-                && let SessionReadValue::Map(value_map_id) = v
-            {
-                let entries = session.read_map(&TypeTarget::Identity(value_map_id.clone()))?;
-                let order = page.refresh_surface_element_order(block_id, &entries);
-                let mut by_id: HashMap<_, _> = entries.into_iter().collect();
-                let mut sparse_non_map = serde_json::Map::new();
-                elements = Vec::with_capacity(order.len());
-                for id in &order {
-                    if let Some(el_val) = by_id.remove(id) {
-                        let (el, raw_non_map) = decode_surface_element(&reader, id, &el_val)?;
-                        if let Some(raw_json) = raw_non_map {
-                            sparse_non_map.insert(id.clone(), raw_json);
-                        }
-                        elements.push(el);
-                    }
-                }
-                elements.sort_by(|a, b| a.index.cmp(&b.index));
-                if !sparse_non_map.is_empty() {
-                    outer_json.insert(k, JsonValue::Object(sparse_non_map));
-                }
-                trimmed_elements = true;
-                surface = Some(CachedSurfaceElements {
-                    value_map_id,
-                    order,
-                });
-            } else {
-                outer_json.insert(k, page.export_y_value(&v)?);
-            }
-        }
-        if !trimmed_elements || !outer_json.is_empty() {
-            props.insert("prop:elements".to_owned(), JsonValue::Object(outer_json));
-        }
-    } else if let Some(other) = value {
-        props.insert("prop:elements".to_owned(), page.export_y_value(other)?);
-    }
-    let content = BlockContent::Surface {
-        element_count: elements.len(),
-        elements,
-    };
-    Ok((content, surface, trimmed_elements))
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value as JsonValue, json};
     use y_octo::{
         Any, SessionChangedType, SessionCommit, SessionOriginKind, SessionTxOrigin, SessionValue,
         TextAttributes, TypeIdentity, TypePath, TypeTarget,
