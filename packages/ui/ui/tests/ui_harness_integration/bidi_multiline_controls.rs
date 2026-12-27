@@ -1058,6 +1058,106 @@ mod headless_controls {
         );
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn rtl_truncate_keeps_leading_digits() {
+        const INTER: &[u8] =
+            include_bytes!("../../../tokens/fonts/inter/Inter-VariableFont_slnt,wght.ttf");
+        const ARABIC: &[u8] =
+            include_bytes!("../../../tokens/fonts/noto/NotoSansArabic-Regular.ttf");
+
+        let cases = ["1 مستند", "3 مستندات", "3 اسناد"];
+        let wide_slots: Rc<RefCell<Vec<ui::TextLayout>>> = Rc::new(RefCell::new(Vec::new()));
+        let narrow_slot: Rc<RefCell<Option<ui::TextLayout>>> = Rc::new(RefCell::new(None));
+        let wide_out = wide_slots.clone();
+        let narrow_out = narrow_slot.clone();
+
+        struct RtlTruncateView {
+            cases: [&'static str; 3],
+            wide_slots: Rc<RefCell<Vec<ui::TextLayout>>>,
+            narrow_slot: Rc<RefCell<Option<ui::TextLayout>>>,
+        }
+
+        impl Render for RtlTruncateView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let mut wide = self.wide_slots.borrow_mut();
+                wide.clear();
+                let mut col = div()
+                    .w(px(240.0))
+                    .font_family("Inter")
+                    .text_size(px(11.0))
+                    .flex()
+                    .flex_col();
+                for text in self.cases {
+                    let el = StyledText::new(text).text_direction(BaseDirection::Rtl);
+                    wide.push(el.layout().clone());
+                    col = col.child(div().w_full().truncate().child(el));
+                }
+                let narrow_el = StyledText::new("3 مستندات").text_direction(BaseDirection::Rtl);
+                *self.narrow_slot.borrow_mut() = Some(narrow_el.layout().clone());
+                col.child(div().w(px(28.0)).truncate().child(narrow_el))
+            }
+        }
+
+        let platform = HeadlessPlatform::new(260, 120, 1.0);
+        Application::with_platform(platform).run(move |cx| {
+            cx.text_system()
+                .add_fonts(vec![Cow::Borrowed(INTER), Cow::Borrowed(ARABIC)])
+                .expect("load bundled fonts");
+            let handle = cx
+                .open_window(WindowOptions::default(), |window, cx| {
+                    window.set_root_layout_direction(ui::Direction::Rtl);
+                    cx.new(|_| RtlTruncateView {
+                        cases,
+                        wide_slots: wide_out,
+                        narrow_slot: narrow_out,
+                    })
+                })
+                .expect("open headless window");
+            let any: AnyWindowHandle = handle.into();
+            cx.update_window(any, |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })
+            .expect("draw rtl truncate view");
+            cx.quit();
+        });
+
+        let wide = wide_slots.borrow();
+        assert_eq!(wide.len(), cases.len());
+        for (expected, layout) in cases.iter().zip(wide.iter()) {
+            assert_eq!(
+                layout.text(),
+                *expected,
+                "{expected:?} must not truncate inside 240px width"
+            );
+            let bounds = layout.bounds();
+            let digit_pos = layout.position_for_index(0).expect("leading digit pos");
+            let arabic_pos = layout.position_for_index(2).expect("arabic start pos");
+            assert!(
+                digit_pos.x >= arabic_pos.x && digit_pos.x <= bounds.right() + px(1.0),
+                "{expected:?}: leading digit ({digit_pos:?}) must sit at the right of Arabic ({arabic_pos:?})"
+            );
+        }
+
+        let narrow = narrow_slot
+            .borrow()
+            .clone()
+            .expect("narrow truncate layout");
+        let truncated = narrow.text();
+        assert!(
+            truncated.starts_with('3') && truncated.ends_with('…'),
+            "narrow RTL truncation must keep leading digit and append ellipsis, got {truncated:?}"
+        );
+        assert!(
+            narrow.position_for_index(0).is_some(),
+            "narrow truncated RTL layout must retain leading digit position"
+        );
+    }
+
     #[test]
     fn end_truncation_skips_long_whitespace_runs_with_constant_candidate_shapes() {
         use std::sync::atomic::{AtomicUsize, Ordering};

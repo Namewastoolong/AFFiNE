@@ -978,7 +978,9 @@ impl CosmicTextSystemState {
             &mut self.scratch,
             f32::from(font_size),
             None, // We do our own wrapping
-            cosmic_text::Wrap::None,
+            // `Wrap::None` drops a leading LTR span in RTL lines in cosmic-text 0.19.0.
+            // `Wrap::Word` with no width limit keeps a single line without wrapping.
+            cosmic_text::Wrap::Word,
             Ellipsize::None,
             None,
             &mut layout_lines,
@@ -1097,9 +1099,15 @@ impl CosmicTextSystemState {
             }
         }
 
-        if rtl && advance_shift != 0.0 {
-            for glyph in runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-                glyph.position.x += crate::px(advance_shift);
+        // Cosmic emits RTL glyphs from right to left. Reverse into visual left-to-right order
+        // so zero-width glyphs stay before the visible glyph that shares their x coordinate.
+        if rtl {
+            runs.reverse();
+            for run in &mut runs {
+                run.glyphs.reverse();
+                for glyph in &mut run.glyphs {
+                    glyph.position.x += crate::px(advance_shift);
+                }
             }
         }
         if let Some((sink, missing_glyphs)) = self.missing_glyph_sink.as_ref().zip(missing_glyphs) {

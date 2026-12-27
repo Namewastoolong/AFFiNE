@@ -7,6 +7,7 @@ use ui::{
 };
 
 const INTER: &[u8] = include_bytes!("../../tokens/fonts/inter/Inter-VariableFont_slnt,wght.ttf");
+const ARABIC: &[u8] = include_bytes!("../../tokens/fonts/noto/NotoSansArabic-Regular.ttf");
 const HEBREW: &[u8] = include_bytes!("../../tokens/fonts/noto/NotoSansHebrew-Regular.ttf");
 const MONO: &[u8] = include_bytes!("../../tokens/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf");
 const MASK: [u8; 6] = [17, 93, 255, 0, 127, 42];
@@ -362,6 +363,98 @@ fn subpixel_bitmap_mask_matches_padded_alpha_bytes() {
         let (actual_size, actual) = system.rasterize_glyph(&params, bounds).unwrap();
         assert_eq!(actual_size, bounds.size);
         assert_eq!(actual, expected, "{width} by {height}");
+    }
+}
+
+#[test]
+fn rtl_leading_digits_and_bidi_isolate_preserve_glyphs_and_visual_order() {
+    let system = CosmicTextSystem::new_without_system_fonts("Inter");
+    system
+        .add_fonts(vec![Cow::Borrowed(INTER), Cow::Borrowed(ARABIC)])
+        .unwrap();
+    let font_id = system.font_id(&font("Inter")).unwrap();
+    let layout_rtl = |text: &str, size_px: f32| {
+        system.layout_line_with_direction(
+            text,
+            px(size_px),
+            &[FontRun {
+                len: text.len(),
+                font_id,
+            }],
+            BaseDirection::Rtl,
+        )
+    };
+
+    // Leading European digits in RTL lines must stay present at the right edge
+    // and never disappear when laid out with CosmicTextSystem.
+    for (text, size_px) in [("1 مستند", 11.0), ("3 مستندات", 11.0), ("3 اسناد", 11.0)]
+    {
+        let layout = layout_rtl(text, size_px);
+        let all: Vec<_> = glyphs(&layout).collect();
+        let digit = all
+            .iter()
+            .find(|(_, _, g)| g.index == 0)
+            .unwrap_or_else(|| panic!("missing leading digit glyph for {text:?}"));
+        assert_ne!(digit.2.id.0, 0, "leading digit must resolve for {text:?}");
+        let max_other_x = all
+            .iter()
+            .filter(|(_, _, g)| g.index > 0)
+            .map(|(_, _, g)| f32::from(g.position.x))
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            f32::from(digit.2.position.x) > max_other_x,
+            "{text:?}: leading digit x ({:?}) must sit right of Arabic ({max_other_x})",
+            digit.2.position.x
+        );
+        for pair in all.windows(2) {
+            assert!(
+                pair[1].2.position.x >= pair[0].2.position.x,
+                "{text:?}: glyphs must be ordered left-to-right: {:?} -> {:?}",
+                pair[0].2,
+                pair[1].2
+            );
+        }
+        // Wrapping at a wide budget must keep the leading digit and non-overlapping x positions.
+        let rows = layout.compute_bidi_wrapped_rows(text, px(240.0), None);
+        assert_eq!(rows.len(), 1, "{text:?} must fit on one row");
+        assert!(
+            glyphs(&rows[0].layout).any(|(_, _, g)| g.index == 0),
+            "{text:?}: wrapped row must keep leading digit"
+        );
+    }
+
+    // Isolated RTL values (`FSI`..`PDI`) must keep zero-width controls before the
+    // visible glyph at the same x so wrapped bidi rows do not overlap at the left edge.
+    for text in [
+        "\u{2068}Offline\u{2069}",
+        "\u{2068}دون اتصال\u{2069}",
+        "ا\u{2068}b\u{2069}ت",
+    ] {
+        let layout = layout_rtl(text, 12.0);
+        let rows = layout.compute_bidi_wrapped_rows(text, px(240.0), None);
+        assert_eq!(rows.len(), 1, "{text:?} must fit on one row");
+        let visible_xs: Vec<(usize, f32)> = glyphs(&rows[0].layout)
+            .filter(|(_, _, g)| {
+                text[g.index..].chars().next().is_some_and(|ch| {
+                    !matches!(ch, '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
+                })
+            })
+            .map(|(_, _, g)| (g.index, f32::from(g.position.x)))
+            .collect();
+        assert!(
+            visible_xs.len() >= 3,
+            "{text:?}: expected visible glyphs, got {visible_xs:?}"
+        );
+        for pair in visible_xs.windows(2) {
+            if pair[0].0 != pair[1].0 {
+                assert!(
+                    pair[1].1 > pair[0].1 + 0.5,
+                    "{text:?}: adjacent visible clusters overlapped: {:?} vs {:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
     }
 }
 
