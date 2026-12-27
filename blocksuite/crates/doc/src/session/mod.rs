@@ -656,11 +656,11 @@ impl PageDocSession {
         let raw_was_dirty = self.registration_order.borrow().raw_mutation;
         self.sync_raw_registration();
         self.ensure_surface_order_baselines(raw_was_dirty);
-        let use_v1_order = self.registration_order.borrow().v1_order.has_pending()
-            || v1_order::has_map_or_key(bytes)?;
-        let apply_res = if use_v1_order {
+        let has_pending = self.registration_order.borrow().v1_order.has_pending();
+        let scanned = v1_order::scan_for_remote_apply(bytes, has_pending)?;
+        let use_v1_order = scanned.is_some();
+        let apply_res = if let Some(headers) = scanned {
             let pre_state = StateVector::decode_v1(self.session.encode_state_vector_v1()?)?;
-            let headers = v1_order::scan_update(bytes)?;
             let res = self.session.apply_update_v1(bytes);
             if let Ok(post_sv) = self.session.encode_state_vector_v1()
                 && let Ok(post_state) = StateVector::decode_v1(&post_sv)

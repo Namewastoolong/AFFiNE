@@ -1332,12 +1332,12 @@ mod tests {
         })?;
         let m2 = writer.encode_diff_v1(&sv2)?;
 
-        assert!(!v1_order::has_map_or_key(&t0)?);
-        assert!(!v1_order::has_map_or_key(&t1)?);
-        assert!(v1_order::has_map_or_key(&m2)?);
+        assert!(v1_order::scan_for_remote_apply(&t0, false)?.is_none());
+        assert!(v1_order::scan_for_remote_apply(&t1, false)?.is_none());
+        assert!(v1_order::scan_for_remote_apply(&m2, false)?.is_some());
         for corrupt in [b"".as_slice(), b"\xff\xff\xff", b"\x01\x01\x01\x00\x1f"] {
             assert_eq!(
-                v1_order::has_map_or_key(corrupt).is_err(),
+                v1_order::scan_for_remote_apply(corrupt, false).is_err(),
                 v1_order::scan_update(corrupt).is_err()
             );
         }
