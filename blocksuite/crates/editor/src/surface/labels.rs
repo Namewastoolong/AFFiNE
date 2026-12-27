@@ -283,15 +283,23 @@ pub(crate) fn normalize_group_title(title: &str) -> String {
     out
 }
 
+fn is_normalized_group_title(title: &str) -> bool {
+    title == title.trim() && !title.contains(['\r', '\n'])
+}
+
 /// Measure screen-space `(untruncated_width_with_padding, line_height)` for a group title at
 /// `12 px` Inter `400` (`gfx/group/src/renderer/utils.ts:18-35`). Returns `None` for empty titles.
+/// Callers must pass a title normalized once via [`normalize_group_title`].
 pub(crate) fn measure_group_title_metrics(
-    title: &str,
+    normalized_title: &str,
     theme: PlaygroundTheme,
     window: &ui::Window,
 ) -> Option<(f32, f32)> {
-    let normalized = normalize_group_title(title);
-    if normalized.is_empty() {
+    debug_assert!(
+        is_normalized_group_title(normalized_title),
+        "measure_group_title_metrics expects input normalized via normalize_group_title"
+    );
+    if normalized_title.is_empty() {
         return None;
     }
     let style = InlineStyle::new(
@@ -300,7 +308,8 @@ pub(crate) fn measure_group_title_metrics(
         400.0,
         group_title_color(theme),
     );
-    let shaped = crate::block_flow::truncate_to_width(window, &normalized, &style, f32::INFINITY);
+    let shaped =
+        crate::block_flow::truncate_to_width(window, normalized_title, &style, f32::INFINITY);
     let screen_w = f32::from(shaped.width()) + GROUP_TITLE_PADDING_X * 2.0;
     let screen_h = group_title_line_height(window);
     Some((screen_w, screen_h))
@@ -332,10 +341,11 @@ pub(crate) struct GroupTitleLayout {
 }
 
 /// Shape a zoom-invariant single-line group title reusing cached `(untruncated_screen_w, screen_h)`
-/// from `GroupTitleMeta` (`12 px` Inter `400`, `--affine-blue`, `4 px / zoom` above top edge,
-/// single-line ellipsis when wider than `group_rect.w * zoom`).
+/// and normalized text from `GroupTitleMeta` (`12 px` Inter `400`, `--affine-blue`, `4 px / zoom`
+/// above top edge, single-line ellipsis when wider than `group_rect.w * zoom`).
+/// Callers must pass a title normalized once via [`normalize_group_title`].
 pub(crate) fn layout_group_title(
-    title: &str,
+    normalized_title: &str,
     group_rect: WorldRect,
     untruncated_screen_w: f32,
     screen_h: f32,
@@ -343,8 +353,11 @@ pub(crate) fn layout_group_title(
     theme: PlaygroundTheme,
     window: &ui::Window,
 ) -> Option<GroupTitleLayout> {
-    let normalized = normalize_group_title(title);
-    if normalized.is_empty() || untruncated_screen_w <= 0.0 || screen_h <= 0.0 {
+    debug_assert!(
+        is_normalized_group_title(normalized_title),
+        "layout_group_title expects input normalized via normalize_group_title"
+    );
+    if normalized_title.is_empty() || untruncated_screen_w <= 0.0 || screen_h <= 0.0 {
         return None;
     }
     let zoom = zoom.max(0.1);
@@ -355,14 +368,17 @@ pub(crate) fn layout_group_title(
         group_title_color(theme),
     );
     let max_screen_w = (group_rect.w * zoom).max(0.0);
+    let truncated;
     let display = if untruncated_screen_w > max_screen_w {
         let inner_w = (max_screen_w - GROUP_TITLE_PADDING_X * 2.0).max(0.0);
-        crate::block_flow::truncate_to_width(window, &normalized, &style, inner_w).text
+        truncated =
+            crate::block_flow::truncate_to_width(window, normalized_title, &style, inner_w).text;
+        truncated.as_ref()
     } else {
-        normalized.into()
+        normalized_title
     };
     let inline = layout_inline(
-        &display,
+        display,
         &style,
         max_screen_w.max(1.0),
         screen_h,
@@ -569,11 +585,13 @@ mod tests {
                     );
                 }
                 let wide = WorldRect::new(40.0, 120.0, 480.0, 80.0);
+                let nl_title = super::normalize_group_title("  A\nB\r\n\nC  ");
+                assert_eq!(nl_title, "A B C");
                 let (nl_w, nl_h) =
-                    super::measure_group_title_metrics("A\nB", PlaygroundTheme::Light, window)
+                    super::measure_group_title_metrics(&nl_title, PlaygroundTheme::Light, window)
                         .expect("newline metrics");
                 let nl_layout = super::layout_group_title(
-                    "A\nB",
+                    &nl_title,
                     wide,
                     nl_w,
                     nl_h,
@@ -586,10 +604,25 @@ mod tests {
                     nl_layout.inline.line_count, 1,
                     "hard newline in wide group title must collapse to a single line"
                 );
+                let blank = super::normalize_group_title("  \r\n  ");
+                assert!(blank.is_empty());
                 assert!(
-                    super::measure_group_title_metrics("   ", PlaygroundTheme::Light, window)
+                    super::measure_group_title_metrics(&blank, PlaygroundTheme::Light, window)
                         .is_none(),
                     "blank title must produce None"
+                );
+                assert!(
+                    super::layout_group_title(
+                        &blank,
+                        wide,
+                        nl_w,
+                        nl_h,
+                        1.0,
+                        PlaygroundTheme::Light,
+                        window,
+                    )
+                    .is_none(),
+                    "blank title must skip layout"
                 );
             })
             .unwrap();

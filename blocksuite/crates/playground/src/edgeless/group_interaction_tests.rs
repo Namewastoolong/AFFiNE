@@ -180,6 +180,32 @@ fn group_title_zoom_invariance_truncation_visibility_and_toolbar_avoidance() {
                     901,
                 )
                 .unwrap();
+                page.add_surface_element(
+                    "surf",
+                    "shape-multiline",
+                    "z3",
+                    SurfaceElementSpec::Shape {
+                        shape_type: "rect".into(),
+                        xywh: "[640,320,260,72]".into(),
+                        seed: 93,
+                        filled: true,
+                        text: Some("Multi".into()),
+                    },
+                    902,
+                )
+                .unwrap();
+                page.add_surface_element(
+                    "surf",
+                    "group-multiline",
+                    "z4",
+                    SurfaceElementSpec::Group {
+                        seed: 94,
+                        title: "  Alpha\nBeta\r\n\nGamma  ".into(),
+                        children: vec!["shape-multiline".into()],
+                    },
+                    903,
+                )
+                .unwrap();
             });
         })
     })
@@ -216,6 +242,14 @@ fn group_title_zoom_invariance_truncation_visibility_and_toolbar_avoidance() {
                         pill.w,
                         rect.w
                     );
+                    if (zoom - 1.0).abs() < 1e-3 {
+                        assert!(
+                            (pill.w - rect.w).abs() < 0.01,
+                            "{tag}: long narrow group title must clamp exactly to group width {} at 1x, got {}",
+                            rect.w,
+                            pill.w
+                        );
+                    }
                     let gap = rect.y - pill.bottom();
                     assert!(
                         (gap - 4.0 / zoom).abs() < 0.05,
@@ -275,6 +309,52 @@ fn group_title_zoom_invariance_truncation_visibility_and_toolbar_avoidance() {
         })
         .unwrap();
     }
+
+    // After initial fit and returning to exact 1x camera, a multiline group title with `\n` /
+    // `\r\n\n` must normalize once and keep single-line height (`baseline_screen_h`) at `4 px`
+    // above the group top edge without overflowing its wide group width.
+    let expected_single_line_h = baseline_screen_h.expect("baseline single-line title height");
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            let vp = w.viewport_size();
+            v.set_edgeless_camera(
+                770.0 - f32::from(vp.width) * 0.5,
+                356.0 - f32::from(vp.height) * 0.5,
+                1.0,
+                cx,
+            );
+            v.edgeless_set_selection(["group-multiline".into()], cx);
+        })
+    })
+    .unwrap();
+    frame(&app, win, &hw);
+    app.update(|cx| {
+        win.update(cx, |v, _, _| {
+            let group = v.edgeless.authoring.single_selected().unwrap();
+            assert_eq!(group.id, "group-multiline");
+            let pill = group
+                .title_pill_rect
+                .expect("multiline group must have title_pill_rect");
+            assert!(
+                (pill.h - expected_single_line_h).abs() < 0.5,
+                "multiline group title must stay single-line at 1x (got {}, expected {})",
+                pill.h,
+                expected_single_line_h
+            );
+            assert!(
+                pill.w < group.rect.w,
+                "normalized multiline title width {} must fit inside wide group {}",
+                pill.w,
+                group.rect.w
+            );
+            let gap = group.rect.y - pill.bottom();
+            assert!(
+                (gap - 4.0).abs() < 0.05,
+                "multiline group title 1x gap {gap} != 4.0"
+            );
+        })
+    })
+    .unwrap();
 
     // Idle hides the title; selecting a child shows it (`element-renderer.ts:34-40`).
     let title_box = app
@@ -354,7 +434,7 @@ fn group_title_zoom_invariance_truncation_visibility_and_toolbar_avoidance() {
                     "group-narrow",
                     "lockedBySelf",
                     SessionValue::Any(Any::True),
-                    902,
+                    904,
                 )
                 .unwrap();
             });

@@ -1147,9 +1147,19 @@ mod tests {
                 std::fs::write(out.join(filename), &png_bytes).unwrap();
             }
         }
+    }
 
-        // Area-capped static shapes (`1920x1080`, `1080x1920`, `2850x860`, `860x2850` @ 2x,
-        // `max_edge=4096`, `pad=0` and `pad=32`) must converge in <= 3 passes with zero clipping.
+    /// Area-capped static shapes (`1920x1080`, `1080x1920`, `2850x860`, `860x2850` @ 2x,
+    /// `max_edge=4096`, `pad=0` and `pad=32`) must converge in <= 3 passes with zero clipping.
+    #[test]
+    fn edgeless_rasterize_area_capped_static_shapes_converge_within_three_passes() {
+        use std::{cell::RefCell, rc::Rc};
+
+        use blocksuite_playground_doc::{schema::SurfaceElementSpec, session::PageDocSession};
+        use ui::AppContext as _;
+
+        use crate::PlaygroundOptions;
+
         let platform = ui::HeadlessPlatform::new(800, 600, 2.0);
         let handle_cell: Rc<RefCell<Option<ui::WindowHandle<PlaygroundView>>>> =
             Rc::new(RefCell::new(None));

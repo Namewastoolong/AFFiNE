@@ -34,6 +34,7 @@ pub(super) fn empty_painted_items() -> Rc<[SpatialItemInfo]> {
 pub(super) struct GroupTitleMeta {
     pub(super) slot: usize,
     pub(super) id: String,
+    /// Single-source title normalized once via [`crate::surface::normalize_group_title`].
     pub(super) title: String,
     pub(super) untruncated_screen_w: f32,
     pub(super) screen_h: f32,
