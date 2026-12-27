@@ -548,7 +548,7 @@ impl PageDocSession {
     }
 
     /// Rotate this session's client ID via CSPRNG if an applied update reused the active
-    /// client ID. Keeps `revision`, registration order, and [`SnapshotReadCache`] intact
+    /// client ID. Keeps `revision`, registration order, and `SnapshotReadCache` intact
     /// because changing the client ID only affects future local writes.
     pub fn rotate_client_id_if_required(&mut self) -> DocResult<bool> {
         if !self.session.client_required() {

@@ -220,7 +220,7 @@ impl PageDocSession {
     }
 
     /// Read the plain title of the lexicographically first `affine:page` block.
-    /// Uses [`SnapshotReadCache`] in `O(1)` when already warm outside a transaction,
+    /// Uses `SnapshotReadCache` in `O(1)` when already warm outside a transaction,
     /// and reads directly from `y-octo` without populating the cache when cold.
     pub fn read_page_title(&self) -> DocResult<Option<String>> {
         if self.tx_depth() == 0 {

@@ -1,6 +1,6 @@
 //! Typed, deterministic read snapshot of a page document's `blocks` tree.
 //!
-//! [`PageDocSession::read_page_snapshot`] walks the `blocks` root `Y.Map` from the
+//! [`crate::session::PageDocSession::read_page_snapshot`] walks the `blocks` root `Y.Map` from the
 //! `affine:page` root through every `sys:children` array and returns ordered
 //! [`BlockNode`]s. Each node carries a typed [`BlockContent`] for rendering plus the
 //! normalized JSON of every `prop:*` entry, so no property is dropped on the way.

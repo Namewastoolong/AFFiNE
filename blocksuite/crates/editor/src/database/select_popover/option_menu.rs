@@ -671,6 +671,16 @@ fn option_menu_color_row_visible_at(
         && swatch_y + OPTION_MENU_SWATCH_SIZE <= list_bottom
 }
 
+fn option_menu_has_visible_color_rows(
+    list_top: f32,
+    list_bottom: f32,
+    scale: f32,
+    scroll_y: f32,
+) -> bool {
+    (0..OPTION_MENU_COLORS.len())
+        .any(|i| option_menu_color_row_visible_at(list_top, list_bottom, scale, i, scroll_y))
+}
+
 /// Only snap when `raw_scroll_y` would leave zero complete clickable color rows in view (which can
 /// happen both in `<54 px` color bands and at fractional HiDPI scales when `visible_list_h >= 54`);
 /// keep `raw_scroll_y` untouched whenever at least one complete color row is already visible.
@@ -681,9 +691,7 @@ fn resolve_option_menu_scroll_y(
     raw_scroll_y: f32,
     max_scroll: f32,
 ) -> f32 {
-    if !(0..OPTION_MENU_COLORS.len())
-        .any(|i| option_menu_color_row_visible_at(list_top, list_bottom, scale, i, raw_scroll_y))
-    {
+    if !option_menu_has_visible_color_rows(list_top, list_bottom, scale, raw_scroll_y) {
         let snapped_row = (raw_scroll_y / OPTION_MENU_ROW_STRIDE)
             .round()
             .clamp(0.0, (OPTION_MENU_COLORS.len().saturating_sub(1)) as f32);
@@ -721,15 +729,81 @@ mod tests {
             let resolved =
                 resolve_option_menu_scroll_y(list_top, list_bottom, scale, raw, max_scroll);
             assert!(
-                (0..OPTION_MENU_COLORS.len()).any(|i| option_menu_color_row_visible_at(
-                    list_top,
-                    list_bottom,
-                    scale,
-                    i,
-                    resolved
-                )),
+                option_menu_has_visible_color_rows(list_top, list_bottom, scale, resolved),
                 "scale={scale} raw={raw} resolved={resolved} left 0 visible color rows"
             );
+        }
+    }
+
+    #[test]
+    fn fractional_scale_counterexamples_keep_visible_color_row_with_and_without_delete() {
+        let total_list_h = OPTION_MENU_COLORS.len() as f32 * OPTION_MENU_ROW_H
+            + (OPTION_MENU_COLORS.len().saturating_sub(1)) as f32 * OPTION_MENU_ROW_GAP;
+        let base_header = OPTION_MENU_PAD
+            + OPTION_MENU_INPUT_H
+            + OPTION_MENU_DIV_MARGIN * 2.0
+            + OPTION_MENU_DIV_H;
+        let delete_band = OPTION_MENU_ROW_GAP + OPTION_MENU_ROW_H;
+
+        // Fractional-scale counterexample: scale=1.1, pop_top=8.0, pop_h=175.0/1.1 - 16.0, raw=5.0.
+        let scale_11 = 1.1_f32;
+        let pop_top_11 = 8.0_f32;
+        let pop_h_11 = 175.0 / scale_11 - 16.0;
+        let list_top_11 = pop_top_11 + base_header + delete_band;
+        let list_bottom_11 = pop_top_11 + pop_h_11 - OPTION_MENU_PAD;
+        let visible_11 = list_bottom_11 - list_top_11;
+        let max_scroll_11 = (total_list_h - visible_11).max(0.0);
+        assert!(max_scroll_11 > 0.0);
+        assert!(
+            !option_menu_has_visible_color_rows(list_top_11, list_bottom_11, scale_11, 5.0),
+            "raw=5.0 at scale=1.1 must exercise the empty-band snap path"
+        );
+        for raw in [0.0_f32, 5.0, 5.5, 16.0, 39.0, max_scroll_11] {
+            let resolved = resolve_option_menu_scroll_y(
+                list_top_11,
+                list_bottom_11,
+                scale_11,
+                raw,
+                max_scroll_11,
+            );
+            assert!(
+                option_menu_has_visible_color_rows(list_top_11, list_bottom_11, scale_11, resolved),
+                "scale=1.1 raw={raw} resolved={resolved} left 0 visible color rows"
+            );
+        }
+
+        // scale=1.3 with max_scroll > 0 across Delete shown/hidden geometries.
+        let scale_13 = 1.3_f32;
+        for has_delete in [true, false] {
+            let header_h = base_header + if has_delete { delete_band } else { 0.0 };
+            for pop_top in [5.0_f32, 8.0, 12.3] {
+                for extra_h in [0.0_f32, 24.0, 60.0] {
+                    let visible_h = OPTION_MENU_ROW_H + extra_h;
+                    let list_top = pop_top + header_h;
+                    let list_bottom = list_top + visible_h;
+                    let max_scroll = (total_list_h - visible_h).max(0.0);
+                    assert!(max_scroll > 0.0);
+                    for step in 0..=20 {
+                        let raw = max_scroll * (step as f32 / 20.0);
+                        let resolved = resolve_option_menu_scroll_y(
+                            list_top,
+                            list_bottom,
+                            scale_13,
+                            raw,
+                            max_scroll,
+                        );
+                        assert!(
+                            option_menu_has_visible_color_rows(
+                                list_top,
+                                list_bottom,
+                                scale_13,
+                                resolved
+                            ),
+                            "scale=1.3 has_delete={has_delete} pop_top={pop_top} visible_h={visible_h} raw={raw} resolved={resolved} left 0 visible color rows"
+                        );
+                    }
+                }
+            }
         }
     }
 

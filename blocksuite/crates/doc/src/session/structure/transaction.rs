@@ -245,7 +245,7 @@ impl PageDocSession {
     }
 
     /// Add a block of any flavour from explicit `prop:*` entries, for flavours without a
-    /// typed [`BlockSpec`]. `sys:id`, `sys:flavour`, `sys:version` and an empty
+    /// typed [`crate::schema::BlockSpec`]. `sys:id`, `sys:flavour`, `sys:version` and an empty
     /// `sys:children` are written alongside `props`; parent handling matches [`Self::add_block`].
     pub fn add_raw_block(
         &mut self,

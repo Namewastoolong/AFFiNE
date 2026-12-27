@@ -9,7 +9,7 @@ use super::{edgeless_controls::playground_theme, edgeless_preview::preview_stage
 use crate::DesktopPalette;
 
 // `DefaultTheme.StrokeColorShortMap` v2 medium palette tokens from `@blocksuite/affine-model` (`0.27.5`),
-// matching `blocksuite/crates/editor/src/surface/mindmap.rs` and `mindmap/style.ts`.
+// matching `blocksuite/crates/editor/src/surface/mindmap/mod.rs` and `mindmap/style.ts`.
 const PURPLE: &str = "--affine-v2-edgeless-palette-medium-purpleMedium";
 const MAGENTA: &str = "--affine-v2-edgeless-palette-medium-magentaMedium";
 const ORANGE: &str = "--affine-v2-edgeless-palette-medium-orangeMedium";
