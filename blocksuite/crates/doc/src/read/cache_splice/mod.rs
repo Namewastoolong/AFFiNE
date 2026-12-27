@@ -40,6 +40,17 @@ pub(super) enum AssembledUpdate {
     RebuildRefreshingParent(String),
 }
 
+fn reserve_block_children(children: &mut Vec<BlockNode>, additional: usize) {
+    const LARGE_CHILD_LIST: usize = 1024;
+    const GROWTH_DIVISOR: usize = 32;
+
+    let len = children.len();
+    if len >= LARGE_CHILD_LIST && additional > children.capacity() - len {
+        // Leave room for later edits. Grow in proportion to the list size.
+        children.reserve_exact(additional.max(len / GROWTH_DIVISOR));
+    }
+}
+
 impl NodePath {
     fn depth(&self) -> usize {
         match self {
@@ -623,6 +634,7 @@ fn try_splice_split(
     let Some(parent) = resolve_node_mut(snap, &parent_path) else {
         return false;
     };
+    reserve_block_children(&mut parent.children, 1);
     parent.children.insert(slot + 1, new_node);
     assembled_paths.insert(new_id.to_owned(), parent_path.child(slot + 1));
     shift_trailing_sibling_paths(

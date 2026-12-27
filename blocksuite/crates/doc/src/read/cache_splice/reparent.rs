@@ -384,10 +384,13 @@ impl SnapshotReadCache {
 
         let (old_tail, new_tail) = if indent {
             let moved = outer.children.remove(old_slot);
-            outer.children[inner_slot].children.push(moved);
+            let children = &mut outer.children[inner_slot].children;
+            super::reserve_block_children(children, 1);
+            children.push(moved);
             (&outer.children[old_slot..], &[][..])
         } else {
             let moved = outer.children[inner_slot].children.remove(old_slot);
+            super::reserve_block_children(&mut outer.children, 1);
             outer.children.insert(new_slot, moved);
             (&[][..], &outer.children[new_slot + 1..])
         };

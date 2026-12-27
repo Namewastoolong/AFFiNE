@@ -24,7 +24,7 @@ use crate::{
 use super::{
     DirectTopologyHint,
     batch::{is_body_content, under_collapsed_heading},
-    is_numbered_list, shift_trailing_sibling_paths,
+    is_numbered_list, reserve_block_children, shift_trailing_sibling_paths,
 };
 
 /// Accept only the changes of one direct insert: the new entries of the blocks map, one change
@@ -494,6 +494,7 @@ impl SnapshotReadCache {
         let inserted_summary = SubtreeSummary::of_slice(&nodes);
         let first = if *before { slot } else { slot + 1 };
         let end = first + nodes.len();
+        reserve_block_children(&mut parent.children, nodes.len());
         parent.children.splice(first..first, nodes);
         parent_leaf
             .children
@@ -706,6 +707,87 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn large_child_list_keeps_capacity_through_repeated_inserts_and_history() -> DocResult {
+        const COUNT: usize = 9_998;
+        let middle = format!("p{}", COUNT / 2);
+        for anchor in ["p0", middle.as_str(), "p-last"] {
+            let mut page = load(COUNT, |_| Ok(()))?;
+            let slot = slot_of(&page, anchor)?;
+            let cold = page.read_page_snapshot_arc()?;
+            assert!(cold.ensure_indexed());
+            let children = &cold.block("note").unwrap().children;
+            let len = children.len();
+            assert_eq!(len, 10_000);
+            assert_eq!(children.capacity(), len);
+            let ptr = Arc::as_ptr(&cold);
+            drop(cold);
+
+            for step in 0..3 {
+                let batch = leaves(&format!("batch-{step}"), 50);
+                paste(&mut page, anchor, slot, 0, 0, "", &batch, 10 + step)?;
+                page.stop_capturing()?;
+                let hot = page.read_page_snapshot_arc()?;
+                assert_eq!(Arc::as_ptr(&hot), ptr);
+                let children = &hot.block("note").unwrap().children;
+                assert_eq!(children.len(), len + 50 * (step as usize + 1));
+                assert_eq!(children.capacity(), len + len / 32);
+            }
+            assert_eq!(hits(&page), 3);
+            assert!(page.undo()?.is_some());
+            let undone = cold_parity(&page, "undo batch")?;
+            assert_eq!(undone.block("note").unwrap().children.len(), len + 100);
+            drop(undone);
+            assert!(page.redo()?.is_some());
+            let redone = cold_parity(&page, "redo batch")?;
+            assert_eq!(Arc::as_ptr(&redone), ptr);
+            assert_eq!(
+                redone.block("note").unwrap().children.capacity(),
+                len + len / 32
+            );
+            let exported = page.export_doc_json()?;
+            for node in redone.root.iter().flat_map(|root| root.walk()) {
+                let fields = &exported["blocks"][&node.id];
+                assert_eq!(fields["sys:id"], node.id);
+                assert_eq!(fields["sys:flavour"], node.flavour);
+                assert_eq!(fields["sys:version"].as_i64(), node.version);
+                let ids: Vec<_> = node.children.iter().map(|child| &child.id).collect();
+                assert_eq!(fields["sys:children"], serde_json::json!(ids));
+                let props: serde_json::Map<_, _> = fields
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(key, _)| key.starts_with("prop:"))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                let materialized: serde_json::Map<_, _> =
+                    redone.materialized_props(node).into_iter().collect();
+                assert_eq!(materialized, props, "{}", node.id);
+            }
+        }
+
+        let mut page = load(COUNT, |_| Ok(()))?;
+        let cold = page.read_page_snapshot_arc()?;
+        let ptr = Arc::as_ptr(&cold);
+        drop(cold);
+        let mut anchor = middle;
+        for step in 0..10 {
+            let tail = format!("split-{step}");
+            assert!(
+                page.split_text_block(&anchor, &tail, 0, para(""), 20 + step)?
+                    .is_some()
+            );
+            let hot = page.read_page_snapshot_arc()?;
+            assert_eq!(Arc::as_ptr(&hot), ptr);
+            let children = &hot.block("note").unwrap().children;
+            assert_eq!(children.len(), 10_001 + step as usize);
+            assert_eq!(children.capacity(), 10_312);
+            anchor = tail;
+        }
+        cold_parity(&page, "ten splits")?;
         Ok(())
     }
 
