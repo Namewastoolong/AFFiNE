@@ -754,7 +754,6 @@
   "settings.workspace.load_more": "Тағы жүкте",
   "settings.workspace.loading_members": "Қатысушылар жүктелуде...",
   "settings.workspace.loading_summary": "Жұмыс кеңістігінің қатысушылары жүктелуде...",
-  "settings.workspace.local_notice": "Қатысушылар бұлттық жұмыс кеңістіктерінде қолжетімді. Әріптестерді шақыру үшін бұл жұмыс кеңістігін AFFiNE Cloud-қа көшір.",
   "settings.workspace.make_admin": "Әкімші ет",
   "settings.workspace.member": "Қатысушы",
   "settings.workspace.member_count": "Қатысушылар: {count}",

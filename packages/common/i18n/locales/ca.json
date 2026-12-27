@@ -743,7 +743,6 @@
   "settings.workspace.load_more": "Carrega més",
   "settings.workspace.loading_members": "S'estan carregant els membres...",
   "settings.workspace.loading_summary": "S'estan carregant els membres de l'espai de treball...",
-  "settings.workspace.local_notice": "Els membres estan disponibles als espais de treball al núvol. Mou aquest espai de treball a AFFiNE Cloud per convidar col·laboradors.",
   "settings.workspace.make_admin": "Fes administrador",
   "settings.workspace.member": "Membre",
   "settings.workspace.member_count": "{count} membres",

@@ -746,7 +746,6 @@
   "settings.workspace.load_more": "Załaduj więcej",
   "settings.workspace.loading_members": "Wczytywanie członków...",
   "settings.workspace.loading_summary": "Wczytywanie członków obszaru roboczego...",
-  "settings.workspace.local_notice": "Członkowie są dostępni w obszarach roboczych w chmurze. Przenieś ten obszar roboczy do AFFiNE Cloud, aby zapraszać współpracowników.",
   "settings.workspace.make_admin": "Nadaj rolę admina",
   "settings.workspace.member": "Członek",
   "settings.workspace.member_count": "Członkowie: {count}",

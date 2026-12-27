@@ -386,7 +386,6 @@
   "settings.workspace.load_more": "Indlæs flere",
   "settings.workspace.loading_members": "Indlæser medlemmer...",
   "settings.workspace.loading_summary": "Indlæser medlemmer af arbejdsområdet...",
-  "settings.workspace.local_notice": "Medlemmer er tilgængelige i cloud-arbejdsområder. Flyt dette arbejdsområde til AFFiNE Cloud for at invitere samarbejdspartnere.",
   "settings.workspace.make_admin": "Gør til administrator",
   "settings.workspace.member": "Medlem",
   "settings.workspace.member_count": "{count} medlemmer",

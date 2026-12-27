@@ -750,7 +750,6 @@
   "settings.workspace.load_more": "Загрузить больше",
   "settings.workspace.loading_members": "Загрузка участников...",
   "settings.workspace.loading_summary": "Загрузка участников рабочего пространства...",
-  "settings.workspace.local_notice": "Участники доступны в облачных рабочих пространствах. Перенесите это рабочее пространство в AFFiNE Cloud, чтобы приглашать соавторов.",
   "settings.workspace.make_admin": "Сделать админом",
   "settings.workspace.member": "Участник",
   "settings.workspace.member_count": "Участников: {count}",

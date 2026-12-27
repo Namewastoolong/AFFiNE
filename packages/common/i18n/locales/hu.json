@@ -373,7 +373,7 @@
   "settings.cloud.email": "E-mail",
   "settings.cloud.email_link_sent": "Az ellenőrző link elküldve.",
   "settings.cloud.email_section": "E-mail",
-  "settings.cloud.enable_cloud_desc": "Az AFFiNE Sync biztonsági másolatot készít a munkaterületről, minden eszközön elérhetővé teszi, és felkészíti az együttműködésre és a közzétételre.",
+  "settings.cloud.enable_cloud_hint": "Egyes funkciókhoz AFFiNE Sync szükséges. A webes munkaterületek ebben a böngészőben vannak elmentve, és kevés szabad lemezterület esetén automatikusan törlődhetnek. Kapcsold be az AFFiNE Sync szolgáltatást, hogy ez a munkaterület nagyobb biztonságban legyen, és minden eszközön elérhető legyen.",
   "settings.cloud.invites": "Meghívók",
   "settings.cloud.invites_desc": "A meghívóval kapcsolatos üzeneteket e-mailben küldjük el.",
   "settings.cloud.leave": "Kilépés",

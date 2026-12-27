@@ -738,7 +738,6 @@
   "settings.workspace.load_more": "بارگذاری بیشتر",
   "settings.workspace.loading_members": "در حال بارگذاری اعضا...",
   "settings.workspace.loading_summary": "در حال بارگذاری اعضای فضای کاری...",
-  "settings.workspace.local_notice": "اعضا در فضاهای کاری ابری در دسترس هستند. برای دعوت از همکاران، این فضای کاری را به AFFiNE Cloud منتقل کنید.",
   "settings.workspace.make_admin": "تبدیل به مدیر",
   "settings.workspace.member": "عضو",
   "settings.workspace.member_count": "{count} عضو",

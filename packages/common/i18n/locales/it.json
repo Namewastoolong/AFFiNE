@@ -743,7 +743,6 @@
   "settings.workspace.load_more": "Carica altro",
   "settings.workspace.loading_members": "Caricamento dei membri...",
   "settings.workspace.loading_summary": "Caricamento dei membri dello spazio di lavoro...",
-  "settings.workspace.local_notice": "I membri sono disponibili negli spazi di lavoro cloud. Sposta questo spazio di lavoro su AFFiNE Cloud per invitare collaboratori.",
   "settings.workspace.make_admin": "Rendi amministratore",
   "settings.workspace.member": "Membro",
   "settings.workspace.member_count": "{count} membri",

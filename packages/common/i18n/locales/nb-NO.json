@@ -607,7 +607,6 @@
   "settings.workspace.load_more": "Last mer",
   "settings.workspace.loading_members": "Laster inn medlemmer...",
   "settings.workspace.loading_summary": "Laster inn medlemmer av arbeidsområdet...",
-  "settings.workspace.local_notice": "Medlemmer er tilgjengelige i skyarbeidsområder. Flytt dette arbeidsområdet til AFFiNE Cloud for å invitere samarbeidspartnere.",
   "settings.workspace.make_admin": "Gjør til administrator",
   "settings.workspace.member": "Medlem",
   "settings.workspace.member_count": "{count} medlemmer",
