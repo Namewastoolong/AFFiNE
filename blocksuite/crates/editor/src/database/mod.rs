@@ -137,7 +137,9 @@ pub use row_ops::{
 };
 pub use search::row_matches_search;
 pub use select_popover::{
-    SELECT_POPOVER_MAX_HEIGHT, SELECT_POPOVER_WIDTH, keep_select_active_row_visible, save_option,
+    SELECT_POPOVER_MAX_HEIGHT, SELECT_POPOVER_WIDTH, keep_option_menu_row_visible,
+    keep_select_active_row_visible, option_menu_color_at, save_option,
+    step_option_menu_active_index,
 };
 pub use table_drag::{TableCellRef, fill_table_area};
 pub use table_selection::{CellRange, ROW_SELECT_GUTTER_W, delete_rows, handle_navigation_key};

@@ -129,17 +129,31 @@ impl PlaygroundView {
             "backspace" | "delete" | "left" | "right" | "home" | "end" | "up" | "down"
         ) {
             if let Some(session) = self.database_input.as_ref() {
-                let is_select_picker =
-                    matches!(session.target, DatabaseInlineTarget::SelectFilter { .. })
-                        && self
-                            .flow
-                            .database_state
-                            .state_for(&block_id)
-                            .authoring
-                            .option_menu
-                            .is_none();
-                if is_select_picker && !cmd && !m.alt && !m.shift && !m.control {
+                let is_select_target =
+                    matches!(session.target, DatabaseInlineTarget::SelectFilter { .. });
+                let option_menu_open = self
+                    .flow
+                    .database_state
+                    .state_for(&block_id)
+                    .authoring
+                    .option_menu
+                    .is_some();
+                if is_select_target && !cmd && !m.alt && !m.shift && !m.control {
                     if matches!(key, "up" | "down") {
+                        if option_menu_open {
+                            let (has_delete, has_colors) =
+                                self.option_menu_visible_actions(&block_id, window);
+                            let auth = self.flow.database_state.authoring_mut(&block_id);
+                            auth.option_menu_active_index = database::step_option_menu_active_index(
+                                auth.option_menu_active_index,
+                                key == "down",
+                                has_delete,
+                                has_colors,
+                            );
+                            self.keep_select_popover_active_visible(&block_id, window);
+                            cx.notify();
+                            return true;
+                        }
                         let nav_key = if key == "up" {
                             DatabaseAuthoringKey::Up
                         } else {
@@ -152,7 +166,10 @@ impl PlaygroundView {
                         }
                         return handled;
                     }
-                    if key == "backspace" && session.anchored.input.text().is_empty() {
+                    if !option_menu_open
+                        && key == "backspace"
+                        && session.anchored.input.text().is_empty()
+                    {
                         let handled = self.dispatch_database_authoring_key(
                             &block_id,
                             DatabaseAuthoringKey::Backspace,
@@ -162,6 +179,13 @@ impl PlaygroundView {
                             self.sync_database_authoring_input(Some(window), cx);
                         }
                         return handled;
+                    }
+                }
+                if is_select_target && option_menu_open {
+                    let auth = self.flow.database_state.authoring_mut(&block_id);
+                    if auth.option_menu_active_index.is_some() {
+                        auth.option_menu_active_index = None;
+                        cx.notify();
                     }
                 }
                 return self.database_authoring_input_edit(window, cx, |a| {
@@ -206,6 +230,25 @@ impl PlaygroundView {
             .is_some_and(|cell| cell.col_type == "date")
         {
             return true;
+        }
+        if auth_key == DatabaseAuthoringKey::Enter {
+            let active_opt_idx = {
+                let auth = &self.flow.database_state.state_for(&block_id).authoring;
+                auth.option_menu
+                    .is_some()
+                    .then_some(auth.option_menu_active_index)
+                    .flatten()
+            };
+            if let Some(idx) = active_opt_idx
+                && !self.option_menu_action_visible(&block_id, idx, window)
+            {
+                self.flow
+                    .database_state
+                    .authoring_mut(&block_id)
+                    .option_menu_active_index = None;
+                cx.notify();
+                return true;
+            }
         }
         let handled = self.dispatch_database_authoring_key(&block_id, auth_key, cx);
         if handled {
@@ -320,32 +363,6 @@ impl PlaygroundView {
     pub(super) fn clear_database_search_hover(&mut self, cx: &mut Context<Self>) {
         self.database_hover.last_pointer = None;
         self.clear_database_hover(cx);
-    }
-
-    fn keep_select_popover_active_visible(&mut self, block_id: &str, window: &Window) {
-        let Some(layout) = self.flow_layout() else {
-            return;
-        };
-        let Some((bid, ov)) = self.database_popover_overlay(&layout, window) else {
-            return;
-        };
-        if bid != block_id || ov.select_scroll_limit <= 0.0 {
-            return;
-        }
-        let state = self.flow.database_state.state_for(block_id);
-        let active_index = state.authoring.select_active_index;
-        let scroll_y = state.authoring.select_scroll_y;
-        let next = database::keep_select_active_row_visible(
-            active_index,
-            ov.select_filtered_len,
-            ov.select_list_h,
-            ov.select_scroll_limit,
-            scroll_y,
-        );
-        self.flow
-            .database_state
-            .authoring_mut(block_id)
-            .select_scroll_y = next;
     }
 
     fn dispatch_database_authoring_key(

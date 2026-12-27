@@ -334,6 +334,11 @@ impl PlaygroundView {
             database::PopoverTarget::Background => false,
         };
         if input {
+            let auth = self.flow.database_state.authoring_mut(&block_id);
+            if auth.option_menu.is_some() && auth.option_menu_active_index.is_some() {
+                auth.option_menu_active_index = None;
+                cx.notify();
+            }
             if self
                 .flow
                 .database_state

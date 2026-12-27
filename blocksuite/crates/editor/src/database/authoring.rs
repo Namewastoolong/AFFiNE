@@ -126,6 +126,9 @@ pub struct DatabaseAuthoringState {
     pub option_menu: Option<String>,
     /// Name of the option when its menu opened: a typed name differs from it.
     pub option_menu_name: String,
+    /// Keyboard-focused item in an open option `...` menu (`None` = rename input, `Some(0)` =
+    /// `Delete`, `Some(1..=10)` = color rows).
+    pub option_menu_active_index: Option<usize>,
     pub select_scroll_y: f32,
     pub select_active_index: usize,
     pub toolbar_scroll_y: f32,
@@ -154,6 +157,7 @@ impl DatabaseAuthoringState {
         self.kanban_cell_origin = None;
         self.option_menu = None;
         self.option_menu_name.clear();
+        self.option_menu_active_index = None;
         self.select_active_index = 0;
     }
 
@@ -232,36 +236,12 @@ pub fn handle_authoring_key(
         });
     }
 
-    if flow_state
-        .state_for(block_id)
-        .authoring
-        .option_menu
-        .is_some()
+    if let Some(option_id) = flow_state.state_for(block_id).authoring.option_menu.clone()
+        && let Some(res) = super::select_popover::handle_option_menu_key(
+            page, flow_state, block_id, data, &option_id, &key, now_ms,
+        )?
     {
-        match key {
-            DatabaseAuthoringKey::Enter => {
-                return super::select_popover::save_option(
-                    page, flow_state, block_id, data, None, now_ms,
-                );
-            }
-            DatabaseAuthoringKey::Escape => {
-                super::select_popover::close_option_menu(flow_state, block_id);
-                return Ok(AuthoringActionResult {
-                    handled: true,
-                    doc_mutated: false,
-                });
-            }
-            DatabaseAuthoringKey::Tab
-            | DatabaseAuthoringKey::ShiftTab
-            | DatabaseAuthoringKey::Up
-            | DatabaseAuthoringKey::Down => {
-                return Ok(AuthoringActionResult {
-                    handled: true,
-                    doc_mutated: false,
-                });
-            }
-            _ => {}
-        }
+        return Ok(res);
     }
     if let Some(menu) = flow_state.state_for(block_id).authoring.column_menu {
         match key {

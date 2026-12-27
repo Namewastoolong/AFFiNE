@@ -186,4 +186,105 @@ impl PlaygroundView {
         }
         Some((block_id, overlay))
     }
+
+    pub(super) fn option_menu_visible_actions(
+        &self,
+        block_id: &str,
+        window: &Window,
+    ) -> (bool, bool) {
+        let Some(layout) = self.flow_layout() else {
+            return (false, false);
+        };
+        let Some((bid, ov)) = self.database_popover_overlay(&layout, window) else {
+            return (false, false);
+        };
+        if bid != block_id {
+            return (false, false);
+        }
+        let has_delete = ov.hits.iter().any(|h| {
+            matches!(
+                h.kind,
+                database::DatabaseAuthoringHitKind::SelectDeleteOption { .. }
+            )
+        });
+        let has_colors = ov.hits.iter().any(|h| {
+            matches!(
+                h.kind,
+                database::DatabaseAuthoringHitKind::SelectSaveOption { color: Some(_) }
+            )
+        });
+        (has_delete, has_colors)
+    }
+
+    pub(super) fn option_menu_action_visible(
+        &self,
+        block_id: &str,
+        idx: usize,
+        window: &Window,
+    ) -> bool {
+        let Some(layout) = self.flow_layout() else {
+            return false;
+        };
+        let Some((bid, ov)) = self.database_popover_overlay(&layout, window) else {
+            return false;
+        };
+        if bid != block_id {
+            return false;
+        }
+        if idx == 0 {
+            ov.hits.iter().any(|h| {
+                matches!(
+                    h.kind,
+                    database::DatabaseAuthoringHitKind::SelectDeleteOption { .. }
+                )
+            })
+        } else {
+            database::option_menu_color_at(idx - 1).is_some_and(|color| {
+                ov.hits.iter().any(|h| {
+                    matches!(
+                        &h.kind,
+                        database::DatabaseAuthoringHitKind::SelectSaveOption { color: Some(c) }
+                            if c == color
+                    )
+                })
+            })
+        }
+    }
+
+    pub(super) fn keep_select_popover_active_visible(&mut self, block_id: &str, window: &Window) {
+        let Some(layout) = self.flow_layout() else {
+            return;
+        };
+        let Some((bid, ov)) = self.database_popover_overlay(&layout, window) else {
+            return;
+        };
+        if bid != block_id || ov.select_scroll_limit <= 0.0 {
+            return;
+        }
+        let state = self.flow.database_state.state_for(block_id);
+        let scroll_y = state.authoring.select_scroll_y;
+        let next = if state.authoring.option_menu.is_some() {
+            match state.authoring.option_menu_active_index {
+                Some(idx) if idx >= 1 => database::keep_option_menu_row_visible(
+                    idx - 1,
+                    ov.select_list_h,
+                    ov.select_scroll_limit,
+                    scroll_y,
+                ),
+                _ => scroll_y.clamp(0.0, ov.select_scroll_limit),
+            }
+        } else {
+            database::keep_select_active_row_visible(
+                state.authoring.select_active_index,
+                ov.select_filtered_len,
+                ov.select_list_h,
+                ov.select_scroll_limit,
+                scroll_y,
+            )
+        };
+        self.flow
+            .database_state
+            .authoring_mut(block_id)
+            .select_scroll_y = next;
+    }
 }

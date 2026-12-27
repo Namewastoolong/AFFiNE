@@ -447,6 +447,9 @@ impl PlaygroundView {
             }
             DatabaseInlineTarget::SelectFilter { block_id, .. } => {
                 let auth = self.flow.database_state.authoring_mut(block_id);
+                if auth.option_menu.is_some() {
+                    auth.option_menu_active_index = None;
+                }
                 if let Some(ed) = auth.active_cell.as_mut()
                     && ed.select_filter != display
                 {
@@ -611,13 +614,6 @@ impl PlaygroundView {
         true
     }
 
-    /// Exit any active database inline editing target cleanly (called from
-    /// `PlaygroundView::finish_inline_targets`).
-    ///
-    /// - `CommitPreedit`: commits any in-flight IME preedit (splicing `LiveRichCell` if present).
-    /// - `DiscardPreedit`: cancels any uncommitted IME preedit without splicing `LiveRichCell`.
-    /// - Both modes persist already-committed `ScalarCell` / `ColumnRename` draft text when dirty
-    ///   and writable, then close `active_cell` and popover fields.
     fn finish_database_mutation(
         &mut self,
         mutated: bool,
@@ -631,6 +627,13 @@ impl PlaygroundView {
         }
     }
 
+    /// Exit any active database inline editing target cleanly (called from
+    /// `PlaygroundView::finish_inline_targets`).
+    ///
+    /// - `CommitPreedit`: commits any in-flight IME preedit (splicing `LiveRichCell` if present).
+    /// - `DiscardPreedit`: cancels any uncommitted IME preedit without splicing `LiveRichCell`.
+    /// - Both modes persist already-committed `ScalarCell` / `ColumnRename` draft text when dirty
+    ///   and writable, then close `active_cell` and popover fields.
     pub(crate) fn finish_database_inline_session(
         &mut self,
         end: InlineTargetEnd,

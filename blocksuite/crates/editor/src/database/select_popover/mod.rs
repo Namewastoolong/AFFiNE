@@ -7,9 +7,11 @@ mod option_menu;
 pub use layout::keep_select_active_row_visible;
 pub(super) use layout::select_filtered_and_create;
 use layout::{compute_select_popover_layout, layout_input_area, tag_display_label};
-pub(super) use option_menu::close_option_menu;
 use option_menu::layout_option_menu;
-pub use option_menu::save_option;
+pub(super) use option_menu::{delete_option, handle_option_menu_key};
+pub use option_menu::{
+    keep_option_menu_row_visible, option_menu_color_at, save_option, step_option_menu_active_index,
+};
 
 use blocksuite_playground_doc::read::DatabaseCellValue;
 use ui::Hsla;
@@ -23,7 +25,9 @@ use crate::{
 
 use super::{
     AuthoringActionResult, DatabaseFlowState,
-    authoring::{ActiveCellEditor, DatabaseAuthoringHit, DatabaseAuthoringHitKind},
+    authoring::{
+        ActiveCellEditor, DatabaseAuthoringHit, DatabaseAuthoringHitKind, DatabaseAuthoringKey,
+    },
     cell_editor::next_tag_color,
     popover_overlay::DatabasePopoverSnapshotNode,
     render::{DatabasePrim, DbRenderCtx},

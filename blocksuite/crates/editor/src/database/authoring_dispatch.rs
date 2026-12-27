@@ -350,6 +350,7 @@ pub fn handle_authoring_hit(
                 ed.select_filter = opt.value.clone();
                 auth.option_menu = Some(option_id.clone());
                 auth.option_menu_name = opt.value;
+                auth.option_menu_active_index = None;
                 auth.select_scroll_y = 0.0;
             }
             Ok(AuthoringActionResult {
@@ -368,15 +369,9 @@ pub fn handle_authoring_hit(
         DatabaseAuthoringHitKind::SelectDeleteOption {
             column_id,
             option_id,
-        } => {
-            let commit =
-                page.delete_database_select_option(block_id, column_id, option_id, now_ms)?;
-            super::select_popover::close_option_menu(flow_state, block_id);
-            Ok(AuthoringActionResult {
-                handled: true,
-                doc_mutated: commit.is_some(),
-            })
-        }
+        } => super::select_popover::delete_option(
+            page, flow_state, block_id, column_id, option_id, now_ms,
+        ),
         DatabaseAuthoringHitKind::ToolbarToggleGroupBy
         | DatabaseAuthoringHitKind::ToolbarProperties
         | DatabaseAuthoringHitKind::AddView => {
