@@ -417,6 +417,23 @@ impl crate::refineable::IsEmpty for StyleRefinement {
     }
 }
 
+macro_rules! check_style_field {
+    ($sup:ident, $style:ident, $refinement:ident, required $field:ident) => {
+        $sup = $sup
+            && $refinement
+                .$field
+                .as_ref()
+                .is_none_or(|v| &$style.$field == v);
+    };
+    ($sup:ident, $style:ident, $refinement:ident, optional $field:ident) => {
+        $sup = $sup
+            && $refinement
+                .$field
+                .as_ref()
+                .is_none_or(|v| $style.$field.as_ref() == Some(v));
+    };
+}
+
 impl crate::refineable::Refineable for Style {
     type Refinement = StyleRefinement;
 
@@ -514,51 +531,15 @@ impl crate::refineable::Refineable for Style {
 
     fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
         let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .display
-                    .as_ref()
-                    .is_none_or(|v| &self.display == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .visibility
-                    .as_ref()
-                    .is_none_or(|v| &self.visibility == v);
-        }
+        check_style_field!(sup, self, refinement, required display);
+        check_style_field!(sup, self, refinement, required visibility);
         {
             sup = sup && self.overflow.is_superset_of(&refinement.overflow);
         }
-        {
-            sup = sup
-                && refinement
-                    .scrollbar_width
-                    .as_ref()
-                    .is_none_or(|v| &self.scrollbar_width == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .allow_concurrent_scroll
-                    .as_ref()
-                    .is_none_or(|v| &self.allow_concurrent_scroll == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .restrict_scroll_to_axis
-                    .as_ref()
-                    .is_none_or(|v| &self.restrict_scroll_to_axis == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .position
-                    .as_ref()
-                    .is_none_or(|v| &self.position == v);
-        }
+        check_style_field!(sup, self, refinement, required scrollbar_width);
+        check_style_field!(sup, self, refinement, required allow_concurrent_scroll);
+        check_style_field!(sup, self, refinement, required restrict_scroll_to_axis);
+        check_style_field!(sup, self, refinement, required position);
         {
             sup = sup && self.inset.is_superset_of(&refinement.inset);
         }
@@ -571,13 +552,7 @@ impl crate::refineable::Refineable for Style {
         {
             sup = sup && self.max_size.is_superset_of(&refinement.max_size);
         }
-        {
-            sup = sup
-                && refinement
-                    .aspect_ratio
-                    .as_ref()
-                    .is_none_or(|v| self.aspect_ratio.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional aspect_ratio);
         {
             sup = sup && self.margin.is_superset_of(&refinement.margin);
         }
@@ -587,131 +562,33 @@ impl crate::refineable::Refineable for Style {
         {
             sup = sup && self.border_widths.is_superset_of(&refinement.border_widths);
         }
-        {
-            sup = sup
-                && refinement
-                    .align_items
-                    .as_ref()
-                    .is_none_or(|v| self.align_items.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .align_self
-                    .as_ref()
-                    .is_none_or(|v| self.align_self.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .align_content
-                    .as_ref()
-                    .is_none_or(|v| self.align_content.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .justify_content
-                    .as_ref()
-                    .is_none_or(|v| self.justify_content.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional align_items);
+        check_style_field!(sup, self, refinement, optional align_self);
+        check_style_field!(sup, self, refinement, optional align_content);
+        check_style_field!(sup, self, refinement, optional justify_content);
         {
             sup = sup && self.gap.is_superset_of(&refinement.gap);
         }
-        {
-            sup = sup
-                && refinement
-                    .flex_direction
-                    .as_ref()
-                    .is_none_or(|v| &self.flex_direction == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .flex_wrap
-                    .as_ref()
-                    .is_none_or(|v| &self.flex_wrap == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .flex_basis
-                    .as_ref()
-                    .is_none_or(|v| &self.flex_basis == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .flex_grow
-                    .as_ref()
-                    .is_none_or(|v| &self.flex_grow == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .flex_shrink
-                    .as_ref()
-                    .is_none_or(|v| &self.flex_shrink == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .background
-                    .as_ref()
-                    .is_none_or(|v| self.background.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .border_color
-                    .as_ref()
-                    .is_none_or(|v| self.border_color.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .border_style
-                    .as_ref()
-                    .is_none_or(|v| &self.border_style == v);
-        }
+        check_style_field!(sup, self, refinement, required flex_direction);
+        check_style_field!(sup, self, refinement, required flex_wrap);
+        check_style_field!(sup, self, refinement, required flex_basis);
+        check_style_field!(sup, self, refinement, required flex_grow);
+        check_style_field!(sup, self, refinement, required flex_shrink);
+        check_style_field!(sup, self, refinement, optional background);
+        check_style_field!(sup, self, refinement, optional border_color);
+        check_style_field!(sup, self, refinement, required border_style);
         {
             sup = sup && self.corner_radii.is_superset_of(&refinement.corner_radii);
         }
-        {
-            sup = sup
-                && refinement
-                    .box_shadow
-                    .as_ref()
-                    .is_none_or(|v| &self.box_shadow == v);
-        }
+        check_style_field!(sup, self, refinement, required box_shadow);
         {
             sup = sup && self.text.is_superset_of(&refinement.text);
         }
-        {
-            sup = sup
-                && refinement
-                    .mouse_cursor
-                    .as_ref()
-                    .is_none_or(|v| self.mouse_cursor.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .opacity
-                    .as_ref()
-                    .is_none_or(|v| self.opacity.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .direction
-                    .as_ref()
-                    .is_none_or(|v| &self.direction == v);
-        }
+        check_style_field!(sup, self, refinement, optional mouse_cursor);
+        check_style_field!(sup, self, refinement, optional opacity);
+        check_style_field!(sup, self, refinement, required direction);
         #[cfg(debug_assertions)]
-        {
-            sup = sup && refinement.debug.as_ref().is_none_or(|v| &self.debug == v);
-        }
+        check_style_field!(sup, self, refinement, required debug);
         sup
     }
 
@@ -902,51 +779,15 @@ impl crate::refineable::Refineable for StyleRefinement {
 
     fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
         let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .display
-                    .as_ref()
-                    .is_none_or(|v| self.display.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .visibility
-                    .as_ref()
-                    .is_none_or(|v| self.visibility.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional display);
+        check_style_field!(sup, self, refinement, optional visibility);
         {
             sup = sup && self.overflow.is_superset_of(&refinement.overflow);
         }
-        {
-            sup = sup
-                && refinement
-                    .scrollbar_width
-                    .as_ref()
-                    .is_none_or(|v| self.scrollbar_width.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .allow_concurrent_scroll
-                    .as_ref()
-                    .is_none_or(|v| self.allow_concurrent_scroll.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .restrict_scroll_to_axis
-                    .as_ref()
-                    .is_none_or(|v| self.restrict_scroll_to_axis.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .position
-                    .as_ref()
-                    .is_none_or(|v| self.position.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional scrollbar_width);
+        check_style_field!(sup, self, refinement, optional allow_concurrent_scroll);
+        check_style_field!(sup, self, refinement, optional restrict_scroll_to_axis);
+        check_style_field!(sup, self, refinement, optional position);
         {
             sup = sup && self.inset.is_superset_of(&refinement.inset);
         }
@@ -959,13 +800,7 @@ impl crate::refineable::Refineable for StyleRefinement {
         {
             sup = sup && self.max_size.is_superset_of(&refinement.max_size);
         }
-        {
-            sup = sup
-                && refinement
-                    .aspect_ratio
-                    .as_ref()
-                    .is_none_or(|v| self.aspect_ratio.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional aspect_ratio);
         {
             sup = sup && self.margin.is_superset_of(&refinement.margin);
         }
@@ -975,135 +810,33 @@ impl crate::refineable::Refineable for StyleRefinement {
         {
             sup = sup && self.border_widths.is_superset_of(&refinement.border_widths);
         }
-        {
-            sup = sup
-                && refinement
-                    .align_items
-                    .as_ref()
-                    .is_none_or(|v| self.align_items.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .align_self
-                    .as_ref()
-                    .is_none_or(|v| self.align_self.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .align_content
-                    .as_ref()
-                    .is_none_or(|v| self.align_content.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .justify_content
-                    .as_ref()
-                    .is_none_or(|v| self.justify_content.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional align_items);
+        check_style_field!(sup, self, refinement, optional align_self);
+        check_style_field!(sup, self, refinement, optional align_content);
+        check_style_field!(sup, self, refinement, optional justify_content);
         {
             sup = sup && self.gap.is_superset_of(&refinement.gap);
         }
-        {
-            sup = sup
-                && refinement
-                    .flex_direction
-                    .as_ref()
-                    .is_none_or(|v| self.flex_direction.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .flex_wrap
-                    .as_ref()
-                    .is_none_or(|v| self.flex_wrap.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .flex_basis
-                    .as_ref()
-                    .is_none_or(|v| self.flex_basis.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .flex_grow
-                    .as_ref()
-                    .is_none_or(|v| self.flex_grow.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .flex_shrink
-                    .as_ref()
-                    .is_none_or(|v| self.flex_shrink.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .background
-                    .as_ref()
-                    .is_none_or(|v| self.background.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .border_color
-                    .as_ref()
-                    .is_none_or(|v| self.border_color.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .border_style
-                    .as_ref()
-                    .is_none_or(|v| self.border_style.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional flex_direction);
+        check_style_field!(sup, self, refinement, optional flex_wrap);
+        check_style_field!(sup, self, refinement, optional flex_basis);
+        check_style_field!(sup, self, refinement, optional flex_grow);
+        check_style_field!(sup, self, refinement, optional flex_shrink);
+        check_style_field!(sup, self, refinement, optional background);
+        check_style_field!(sup, self, refinement, optional border_color);
+        check_style_field!(sup, self, refinement, optional border_style);
         {
             sup = sup && self.corner_radii.is_superset_of(&refinement.corner_radii);
         }
-        {
-            sup = sup
-                && refinement
-                    .box_shadow
-                    .as_ref()
-                    .is_none_or(|v| self.box_shadow.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional box_shadow);
         {
             sup = sup && self.text.is_superset_of(&refinement.text);
         }
-        {
-            sup = sup
-                && refinement
-                    .mouse_cursor
-                    .as_ref()
-                    .is_none_or(|v| self.mouse_cursor.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .opacity
-                    .as_ref()
-                    .is_none_or(|v| self.opacity.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .direction
-                    .as_ref()
-                    .is_none_or(|v| self.direction.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional mouse_cursor);
+        check_style_field!(sup, self, refinement, optional opacity);
+        check_style_field!(sup, self, refinement, optional direction);
         #[cfg(debug_assertions)]
-        {
-            sup = sup
-                && refinement
-                    .debug
-                    .as_ref()
-                    .is_none_or(|v| self.debug.as_ref() == Some(v));
-        }
+        check_style_field!(sup, self, refinement, optional debug);
         sup
     }
 
@@ -2934,5 +2667,76 @@ impl TextStyleRefinement {
         self.font_weight = Some(font.weight);
         self.font_style = Some(font.style);
         self.font_fallbacks = font.fallbacks;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_superset_compares_required_optional_and_compound_fields() {
+        let stored = StyleRefinement {
+            display: Some(Display::Flex),
+            opacity: Some(0.5),
+            overflow: PointRefinement {
+                x: Some(Overflow::Scroll),
+                y: Some(Overflow::Hidden),
+            },
+            ..StyleRefinement::default()
+        };
+        let style = Style::default().refined(stored.clone());
+
+        for (display, opacity, overflow_x, expected) in [
+            (None, None, None, true),
+            (Some(Display::Flex), Some(0.5), Some(Overflow::Scroll), true),
+            (Some(Display::Block), None, None, false),
+            (None, Some(0.75), None, false),
+            (None, None, Some(Overflow::Visible), false),
+        ] {
+            let requested = StyleRefinement {
+                display,
+                opacity,
+                overflow: PointRefinement {
+                    x: overflow_x,
+                    y: None,
+                },
+                ..StyleRefinement::default()
+            };
+            assert_eq!(style.is_superset_of(&requested), expected, "{requested:?}");
+            assert_eq!(stored.is_superset_of(&requested), expected, "{requested:?}");
+        }
+
+        let display = StyleRefinement {
+            display: Some(Display::Block),
+            ..StyleRefinement::default()
+        };
+        assert!(Style::default().is_superset_of(&display));
+        assert!(!StyleRefinement::default().is_superset_of(&display));
+
+        let opacity = StyleRefinement {
+            opacity: Some(0.5),
+            ..StyleRefinement::default()
+        };
+        assert!(!Style::default().is_superset_of(&opacity));
+        assert!(!StyleRefinement::default().is_superset_of(&opacity));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn style_superset_compares_debug_field() {
+        let stored = StyleRefinement {
+            debug: Some(true),
+            ..StyleRefinement::default()
+        };
+        let style = Style::default().refined(stored.clone());
+        for (debug, expected) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let requested = StyleRefinement {
+                debug,
+                ..StyleRefinement::default()
+            };
+            assert_eq!(style.is_superset_of(&requested), expected, "{requested:?}");
+            assert_eq!(stored.is_superset_of(&requested), expected, "{requested:?}");
+        }
     }
 }
