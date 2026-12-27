@@ -437,11 +437,11 @@ impl SqliteDocStorage {
         Ok(())
     }
 
-    /// List all non-deleted blobs ordered by `created_at DESC`.
+    /// List all non-deleted blobs ordered by `created_at DESC, key ASC`.
     pub async fn list_blobs(&self) -> StoreResult<Vec<ListedBlob>> {
         let rows = sqlx::query(
             "SELECT key, size, mime, created_at FROM blobs \
-             WHERE deleted_at IS NULL ORDER BY created_at DESC;",
+             WHERE deleted_at IS NULL ORDER BY created_at DESC, key ASC;",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -1081,6 +1081,41 @@ mod tests {
         assert!(bounded.contains_key("small-2"));
         assert!(!bounded.contains_key("huge"));
         assert!(!bounded.contains_key("small-3"));
+        storage.close().await;
+    }
+
+    #[tokio::test]
+    async fn list_blobs_orders_by_created_at_desc_then_key_asc() {
+        let storage = SqliteDocStorage::new(":memory:");
+        storage.connect().await.unwrap();
+        storage
+            .set_blobs_batch(vec![
+                blob("c", 1),
+                blob("b", 2),
+                blob("a", 3),
+                blob("newer", 4),
+            ])
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE blobs SET created_at = '2026-01-01 00:00:01' WHERE key IN ('c', 'b', 'a')",
+        )
+        .execute(&storage.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE blobs SET created_at = '2026-01-01 00:00:02' WHERE key = 'newer'")
+            .execute(&storage.pool)
+            .await
+            .unwrap();
+
+        let keys: Vec<String> = storage
+            .list_blobs()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|b| b.key)
+            .collect();
+        assert_eq!(keys, vec!["newer", "a", "b", "c"]);
         storage.close().await;
     }
 }

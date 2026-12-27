@@ -2302,7 +2302,7 @@ mod tests {
                 .push_update("ws-blob-order", root_bin, 1_764_360_010)
                 .await
                 .unwrap();
-            for key in ["stored-c", "stored-a", "stored-b"] {
+            for key in ["stored-c", "stored-b", "stored-a"] {
                 storage
                     .set_blob(affine_store::sqlite::SetBlob {
                         key: key.to_owned(),

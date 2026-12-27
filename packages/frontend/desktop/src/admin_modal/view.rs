@@ -185,16 +185,16 @@ impl RenderOnce for AdminModal {
             return div().into_any_element();
         };
         let tabs = tabs(shell_ref, locale, app);
-        let probe_caps = shell_ref.should_probe_admin_capabilities();
+        let probe_scope = shell_ref.admin_capability_probe_scope();
         let view = match current {
             AdminTab::Contributed(id) => (shell_ref.admin.views.iter())
                 .find(|(known, _)| *known == id)
                 .map(|(_, view)| view.clone()),
             _ => None,
         };
-        if probe_caps {
+        if let Some(scope) = probe_scope {
             self.shell.update(app, |shell, cx| {
-                shell.request_server_capabilities(cx);
+                shell.request_server_capabilities_for(scope, cx);
             });
         }
         let shell = self.shell.downgrade();

@@ -84,15 +84,12 @@ impl crate::DesktopShellView {
         AdminEdition::from_capabilities(caps)
     }
 
-    pub(super) fn should_probe_admin_capabilities(&self) -> bool {
-        self.admin
-            .session
-            .as_ref()
-            .and_then(AdminSession::scope)
-            .is_some()
-            && self.admin_edition() == AdminEdition::Unknown
-            && self.cloud_runtime.is_some()
-            && self.capability_read_scope().is_some()
+    pub(super) fn admin_capability_probe_scope(&self) -> Option<AccountScope> {
+        if self.admin_edition() != AdminEdition::Unknown || self.cloud_runtime.is_none() {
+            return None;
+        }
+        let scope = self.admin.session.as_ref().and_then(AdminSession::scope)?;
+        self.needs_capability_read_for(scope).then(|| scope.clone())
     }
 
     pub(super) fn maybe_read_admin_mail_delivery(&mut self, cx: &mut ui::Context<Self>) {

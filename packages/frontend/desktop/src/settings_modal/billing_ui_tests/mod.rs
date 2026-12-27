@@ -39,6 +39,7 @@ struct BillingMock {
     /// The error of every account billing and license read.
     fail_reads: Option<RemoteError>,
     calls: Vec<String>,
+    cap_origins: Vec<String>,
 }
 
 /// Holds every billing answer while it is `true`, with the waker of the held answer.
@@ -96,10 +97,11 @@ fn invoices(total: u32, skip: u32, take: u32) -> InvoicePage {
 impl BillingPort for MockBilling {
     fn server_capabilities<'a>(
         &'a mut self,
-        _: &'a CanonicalOrigin,
+        origin: &'a CanonicalOrigin,
     ) -> RemoteFuture<'a, ServerCapabilities> {
         let mut state = self.0.borrow_mut();
         state.calls.push("caps".into());
+        state.cap_origins.push(origin.as_str().to_owned());
         answer(state.caps.ok_or(RemoteError::TransientNetwork))
     }
 

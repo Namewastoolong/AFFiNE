@@ -1835,6 +1835,44 @@ mod cases {
                 session.run_until_parked();
             }
 
+            // Read-only SQLite Backup workspace hides the local Enable Cloud panel on all three pages.
+            session.shell(|view, _, cx| {
+                let ws_id = view.state().store.active_workspace().id.clone();
+                view.state.store.unbind_writer();
+                view.state.store.sqlite_backing =
+                    Some(crate::sqlite_loader::SqliteLazyBacking::new(
+                        std::path::PathBuf::from("readonly-backup.affine"),
+                        ws_id,
+                        0,
+                    ));
+                assert_eq!(
+                    crate::settings_modal::WorkspaceStorage::of(view),
+                    crate::settings_modal::WorkspaceStorage::Backup
+                );
+                cx.notify();
+            });
+            session.run_until_parked();
+            for (name, page, panel_id, button_id) in pages {
+                session.click(page.id());
+                session.run_until_parked();
+                session.shell(|_, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    assert!(
+                        !elements.contains_key(panel_id),
+                        "{theme:?}/{name} Backup workspace must hide {panel_id}"
+                    );
+                    assert!(
+                        !elements.contains_key(button_id),
+                        "{theme:?}/{name} Backup workspace must hide {button_id}"
+                    );
+                });
+            }
+            session.shell(|view, _, cx| {
+                view.state.store.sqlite_backing = None;
+                cx.notify();
+            });
+            session.run_until_parked();
+
             // Cloud workspace hides the local Enable Cloud panel on all three pages.
             session.shell(|view, _, cx| {
                 view.select_cloud_workspace(

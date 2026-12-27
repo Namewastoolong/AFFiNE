@@ -46,6 +46,12 @@ impl SettingsModal {
                 "{} (0)",
                 Key::SettingsWorkspaceMembersTitle.t(locale)
             ));
+            if matches!(
+                storage,
+                super::WorkspaceStorage::Backup | super::WorkspaceStorage::Server
+            ) {
+                return vec![section(None, [intro], palette)];
+            }
             let panel = self.enable_cloud_panel(
                 "desktop.settings.members.local_notice",
                 "desktop.settings.members.enable_cloud",

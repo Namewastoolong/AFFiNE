@@ -109,9 +109,10 @@ impl SettingsModal {
     /// Shared `<EnableCloudPanel />` card (`0.27.5`) for local workspaces on
     /// `Members`, `Preference`, and `Storage`.
     ///
-    /// `section` already adds a `24px` gap above the card on `Preference` and
-    /// `Storage`, so `0.27.5`'s `marginTop: 24px` stays on the `Members` call
-    /// site to avoid double vertical spacing.
+    /// `Storage` gets its `24px` section gap from the page column layout
+    /// (`pages.rs:356`), and `Preference` gets its `24px` row gap from
+    /// `section` (`controls.rs:332,365`), so `0.27.5`'s `marginTop: 24px`
+    /// stays on the `Members` call site to avoid double vertical spacing.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn enable_cloud_panel(
         &self,
@@ -205,7 +206,11 @@ impl SettingsModal {
         let profile_row = self.workspace_profile(locale, stops, window, app);
         let mut info_rows = vec![profile_row];
         info_rows.extend(labels);
-        if ws_meta.kind == crate::WorkspaceKind::Local && storage != super::WorkspaceStorage::Server
+        if ws_meta.kind == crate::WorkspaceKind::Local
+            && !matches!(
+                storage,
+                super::WorkspaceStorage::Backup | super::WorkspaceStorage::Server
+            )
         {
             info_rows.push(self.enable_cloud_panel(
                 ENABLE_CLOUD_PREF_PANEL_ID,

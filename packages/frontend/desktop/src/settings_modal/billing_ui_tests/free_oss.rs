@@ -225,6 +225,15 @@ fn admin_cross_tab_delayed_reply_backfills_mail_delivery_once_on_return_to_setti
     }
 }
 
+fn drive_notified_frames(session: &Session, notifications: &std::cell::Cell<usize>) {
+    for _ in 0..4 {
+        session.platform.run_until_parked();
+        if notifications.replace(0) > 0 {
+            session.window.request_frame();
+        }
+    }
+}
+
 #[test]
 fn admin_capability_probe_handles_busy_runtime_cooldown_and_tab_switch() {
     let billing = Rc::new(RefCell::new(BillingMock {
@@ -233,6 +242,15 @@ fn admin_capability_probe_handles_busy_runtime_cooldown_and_tab_switch() {
     }));
     let session = billing_session(&billing, true, false);
     let admin = StubAdmin::default();
+    let notifications = Rc::new(std::cell::Cell::new(0usize));
+    let notifications_obs = Rc::clone(&notifications);
+    session.shell(|_, _, cx| {
+        let entity = cx.entity();
+        cx.observe(&entity, move |_, _, _| {
+            notifications_obs.set(notifications_obs.get() + 1);
+        })
+        .detach();
+    });
     billing.borrow_mut().calls.clear();
 
     // 1. Busy cloud_runtime during open_admin_panel: 0 probes until runtime frees and notifies.
@@ -281,16 +299,27 @@ fn admin_capability_probe_handles_busy_runtime_cooldown_and_tab_switch() {
         );
     }
 
-    // 3. Cooldown expiry at 60s automatically triggers one retry probe (still failing).
+    // 3. Cooldown expiry at 60s wakes the retry timer (`cx.notify()`) and re-probes without a forced frame.
+    notifications.set(0);
     session.platform.advance_clock(Duration::from_secs(1));
-    session.window.request_frame();
-    settle(&session);
+    session.platform.run_until_parked();
+    assert!(
+        notifications.get() > 0,
+        "retry timer must wake the shell via cx.notify()"
+    );
+    drive_notified_frames(&session, &notifications);
     assert_eq!(caps_calls(&billing), 2, "cooldown expiry retries once");
 
-    // Still inside the second 60s cooldown (+10s): same tab stays quiet.
+    // Still inside the second 60s cooldown (+10s): timer has not fired and same tab stays quiet.
+    notifications.set(0);
     session.platform.advance_clock(Duration::from_secs(10));
-    session.window.request_frame();
-    settle(&session);
+    session.platform.run_until_parked();
+    assert_eq!(
+        notifications.get(),
+        0,
+        "shell receives no retry notification before second cooldown expires"
+    );
+    drive_notified_frames(&session, &notifications);
     assert_eq!(caps_calls(&billing), 2, "second cooldown holds on same tab");
 
     // 4. Switching to a different tab during cooldown clears failed state and re-probes immediately.
@@ -306,6 +335,83 @@ fn admin_capability_probe_handles_busy_runtime_cooldown_and_tab_switch() {
         mail_delivery_calls(&admin),
         1,
         "recovered Pro probe backfills mail_delivery on Settings"
+    );
+}
+
+#[test]
+fn admin_cooldown_does_not_probe_other_cloud_workspace() {
+    let billing = Rc::new(RefCell::new(BillingMock {
+        caps: None,
+        ..BillingMock::default()
+    }));
+    let session = billing_session(&billing, true, true);
+    let admin = StubAdmin::default();
+    let other_origin = CanonicalOrigin::parse("https://cloud-b.example.com").expect("origin");
+    let other_scope = AccountScope {
+        origin: other_origin.clone(),
+        user_id: "kai".into(),
+    };
+    billing.borrow_mut().calls.clear();
+    billing.borrow_mut().cap_origins.clear();
+
+    session.shell(|view, _, cx| {
+        for s in &mut view.cloud.servers {
+            s.capabilities = None;
+            s.captcha_required = None;
+        }
+        view.cloud.billing = Default::default();
+        view.admin.attach(AdminPorts {
+            admin: Box::new(admin.clone()),
+            setup: Box::new(admin.clone()),
+        });
+        let scope = test_scope();
+        let epoch = view.cloud.session_epochs.get(&scope).copied().unwrap_or(1);
+        view.cloud.admin_viewers.insert(scope, (epoch, true));
+        view.open_admin_panel(cx);
+    });
+    settle(&session);
+    assert_eq!(
+        billing.borrow().cap_origins,
+        vec![test_scope().origin.as_str().to_owned()],
+        "initial open probes admin A once and puts it in cooldown"
+    );
+
+    // Now bind active cloud workspace B on another origin whose capabilities are still due.
+    // General billing would pick workspace B, but rendering AdminModal while admin A is in
+    // cooldown must NOT probe workspace B.
+    session.shell(|view, _, _| {
+        view.cloud.servers.push(affine_client::server::ServerEntry {
+            id: "cloud-b".into(),
+            base_url: other_origin.as_str().to_owned(),
+            is_self_hosted: true,
+            built_in: false,
+            capabilities: None,
+            captcha_required: None,
+            oauth_providers: None,
+            config: None,
+        });
+        view.cloud.access.insert(
+            other_scope.clone(),
+            affine_client::auth::AccountAccess::Active,
+        );
+        view.cloud.binding.as_mut().expect("cloud workspace").scope = other_scope.clone();
+        assert_eq!(
+            view.capability_read_scope(),
+            Some(other_scope.clone()),
+            "general billing still sees workspace B as due"
+        );
+        assert_eq!(
+            view.admin_capability_probe_scope(),
+            None,
+            "admin modal only considers its own session scope"
+        );
+    });
+    session.window.request_frame();
+    settle(&session);
+    assert_eq!(
+        billing.borrow().cap_origins,
+        vec![test_scope().origin.as_str().to_owned()],
+        "admin cooldown must never trigger a probe for another workspace origin"
     );
 }
 

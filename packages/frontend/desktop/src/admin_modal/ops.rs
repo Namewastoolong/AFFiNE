@@ -212,9 +212,6 @@ impl DesktopShellView {
         }
         let target = AdminTarget::Account { scope, epoch };
         self.open_admin_session(target, AdminTab::Accounts, cx);
-        if self.admin_edition() == AdminEdition::Unknown {
-            self.request_server_capabilities(cx);
-        }
         self.reload_admin_users(cx);
         self.admin_read(Request::About, Read::About, cx);
         self.admin_read(Request::Limits, Read::Limits, cx);
@@ -261,11 +258,11 @@ impl DesktopShellView {
             AdminTab::SigningKeys if session.keys.is_none() => self.read_signing_keys(cx),
             _ => {}
         }
-        if self.admin_edition() == AdminEdition::Unknown {
-            if changed_tab && let Some(origin) = origin.as_ref() {
-                self.clear_failed_capability_probe(origin);
-            }
-            self.request_server_capabilities(cx);
+        if changed_tab
+            && self.admin_edition() == AdminEdition::Unknown
+            && let Some(origin) = origin.as_ref()
+        {
+            self.clear_failed_capability_probe(origin);
         }
         cx.notify();
     }

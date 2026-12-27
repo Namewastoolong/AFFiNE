@@ -274,30 +274,34 @@ impl DesktopShellView {
         }
     }
 
+    /// Whether this session should read the server capabilities for `scope` now.
+    pub(crate) fn needs_capability_read_for(&self, scope: &AccountScope) -> bool {
+        if !self.cloud.has_billing_port {
+            return false;
+        }
+        let now_ms = self.cloud_now_ms();
+        let entry = (self.cloud.servers.iter()).find(|e| e.base_url == scope.origin.as_str());
+        let due = match self.cloud.billing.probes.get(scope.origin.as_str()) {
+            None => true,
+            Some(Probe::Failed { at_ms }) => now_ms - at_ms >= PROBE_RETRY_MS,
+            Some(Probe::Loading | Probe::Known(_)) => false,
+        };
+        due && needs_capability_read(entry) && self.cloud.access(scope) == AccountAccess::Active
+    }
+
     /// The first signed-in account, of the active account and the account of the active cloud
     /// workspace, whose server capabilities this session has to read now.
     pub(crate) fn capability_read_scope(&self) -> Option<AccountScope> {
         if !self.cloud.has_billing_port {
             return None;
         }
-        let now_ms = self.cloud_now_ms();
         let workspace = self.active_cloud_workspace().map(|(scope, ..)| scope);
         self.cloud
             .active_scope
             .clone()
             .into_iter()
             .chain(workspace)
-            .find(|scope| {
-                let entry =
-                    (self.cloud.servers.iter()).find(|e| e.base_url == scope.origin.as_str());
-                let due = match self.cloud.billing.probes.get(scope.origin.as_str()) {
-                    None => true,
-                    Some(Probe::Failed { at_ms }) => now_ms - at_ms >= PROBE_RETRY_MS,
-                    Some(Probe::Loading | Probe::Known(_)) => false,
-                };
-                due && needs_capability_read(entry)
-                    && self.cloud.access(scope) == AccountAccess::Active
-            })
+            .find(|scope| self.needs_capability_read_for(scope))
     }
 
     /// Clear a recorded failed capability probe for `origin` so an explicit navigation
@@ -320,7 +324,17 @@ impl DesktopShellView {
         let Some(scope) = self.capability_read_scope() else {
             return;
         };
-        if self.cloud_runtime.is_none() {
+        self.request_server_capabilities_for(scope, cx);
+    }
+
+    /// Read the server capabilities of `scope` from the billing port when it is due and the
+    /// cloud runtime is idle.
+    pub(crate) fn request_server_capabilities_for(
+        &mut self,
+        scope: AccountScope,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.needs_capability_read_for(&scope) || self.cloud_runtime.is_none() {
             return;
         }
         let origin = scope.origin.clone();
