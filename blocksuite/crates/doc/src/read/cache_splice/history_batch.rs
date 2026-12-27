@@ -91,14 +91,13 @@ impl SnapshotReadCache {
         let parent_leaf = self.leaves.get(parent_id)?;
         let snap = self.assembled.as_deref()?;
         let parent_path = self.assembled_paths.get(parent_id)?;
-        let parent_node = resolve_node_ref(snap, parent_path)?;
+        let parent_node = resolve_node_ref(snap, &parent_path)?;
         if parent_node.id != parent_id || matches!(parent_node.content, BlockContent::Database(_)) {
             return None;
         }
         let first_slot = self
             .assembled_paths
-            .get(&removed_ids[0])?
-            .child_slot_of(parent_path)?;
+            .child_slot_of(&removed_ids[0], parent_id)?;
         let end_slot = first_slot.checked_add(removed_ids.len())?;
         if parent_leaf.children.get(first_slot..end_slot)? != removed_ids
             || !removed_ids.iter().all(|id| self.leaf_is_childless(id))

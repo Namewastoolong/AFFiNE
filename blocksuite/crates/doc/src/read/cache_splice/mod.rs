@@ -12,7 +12,7 @@ mod patch;
 mod reparent;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
@@ -22,11 +22,11 @@ use crate::{schema::ListType, session::SelectionSnapshot};
 
 use super::{
     BlockContent, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, SurfaceRefRegistration,
+    assembled_paths::{AssembledPaths, NodePath},
     cache::SnapshotReadCache,
     cache_assemble::{
-        CachedLeafBlock, LeafPayload, NodePath, PathSteps, apply_patch_node_from_leaf,
-        can_patch_node_from_leaf, resolve_node_mut, resolve_node_ref, surface_has_mindmap,
-        try_patch_assembled,
+        CachedLeafBlock, LeafPayload, apply_patch_node_from_leaf, can_patch_node_from_leaf,
+        resolve_node_mut, resolve_node_ref, surface_has_mindmap, try_patch_assembled,
     },
     content_summary::{NodeContentFlags, SubtreeSummary},
 };
@@ -48,80 +48,6 @@ fn reserve_block_children(children: &mut Vec<BlockNode>, additional: usize) {
     if len >= LARGE_CHILD_LIST && additional > children.capacity() - len {
         // Leave room for later edits. Grow in proportion to the list size.
         children.reserve_exact(additional.max(len / GROWTH_DIVISOR));
-    }
-}
-
-impl NodePath {
-    fn depth(&self) -> usize {
-        match self {
-            Self::Root(steps) | Self::Detached(_, steps) => steps.as_slice().len(),
-        }
-    }
-
-    fn child(&self, slot: usize) -> Self {
-        let push = |steps: &PathSteps| {
-            let slice = steps.as_slice();
-            if slice.len() < 4 {
-                let mut buf = [0usize; 4];
-                buf[..slice.len()].copy_from_slice(slice);
-                buf[slice.len()] = slot;
-                PathSteps::Inline(buf, (slice.len() + 1) as u8)
-            } else {
-                let mut vec = Vec::with_capacity(slice.len() + 1);
-                vec.extend_from_slice(slice);
-                vec.push(slot);
-                PathSteps::Heap(vec)
-            }
-        };
-        match self {
-            Self::Root(steps) => Self::Root(push(steps)),
-            Self::Detached(idx, steps) => Self::Detached(*idx, push(steps)),
-        }
-    }
-
-    fn parent(&self) -> Option<Self> {
-        let pop = |steps: &PathSteps| {
-            let slice = steps.as_slice();
-            let (_, init) = slice.split_last()?;
-            Some(PathSteps::from_slice(init))
-        };
-        match self {
-            Self::Root(steps) => pop(steps).map(Self::Root),
-            Self::Detached(idx, steps) => pop(steps).map(|s| Self::Detached(*idx, s)),
-        }
-    }
-
-    fn matches(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Root(a), Self::Root(b)) => a.as_slice() == b.as_slice(),
-            (Self::Detached(ia, a), Self::Detached(ib, b)) => {
-                ia == ib && a.as_slice() == b.as_slice()
-            }
-            _ => false,
-        }
-    }
-
-    fn set_step(&mut self, depth: usize, slot: usize) -> bool {
-        let steps = match self {
-            Self::Root(steps) | Self::Detached(_, steps) => steps.as_mut_slice(),
-        };
-        let Some(entry) = steps.get_mut(depth) else {
-            return false;
-        };
-        *entry = slot;
-        true
-    }
-
-    fn child_slot_of(&self, parent: &Self) -> Option<usize> {
-        let (child_steps, parent_steps) = match (self, parent) {
-            (Self::Root(c), Self::Root(p)) => (c.as_slice(), p.as_slice()),
-            (Self::Detached(ic, c), Self::Detached(ip, p)) if ic == ip => {
-                (c.as_slice(), p.as_slice())
-            }
-            _ => return None,
-        };
-        let (&slot, init) = child_steps.split_last()?;
-        (init == parent_steps).then_some(slot)
     }
 }
 
@@ -228,14 +154,11 @@ impl SnapshotReadCache {
         }
         let snap = self.assembled.as_deref()?;
         let parent_path = self.assembled_paths.get(parent_id)?;
-        let parent_node = resolve_node_ref(snap, parent_path)?;
+        let parent_node = resolve_node_ref(snap, &parent_path)?;
         if parent_node.id != parent_id || matches!(parent_node.content, BlockContent::Database(_)) {
             return None;
         }
-        let slot = self
-            .assembled_paths
-            .get(survivor_id)?
-            .child_slot_of(parent_path)?;
+        let slot = self.assembled_paths.child_slot_of(survivor_id, parent_id)?;
         (parent_leaf.children.get(slot).map(String::as_str) == Some(survivor_id))
             .then_some((parent_leaf.children.as_slice(), slot))
     }
@@ -425,47 +348,12 @@ impl SnapshotReadCache {
     }
 }
 
-fn shift_trailing_sibling_paths(
-    siblings: &[BlockNode],
-    start_slot: usize,
-    parent_depth: usize,
-    assembled_paths: &mut HashMap<String, NodePath>,
-) {
-    let mut stack: Vec<&BlockNode> = Vec::new();
-    for (offset, sibling) in siblings.iter().enumerate() {
-        let new_slot = start_slot + offset;
-        let Some(path) = assembled_paths.get_mut(&sibling.id) else {
-            assembled_paths.clear();
-            return;
-        };
-        if !path.set_step(parent_depth, new_slot) {
-            assembled_paths.clear();
-            return;
-        }
-        if sibling.children.is_empty() {
-            continue;
-        }
-        stack.extend(sibling.children.iter());
-        while let Some(desc) = stack.pop() {
-            let Some(path) = assembled_paths.get_mut(&desc.id) else {
-                assembled_paths.clear();
-                return;
-            };
-            if !path.set_step(parent_depth, new_slot) {
-                assembled_paths.clear();
-                return;
-            }
-            stack.extend(desc.children.iter());
-        }
-    }
-}
-
 /// Apply a validated single-step direct `Split` or `Merge` in place on an exclusively owned
 /// [`PageSnapshot`]. Performs all read-only validation before mutating `snap` or `assembled_paths`.
 pub(super) fn try_splice_assembled(
     snap: &mut PageSnapshot,
     leaves: &mut BTreeMap<String, CachedLeafBlock>,
-    assembled_paths: &mut HashMap<String, NodePath>,
+    assembled_paths: &mut AssembledPaths,
     dirty_ids: &BTreeSet<String>,
     patch: &DirectTopologyPatch,
 ) -> bool {
@@ -510,7 +398,7 @@ pub(super) fn try_splice_assembled(
 fn try_splice_split(
     snap: &mut PageSnapshot,
     leaves: &mut BTreeMap<String, CachedLeafBlock>,
-    assembled_paths: &mut HashMap<String, NodePath>,
+    assembled_paths: &mut AssembledPaths,
     dirty_ids: &BTreeSet<String>,
     parent_id: &str,
     slot: usize,
@@ -549,7 +437,7 @@ fn try_splice_split(
     {
         return false;
     }
-    let Some(parent_path) = assembled_paths.get(parent_id).cloned() else {
+    let Some(parent_path) = assembled_paths.get(parent_id) else {
         return false;
     };
     if parent_path.depth() >= MAX_BLOCK_DEPTH {
@@ -586,10 +474,7 @@ fn try_splice_split(
     if edited_dirty && !can_patch_node_from_leaf(edited_node, edited_id, edited_leaf) {
         return false;
     }
-    if !assembled_paths
-        .get(edited_id)
-        .is_some_and(|p| p.matches(&parent_path.child(slot)))
-    {
+    if assembled_paths.child_slot_of(edited_id, parent_id) != Some(slot) {
         return false;
     }
 
@@ -636,12 +521,14 @@ fn try_splice_split(
     };
     reserve_block_children(&mut parent.children, 1);
     parent.children.insert(slot + 1, new_node);
-    assembled_paths.insert(new_id.to_owned(), parent_path.child(slot + 1));
-    shift_trailing_sibling_paths(
-        &parent.children[slot + 2..],
-        slot + 2,
-        parent_path.depth(),
-        assembled_paths,
+    let Some(parent_leaf) = leaves.get(parent_id) else {
+        return false;
+    };
+    assembled_paths.insert_children(
+        parent_id,
+        slot + 1,
+        &parent_leaf.children,
+        std::iter::once(new_id),
     );
     snap.insert_lookup_children(parent_id, slot + 1, &[new_id]);
     if let Some((flavour, flags, delta)) = edited_update {
@@ -662,7 +549,7 @@ fn try_splice_split(
 fn try_splice_merge(
     snap: &mut PageSnapshot,
     leaves: &mut BTreeMap<String, CachedLeafBlock>,
-    assembled_paths: &mut HashMap<String, NodePath>,
+    assembled_paths: &mut AssembledPaths,
     dirty_ids: &BTreeSet<String>,
     target_id: &str,
     source_parent_id: &str,
@@ -683,8 +570,8 @@ fn try_splice_merge(
         return false;
     };
     let (Some(parent_path), Some(target_path)) = (
-        assembled_paths.get(source_parent_id).cloned(),
-        assembled_paths.get(target_id).cloned(),
+        assembled_paths.get(source_parent_id),
+        assembled_paths.get(target_id),
     ) else {
         return false;
     };
@@ -716,10 +603,7 @@ fn try_splice_merge(
     {
         return false;
     }
-    if !assembled_paths
-        .get(source_id)
-        .is_some_and(|p| p.matches(&parent_path.child(source_slot)))
-    {
+    if assembled_paths.child_slot_of(source_id, source_parent_id) != Some(source_slot) {
         return false;
     }
     let Some(target_node) = resolve_node_ref(snap, &target_path) else {
@@ -770,12 +654,15 @@ fn try_splice_merge(
     let removed_summary =
         source_in_root.then(|| SubtreeSummary::of(&source_parent.children[source_slot]));
     source_parent.children.remove(source_slot);
-    assembled_paths.remove(source_id);
-    shift_trailing_sibling_paths(
-        &source_parent.children[source_slot..],
+    let Some(parent_leaf) = leaves.get(source_parent_id) else {
+        return false;
+    };
+    assembled_paths.remove_children(
+        source_parent_id,
         source_slot,
-        parent_path.depth(),
-        assembled_paths,
+        &parent_leaf.children,
+        std::iter::once(source_id),
+        snap,
     );
     snap.commit_remove_children(removal);
     if let Some((flavour, flags, delta)) = target_update {
@@ -793,7 +680,7 @@ fn try_splice_merge(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{collections::BTreeMap, sync::Arc};
 
     use crate::{
         DocResult,
@@ -856,10 +743,32 @@ mod tests {
             cache.pending_topology_patch.is_none(),
             "pending_topology_patch not consumed at {label}"
         );
-        for (id, path) in &cache.assembled_paths {
-            let resolved = super::resolve_node_ref(&cached, path)
+        let mut expected_paths = BTreeMap::new();
+        let mut pending: Vec<_> = uncached
+            .root
+            .iter()
+            .map(|node| (node, None, Vec::new()))
+            .chain(
+                uncached
+                    .detached
+                    .iter()
+                    .enumerate()
+                    .map(|(index, node)| (node, Some(index), Vec::new())),
+            )
+            .collect();
+        while let Some((node, top, steps)) = pending.pop() {
+            for (slot, child) in node.children.iter().enumerate() {
+                let mut child_steps = steps.clone();
+                child_steps.push(slot);
+                pending.push((child, top, child_steps));
+            }
+            expected_paths.insert(node.id.as_str(), (top, steps));
+        }
+        for (id, path) in cache.assembled_paths.iter() {
+            let path = path.unwrap_or_else(|| panic!("invalid assembled_path for {id} at {label}"));
+            let resolved = super::resolve_node_ref(&cached, &path)
                 .unwrap_or_else(|| panic!("stale assembled_path for {id} at {label}"));
-            assert_eq!(resolved.id, *id, "wrong path target for {id} at {label}");
+            assert_eq!(resolved.id, id, "wrong path target for {id} at {label}");
             let parent = cached.parent_of(id);
             let expected = uncached.parent_of(id);
             assert_eq!(
@@ -867,10 +776,20 @@ mod tests {
                 expected.map(|(node, slot)| (&node.id, slot)),
                 "{id} at {label}"
             );
-            match (path, parent) {
+            let (top, steps) = match &path {
+                super::NodePath::Root(steps) => (None, steps),
+                super::NodePath::Detached(index, steps) => (Some(*index), steps),
+            };
+            let (expected_top, expected_steps) = expected_paths.remove(id).unwrap();
+            assert_eq!(
+                (top, steps.as_slice()),
+                (expected_top, expected_steps.as_slice()),
+                "{id} at {label}"
+            );
+            match (&path, parent) {
                 (super::NodePath::Root(_), Some((parent, slot))) => {
                     assert_eq!(
-                        path.child_slot_of(&cache.assembled_paths[&parent.id]),
+                        cache.assembled_paths.child_slot_of(id, &parent.id),
                         Some(slot),
                         "{id} at {label}"
                     );
@@ -882,6 +801,7 @@ mod tests {
                 }
             }
         }
+        assert!(expected_paths.is_empty(), "missing paths at {label}");
         assert_eq!(
             cache.assembled_paths.len(),
             cached.block_count(),
@@ -936,6 +856,43 @@ mod tests {
         )?;
         page.add_block("p-last", para("last line"), Some("note"), None, 1)?;
         Ok(page)
+    }
+
+    #[test]
+    fn paths_cover_empty_and_detached_trees_and_rebuild_after_many_removals() -> DocResult {
+        let mut empty = PageDocSession::new("empty", 1)?;
+        drop(verify_snapshot_and_paths(&empty, "empty")?);
+        for id in ["detached-a", "detached-b"] {
+            empty.add_block(id, para("detached"), None, None, 1)?;
+            empty.add_block(format!("{id}-child"), para("nested"), Some(id), None, 1)?;
+        }
+        drop(verify_snapshot_and_paths(&empty, "detached trees")?);
+        empty.add_block("root", BlockSpec::Page { title: "".into() }, None, None, 2)?;
+        drop(verify_snapshot_and_paths(
+            &empty,
+            "root and detached trees",
+        )?);
+
+        let mut page = seed_multi_note_page(120)?;
+        let snap = verify_snapshot_and_paths(&page, "before removal")?;
+        assert!(snap.ensure_indexed());
+        let ptr = Arc::as_ptr(&snap);
+        drop(snap);
+        let before = page.snapshot_cache_mut().assembled_paths.len();
+        let ids: Vec<_> = (0..30).map(|i| ("note".into(), format!("p{i}"))).collect();
+        assert!(page.delete_selected_blocks(&ids, None, 10)?.is_some());
+        let snap = verify_snapshot_and_paths(&page, "after tombstone cleanup")?;
+        assert_eq!(Arc::as_ptr(&snap), ptr);
+        assert!(snap.has_live_index());
+        let cache = page.snapshot_cache_mut();
+        assert_eq!(cache.delete_range_splice_hits, 1);
+        assert_eq!(cache.assembled_paths.len(), before - ids.len());
+        assert_eq!(
+            cache.assembled_paths.slot_count(),
+            cache.assembled_paths.len()
+        );
+        assert!(!cache.assembled_paths.contains_key("p0"));
+        Ok(())
     }
 
     #[test]

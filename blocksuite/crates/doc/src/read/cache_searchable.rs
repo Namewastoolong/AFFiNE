@@ -1,7 +1,7 @@
 //! Searchable snapshot projection for [`super::cache::SnapshotReadCache`].
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     sync::Arc,
 };
 
@@ -15,7 +15,8 @@ use crate::{
 use super::{
     BlockContent, BlockNode, DatabaseCellValue, DatabaseData, DatabaseRow, MAX_BLOCK_DEPTH,
     NoteDisplayMode, PageSnapshot, RichText, TableCell, TableData,
-    cache_assemble::{CachedLeafBlock, NodePath, leaf_content},
+    assembled_paths::AssembledPaths,
+    cache_assemble::{CachedLeafBlock, leaf_content},
 };
 
 fn plain_rich_text(rich: &RichText) -> RichText {
@@ -28,7 +29,7 @@ fn plain_rich_text(rich: &RichText) -> RichText {
 fn project_database_searchable<'a>(
     leaves: &'a BTreeMap<String, CachedLeafBlock>,
     assembled: Option<&'a PageSnapshot>,
-    assembled_paths: &HashMap<String, NodePath>,
+    assembled_paths: &AssembledPaths,
     id: &'a str,
     leaf: &'a CachedLeafBlock,
     depth: usize,
@@ -227,7 +228,7 @@ fn project_content_searchable(content: &BlockContent) -> BlockContent {
 fn visit_searchable_cached<'a>(
     leaves: &'a BTreeMap<String, CachedLeafBlock>,
     assembled: Option<&'a PageSnapshot>,
-    assembled_paths: &HashMap<String, NodePath>,
+    assembled_paths: &AssembledPaths,
     id: &'a str,
     depth: usize,
     mut keep: bool,
@@ -306,7 +307,7 @@ pub(super) fn assemble_searchable_snapshot(
     page: &PageDocSession,
     leaves: &BTreeMap<String, CachedLeafBlock>,
     assembled: Option<&PageSnapshot>,
-    assembled_paths: &HashMap<String, NodePath>,
+    assembled_paths: &AssembledPaths,
 ) -> Option<PageSnapshot> {
     let mut visited: HashSet<&str> = HashSet::with_capacity(leaves.len());
     let root = match leaves

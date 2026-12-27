@@ -14,6 +14,7 @@ use crate::{DocResult, schema::ListType, session::PageDocSession};
 use super::{
     BlockContent, BlockLookup, BlockNode, DatabaseRow, MAX_BLOCK_DEPTH, PageSnapshot, RichText,
     SnapshotReader, SurfaceElement, SurfaceElementKind, SurfaceRefRegistration,
+    assembled_paths::{AssembledPaths, DEAD, NodePath, TOP_DETACHED, TOP_ROOT},
     block_lookup::{TrimmedPropsMeta, standard_trimmed_mask},
     cache::{SnapshotReadCache, snapshot_reader},
     content_summary::{NodeContentFlags, RootContentSummary},
@@ -71,44 +72,6 @@ impl SnapshotReadCache {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) enum PathSteps {
-    Inline([usize; 4], u8),
-    Heap(Vec<usize>),
-}
-
-impl PathSteps {
-    pub(super) fn from_slice(steps: &[usize]) -> Self {
-        if steps.len() <= 4 {
-            let mut buf = [0usize; 4];
-            buf[..steps.len()].copy_from_slice(steps);
-            Self::Inline(buf, steps.len() as u8)
-        } else {
-            Self::Heap(steps.to_vec())
-        }
-    }
-
-    pub(super) fn as_slice(&self) -> &[usize] {
-        match self {
-            Self::Inline(buf, len) => &buf[..usize::from(*len)],
-            Self::Heap(vec) => vec.as_slice(),
-        }
-    }
-
-    pub(super) fn as_mut_slice(&mut self) -> &mut [usize] {
-        match self {
-            Self::Inline(buf, len) => &mut buf[..usize::from(*len)],
-            Self::Heap(vec) => vec.as_mut_slice(),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum NodePath {
-    Root(PathSteps),
-    Detached(usize, PathSteps),
-}
-
 enum ResolvedTarget<'a> {
     Top(&'a mut BlockNode),
     Child {
@@ -158,7 +121,7 @@ pub(super) fn resolve_node_mut<'a>(
 pub(super) fn leaf_content<'a>(
     leaves: &'a BTreeMap<String, CachedLeafBlock>,
     assembled: Option<&'a PageSnapshot>,
-    assembled_paths: &HashMap<String, NodePath>,
+    assembled_paths: &AssembledPaths,
     id: &str,
 ) -> Option<&'a BlockContent> {
     let leaf = leaves.get(id)?;
@@ -167,7 +130,7 @@ pub(super) fn leaf_content<'a>(
         LeafPayload::InAssembled => {
             let snap = assembled?;
             let path = assembled_paths.get(id)?;
-            let node = resolve_node_ref(snap, path)?;
+            let node = resolve_node_ref(snap, &path)?;
             (node.id == id).then_some(&node.content)
         }
     }
@@ -414,14 +377,9 @@ pub(super) fn assemble_snapshot(
     page: &PageDocSession,
     leaves: &mut BTreeMap<String, CachedLeafBlock>,
     surface_ref_registration: Arc<SurfaceRefRegistration>,
-    mut paths: Option<&mut HashMap<String, NodePath>>,
+    mut paths: Option<&mut AssembledPaths>,
 ) -> PageSnapshot {
-    if let Some(map) = paths.as_deref_mut() {
-        map.clear();
-        map.reserve(leaves.len());
-    }
     let mut visited: HashSet<String> = HashSet::with_capacity(leaves.len());
-    let mut cursor: Vec<usize> = Vec::new();
     let root_id = leaves
         .iter()
         .find(|(_, leaf)| leaf.flavour == "affine:page")
@@ -432,8 +390,7 @@ pub(super) fn assemble_snapshot(
             &id,
             0,
             &mut visited,
-            None,
-            &mut cursor,
+            (TOP_ROOT, 0),
             paths.as_deref_mut(),
         )
     });
@@ -455,19 +412,23 @@ pub(super) fn assemble_snapshot(
                 continue;
             }
             let detached_idx = detached.len();
-            cursor.clear();
             if let Some(node) = build_cached_node(
                 leaves,
                 id,
                 0,
                 &mut visited,
-                Some(detached_idx),
-                &mut cursor,
+                (TOP_DETACHED, detached_idx),
                 paths.as_deref_mut(),
             ) {
                 detached.push(node);
             }
         }
+    }
+
+    if let Some(paths) = paths
+        && paths.len() != visited.len()
+    {
+        paths.clear();
     }
 
     let mut non_standard_flags = BTreeMap::new();
@@ -493,40 +454,35 @@ fn build_cached_node(
     id: &str,
     depth: usize,
     visited: &mut HashSet<String>,
-    detached_root: Option<usize>,
-    cursor: &mut Vec<usize>,
-    mut paths: Option<&mut HashMap<String, NodePath>>,
+    position: (u32, usize),
+    mut paths: Option<&mut AssembledPaths>,
 ) -> Option<BlockNode> {
     if depth > MAX_BLOCK_DEPTH || !leaves.contains_key(id) || !visited.insert(id.to_owned()) {
         return None;
     }
-    if let Some(map) = paths.as_deref_mut() {
-        let steps = PathSteps::from_slice(cursor);
-        let path = match detached_root {
-            None => NodePath::Root(steps),
-            Some(idx) => NodePath::Detached(idx, steps),
-        };
-        map.insert(id.to_owned(), path);
-    }
+    let idx = paths
+        .as_deref_mut()
+        .and_then(|paths| {
+            let slot = u32::try_from(position.1).ok()?;
+            paths.register(id.to_owned(), position.0, slot)
+        })
+        .unwrap_or(DEAD);
     let child_ids = {
         let leaf = leaves.get_mut(id)?;
         std::mem::take(&mut leaf.children)
     };
     let mut children = Vec::with_capacity(child_ids.len());
     for child_id in &child_ids {
-        cursor.push(children.len());
         if let Some(child) = build_cached_node(
             leaves,
             child_id,
             depth + 1,
             visited,
-            detached_root,
-            cursor,
+            (idx, children.len()),
             paths.as_deref_mut(),
         ) {
             children.push(child);
         }
-        cursor.pop();
     }
     assign_numbered_indices(&mut children);
 
@@ -668,7 +624,7 @@ pub(super) fn apply_patch_node_from_leaf(node: &mut BlockNode, leaf: &mut Cached
 pub(super) fn try_patch_assembled(
     snap: &mut PageSnapshot,
     leaves: &mut BTreeMap<String, CachedLeafBlock>,
-    paths: &HashMap<String, NodePath>,
+    paths: &AssembledPaths,
     dirty_ids: &BTreeSet<String>,
 ) -> bool {
     for id in dirty_ids {
@@ -676,7 +632,7 @@ pub(super) fn try_patch_assembled(
             return false;
         };
         let in_root = matches!(path, NodePath::Root(_));
-        let Some(target) = resolve_target(snap, path) else {
+        let Some(target) = resolve_target(snap, &path) else {
             return false;
         };
         let (flavour, flags, deltas) = match target {

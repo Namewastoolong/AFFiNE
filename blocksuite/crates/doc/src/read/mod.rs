@@ -86,6 +86,7 @@ impl TextAlign {
     }
 }
 
+mod assembled_paths;
 mod block_lookup;
 mod cache;
 mod cache_assemble;

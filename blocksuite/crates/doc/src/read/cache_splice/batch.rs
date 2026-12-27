@@ -14,9 +14,10 @@ use crate::{
     DocResult,
     read::{
         BlockContent, BlockNode, PageSnapshot,
+        assembled_paths::NodePath,
         cache::{SnapshotReadCache, decode_leaf_block},
         cache_assemble::{
-            NodePath, apply_patch_node_from_leaf, can_patch_node_from_leaf, resolve_node_mut,
+            apply_patch_node_from_leaf, can_patch_node_from_leaf, resolve_node_mut,
             resolve_node_ref,
         },
         content_summary::{NodeContentFlags, SubtreeSummary},
@@ -24,7 +25,7 @@ use crate::{
     session::{PageDocSession, SelectionSnapshot},
 };
 
-use super::{DirectTopologyHint, is_numbered_list, shift_trailing_sibling_paths};
+use super::{DirectTopologyHint, is_numbered_list};
 
 fn matches_delete_commit(
     commits: &[SessionCommit<SelectionSnapshot>],
@@ -227,10 +228,7 @@ impl SnapshotReadCache {
             return None;
         }
         let first_id = removed_ids.first()?;
-        let first = self
-            .assembled_paths
-            .get(first_id)?
-            .child_slot_of(parent_path)?;
+        let first = self.assembled_paths.child_slot_of(first_id, parent_id)?;
         let end = first.checked_add(removed_ids.len())?;
         // Without an edited block, the block beside the range takes no part in the deletion.
         let (span_start, span_end, edited_slot) = match (edited_id, edited_after) {
@@ -281,7 +279,7 @@ impl SnapshotReadCache {
                 || !(is_body_leaf(node) || (removable_divider && node.children.is_empty()))
                 || !leaf.children.is_empty()
                 || leaf.flavour != node.flavour
-                || self.assembled_paths.get(id)?.child_slot_of(parent_path) != Some(slot)
+                || self.assembled_paths.child_slot_of(id, parent_id) != Some(slot)
             {
                 return None;
             }
@@ -318,7 +316,7 @@ impl SnapshotReadCache {
         };
         let Some(range) = self.validate_delete_range(
             snap,
-            parent_path,
+            &parent_path,
             parent_id,
             edited_id,
             removed_ids,
@@ -343,7 +341,7 @@ impl SnapshotReadCache {
             return Ok(false);
         };
         let removal = snap.prepare_remove_children(parent_id, range.start, removed_ids);
-        let Some(parent) = resolve_node_mut(snap, parent_path) else {
+        let Some(parent) = resolve_node_mut(snap, &parent_path) else {
             return Ok(false);
         };
         let edited_delta = if let Some((id, leaf)) = &mut edited {
@@ -371,16 +369,15 @@ impl SnapshotReadCache {
         let removed_summary = SubtreeSummary::of_slice(&parent.children[range.clone()]);
         parent.children.drain(range.clone());
         parent_leaf.children.drain(range);
-        let parent_depth = parent_path.depth();
-        shift_trailing_sibling_paths(
-            &parent.children[first..],
+        self.assembled_paths.remove_children(
+            parent_id,
             first,
-            parent_depth,
-            &mut self.assembled_paths,
+            &parent_leaf.children,
+            removed_ids.iter().map(String::as_str),
+            snap,
         );
         for id in removed_ids {
             self.leaves.remove(id);
-            self.assembled_paths.remove(id);
             snap.lookup.remove_trimmed_flag(id);
         }
         snap.commit_remove_children(removal);

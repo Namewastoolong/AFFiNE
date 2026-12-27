@@ -22,11 +22,12 @@ use crate::{
 use super::{
     BlockContent, BlockLookup, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot, RawBlock,
     SnapshotReadMode, SnapshotReader, any_as_f64,
+    assembled_paths::AssembledPaths,
     block_lookup::{
         TRIM_SURFACE_ELEMENTS, TrimmedPropsMeta, standard_trimmed_mask, trimmed_prop_bit,
     },
     cache_assemble::{
-        CachedLeafBlock, CachedSurfaceElements, LeafPayload, NodePath, OwnedLeafPayload,
+        CachedLeafBlock, CachedSurfaceElements, LeafPayload, OwnedLeafPayload,
         SurfaceElementDirtyPatch, assemble_snapshot, assign_numbered_indices,
         decode_surface_element, leaf_content, patch_surface_leaf_parts, reclaim_from_prev,
         resolve_node_mut, resolve_node_ref, surface_has_mindmap,
@@ -52,7 +53,7 @@ pub(crate) struct SnapshotReadCache {
     pub(super) page_block_ids: BTreeSet<String>,
     pub(super) evicted_topology: HashMap<String, (String, Vec<String>)>,
     pub(super) assembled: Option<Arc<PageSnapshot>>,
-    pub(super) assembled_paths: HashMap<String, NodePath>,
+    pub(super) assembled_paths: AssembledPaths,
     pub(super) assembled_dirty_blocks: BTreeSet<String>,
     pub(super) assembled_full_rebuild: bool,
     pub(super) searchable_projector: Option<SearchableProjector>,
@@ -299,7 +300,12 @@ impl PageDocSession {
                 true
             }
         };
-        if needs_rebuild {
+        let paths_missing = cache.assembled_paths.is_empty()
+            && cache
+                .assembled
+                .as_ref()
+                .is_some_and(|snap| snap.root.is_some() || !snap.detached.is_empty());
+        if needs_rebuild || paths_missing {
             let had_assembled = cache.assembled.is_some();
             let prev_arc = cache.assembled.take();
             if let Some(prev_arc) = prev_arc {
@@ -312,7 +318,7 @@ impl PageDocSession {
             let rebuild_paths =
                 cache.assembled_full_rebuild || !had_assembled || cache.assembled_paths.is_empty();
             let snap = if rebuild_paths {
-                let mut new_paths = HashMap::with_capacity(cache.leaves.len());
+                let mut new_paths = AssembledPaths::with_capacity(cache.leaves.len());
                 let snap =
                     assemble_snapshot(self, &mut cache.leaves, registration, Some(&mut new_paths));
                 cache.assembled_paths = new_paths;
@@ -408,7 +414,7 @@ impl PageDocSession {
                     if !cache.assembled_full_rebuild
                         && let Some(snap) = cache.assembled.as_mut().and_then(Arc::get_mut)
                         && let Some(path) = cache.assembled_paths.get(&sid)
-                        && let Some(node) = resolve_node_mut(snap, path)
+                        && let Some(node) = resolve_node_mut(snap, &path)
                         && node.id == sid
                         && node.flavour == "affine:surface"
                         && leaf.flavour == "affine:surface"
@@ -426,7 +432,7 @@ impl PageDocSession {
                         }
                     } else if let Some(snap) = cache.assembled.as_deref()
                         && let Some(path) = cache.assembled_paths.get(&sid)
-                        && let Some(node) = resolve_node_ref(snap, path)
+                        && let Some(node) = resolve_node_ref(snap, &path)
                         && node.id == sid
                         && node.flavour == "affine:surface"
                         && leaf.flavour == "affine:surface"

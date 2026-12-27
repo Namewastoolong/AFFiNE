@@ -10,16 +10,14 @@ use crate::{
     DocResult,
     read::{
         BlockContent, BlockNode, MAX_BLOCK_DEPTH, PageSnapshot,
+        assembled_paths::NodePath,
         cache::SnapshotReadCache,
-        cache_assemble::{CachedLeafBlock, NodePath, resolve_node_mut, resolve_node_ref},
+        cache_assemble::{CachedLeafBlock, resolve_node_mut, resolve_node_ref},
     },
     session::{PageDocSession, SelectionSnapshot},
 };
 
-use super::{
-    DirectTopologyHint, batch::under_collapsed_heading, is_numbered_list,
-    shift_trailing_sibling_paths,
-};
+use super::{DirectTopologyHint, batch::under_collapsed_heading, is_numbered_list};
 
 fn matches_reparent_commit(
     commits: &[SessionCommit<SelectionSnapshot>],
@@ -246,10 +244,12 @@ impl SnapshotReadCache {
         let old_path = self.assembled_paths.get(old_parent_id)?;
         let same_parent = old_parent_id == new_parent_id;
         let new_path = if same_parent {
-            old_path
+            None
         } else {
-            self.assembled_paths.get(new_parent_id)?
+            Some(self.assembled_paths.get(new_parent_id)?)
         };
+        let new_path = new_path.as_ref().unwrap_or(&old_path);
+        let old_path = &old_path;
         if new_path.depth() >= MAX_BLOCK_DEPTH {
             return None;
         }
@@ -270,7 +270,7 @@ impl SnapshotReadCache {
             || !same_children(moved, moved_leaf)
             || !(is_body_parent(moved)
                 || matches!(moved.content, BlockContent::Code { .. }) && is_expanded(moved))
-            || self.assembled_paths.get(moved_id)?.child_slot_of(old_path) != Some(old_slot)
+            || self.assembled_paths.child_slot_of(moved_id, old_parent_id) != Some(old_slot)
         {
             return None;
         }
@@ -303,21 +303,20 @@ impl SnapshotReadCache {
             }
 
             if old_slot != new_slot {
-                let depth = old_path.depth();
                 let parent = resolve_node_mut(snap, old_path)?;
                 let children = &mut self.leaves.get_mut(old_parent_id)?.children;
-                let moved_id = children.remove(old_slot);
-                children.insert(new_slot, moved_id);
+                let child_id = children.remove(old_slot);
+                children.insert(new_slot, child_id);
                 let moved = parent.children.remove(old_slot);
                 parent.children.insert(new_slot, moved);
 
-                let lo = old_slot.min(new_slot);
-                let hi = old_slot.max(new_slot);
-                shift_trailing_sibling_paths(
-                    &parent.children[lo..=hi],
-                    lo,
-                    depth,
-                    &mut self.assembled_paths,
+                self.assembled_paths.reparent(
+                    moved_id,
+                    old_parent_id,
+                    new_parent_id,
+                    old_slot,
+                    new_slot,
+                    children,
                 );
                 // Reordering within root keeps RootContentSummary unchanged.
                 snap.reorder_lookup_child(old_parent_id, old_slot, new_slot);
@@ -330,25 +329,29 @@ impl SnapshotReadCache {
         }
 
         // In either move the inner parent precedes the outer slot. Its path stays valid.
-        let (outer_path, inner_path, inner_slot, indent) =
-            if let Some(slot) = new_path.child_slot_of(old_path) {
-                if old_slot.checked_sub(1) != Some(slot)
-                    || new_slot != new_parent.children.len()
-                    || under_collapsed_heading(&new_parent.children)
-                {
-                    return None;
-                }
-                (old_path, new_path, slot, true)
-            } else {
-                let slot = old_path.child_slot_of(new_path)?;
-                if new_slot.checked_sub(1) != Some(slot)
-                    || old_slot + 1 != old_parent.children.len()
-                    || under_collapsed_heading(&old_parent.children[..old_slot])
-                {
-                    return None;
-                }
-                (new_path, old_path, slot, false)
-            };
+        let (outer_path, inner_path, inner_slot, indent) = if let Some(slot) = self
+            .assembled_paths
+            .child_slot_of(new_parent_id, old_parent_id)
+        {
+            if old_slot.checked_sub(1) != Some(slot)
+                || new_slot != new_parent.children.len()
+                || under_collapsed_heading(&new_parent.children)
+            {
+                return None;
+            }
+            (old_path, new_path, slot, true)
+        } else {
+            let slot = self
+                .assembled_paths
+                .child_slot_of(old_parent_id, new_parent_id)?;
+            if new_slot.checked_sub(1) != Some(slot)
+                || old_slot + 1 != old_parent.children.len()
+                || under_collapsed_heading(&old_parent.children[..old_slot])
+            {
+                return None;
+            }
+            (new_path, old_path, slot, false)
+        };
         visible_body_path(snap, inner_path)?;
         if [
             old_slot
@@ -367,9 +370,6 @@ impl SnapshotReadCache {
             return None;
         }
 
-        let old_depth = old_path.depth();
-        let new_depth = new_path.depth();
-        let moved_path = new_path.child(new_slot);
         let patch = snap.prepare_reparent_child(old_parent_id, new_parent_id, moved_id, old_slot);
         let outer = resolve_node_mut(snap, outer_path)?;
         let moved_child_id = self
@@ -382,22 +382,24 @@ impl SnapshotReadCache {
             .children
             .insert(new_slot, moved_child_id);
 
-        let (old_tail, new_tail) = if indent {
+        if indent {
             let moved = outer.children.remove(old_slot);
             let children = &mut outer.children[inner_slot].children;
             super::reserve_block_children(children, 1);
             children.push(moved);
-            (&outer.children[old_slot..], &[][..])
         } else {
             let moved = outer.children[inner_slot].children.remove(old_slot);
             super::reserve_block_children(&mut outer.children, 1);
             outer.children.insert(new_slot, moved);
-            (&[][..], &outer.children[new_slot + 1..])
-        };
-        // The inner parent changes at its end. Only the outer parent can have trailing paths.
-        shift_trailing_sibling_paths(old_tail, old_slot, old_depth, &mut self.assembled_paths);
-        shift_trailing_sibling_paths(new_tail, new_slot + 1, new_depth, &mut self.assembled_paths);
-        *self.assembled_paths.get_mut(moved_id)? = moved_path;
+        }
+        self.assembled_paths.reparent(
+            moved_id,
+            old_parent_id,
+            new_parent_id,
+            old_slot,
+            new_slot,
+            &[],
+        );
         // Both ends stay in root with unchanged node content, so RootContentSummary stays valid.
         snap.commit_reparent_child(patch, moved_id, new_slot);
         #[cfg(test)]

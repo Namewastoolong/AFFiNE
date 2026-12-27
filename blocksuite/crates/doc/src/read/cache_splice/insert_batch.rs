@@ -11,10 +11,11 @@ use crate::{
     DocResult,
     read::{
         BlockContent, BlockNode, PageSnapshot,
+        assembled_paths::NodePath,
         cache::{SnapshotReadCache, decode_leaf_block},
         cache_assemble::{
-            CachedLeafBlock, LeafPayload, NodePath, apply_patch_node_from_leaf,
-            can_patch_node_from_leaf, resolve_node_mut, resolve_node_ref,
+            CachedLeafBlock, LeafPayload, apply_patch_node_from_leaf, can_patch_node_from_leaf,
+            resolve_node_mut, resolve_node_ref,
         },
         content_summary::{NodeContentFlags, SubtreeSummary},
     },
@@ -24,7 +25,7 @@ use crate::{
 use super::{
     DirectTopologyHint,
     batch::{is_body_content, under_collapsed_heading},
-    is_numbered_list, reserve_block_children, shift_trailing_sibling_paths,
+    is_numbered_list, reserve_block_children,
 };
 
 /// Accept only the changes of one direct insert: the new entries of the blocks map, one change
@@ -285,11 +286,7 @@ impl SnapshotReadCache {
         ) else {
             return Ok(None);
         };
-        let Some(slot) = self
-            .assembled_paths
-            .get(anchor_id)
-            .and_then(|path| path.child_slot_of(parent_path))
-        else {
+        let Some(slot) = self.assembled_paths.child_slot_of(anchor_id, parent_id) else {
             return Ok(None);
         };
         let next = parent.children.get(slot + 1);
@@ -415,7 +412,6 @@ impl SnapshotReadCache {
         else {
             return Ok(false);
         };
-        let parent_path = parent_path.clone();
         let Some(slot) = self.validate_insert_batch(
             page,
             snap,
@@ -493,21 +489,16 @@ impl SnapshotReadCache {
         }
         let inserted_summary = SubtreeSummary::of_slice(&nodes);
         let first = if *before { slot } else { slot + 1 };
-        let end = first + nodes.len();
         reserve_block_children(&mut parent.children, nodes.len());
         parent.children.splice(first..first, nodes);
         parent_leaf
             .children
             .splice(first..first, inserted_ids.iter().cloned());
-        for (at, id) in (first..).zip(inserted_ids) {
-            self.assembled_paths
-                .insert(id.clone(), parent_path.child(at));
-        }
-        shift_trailing_sibling_paths(
-            &parent.children[end..],
-            end,
-            parent_path.depth(),
-            &mut self.assembled_paths,
+        self.assembled_paths.insert_children(
+            parent_id,
+            first,
+            &parent_leaf.children,
+            inserted_ids.iter().map(String::as_str),
         );
         snap.insert_lookup_children(parent_id, first, inserted_ids);
         snap.lookup

@@ -7,10 +7,7 @@ use y_octo::{Any, PathSegment, SessionCommit, SessionOriginKind, TextDeltaOp, Te
 
 use crate::session::{PageDocSession, SelectionSnapshot};
 
-use super::{
-    BlockContent, PageSnapshot, RichText,
-    cache_assemble::{NodePath, resolve_node_ref},
-};
+use super::{BlockContent, PageSnapshot, RichText, cache_assemble::resolve_node_ref};
 
 #[derive(Default)]
 pub(crate) struct MentionIndex {
@@ -164,17 +161,18 @@ impl PageDocSession {
             let page = self.read_page_snapshot_arc().ok()?;
             let cache = self.snapshot_cache_mut();
             if !index.initialized
+                || cache.assembled_paths.is_empty()
                 || index.root_id.as_deref() != page.root.as_ref().map(|node| node.id.as_str())
             {
                 index.rebuild(&page);
             } else {
                 let node = |id: &str| {
-                    cache
-                        .assembled_paths
-                        .get(id)
-                        .filter(|path| matches!(path, NodePath::Root(_)))
-                        .and_then(|path| resolve_node_ref(&page, path))
-                        .filter(|node| node.id == id)
+                    let paths = &cache.assembled_paths;
+                    if !paths.is_in_root(id) {
+                        return None;
+                    }
+                    let block = resolve_node_ref(&page, &paths.get(id)?)?;
+                    (block.id == id).then_some(block)
                 };
                 index.update_children(node);
                 for id in std::mem::take(&mut index.dirty) {
