@@ -1,6 +1,178 @@
-use ui::{Bounds, Pixels, TextSystem, TransformationMatrix};
+use std::collections::HashMap;
+use std::ops::Range;
 
-use crate::block_flow::{FlowBlock, FlowLayout};
+use ui::{
+    App, BorderStyle, Bounds, ContentMask, Corners, Edges, Pixels, ScaledPixels, TextSystem,
+    TransformationMatrix, Window, point, px, size,
+};
+
+use crate::block_flow::{AudioPlaybackPaint, BlockPaint, FlowBlock, FlowLayout};
+use crate::theme::Palette;
+
+use super::{
+    NOTE_CARD_PADDING, NOTE_ORDER_BADGE_GAP, NOTE_ORDER_BADGE_SIZE, PaintNote, WorldRect,
+    overlays::EditingOverlay,
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_note_item(
+    note: &PaintNote,
+    cull_world: WorldRect,
+    camera_zoom: f32,
+    capturing: bool,
+    editing_page_note_id: Option<&str>,
+    palette: &Palette,
+    editing_overlay: Option<&EditingOverlay>,
+    active_note_id: Option<&str>,
+    active_note_hover: Option<&(String, String, Option<(String, String)>, Range<u64>)>,
+    audio_paints: Option<&HashMap<String, AudioPlaybackPaint>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let card = note.card_rect(editing_page_note_id == Some(note.id.as_str()));
+    if !card.intersects(cull_world) {
+        return;
+    }
+    note.paint_card(card, window);
+    // Compact Page reading-order badge, rendered ONLY when this Page Note is selected.
+    if !capturing && let Some(ref badge_inline) = note.page_order_badge {
+        let inv_zoom = 1.0 / camera_zoom.max(0.1);
+        let badge_box = NOTE_ORDER_BADGE_SIZE;
+        let header_y = card.y - (badge_box + NOTE_ORDER_BADGE_GAP) * inv_zoom;
+        let hdr_xform = TransformationMatrix::unit()
+            .translate(point(ScaledPixels(card.x), ScaledPixels(header_y)))
+            .scale(size(inv_zoom, inv_zoom))
+            .translate(point(ScaledPixels(-card.x), ScaledPixels(-header_y)));
+        window.with_paint_transformation(hdr_xform, |window| {
+            window.paint_quad(ui::quad(
+                Bounds::new(
+                    point(px(card.x), px(header_y)),
+                    size(px(badge_box), px(badge_box)),
+                ),
+                Corners::all(px(6.0)),
+                palette.panel,
+                Edges::all(px(1.0)),
+                palette.border,
+                BorderStyle::Solid,
+            ));
+            window.paint_quad(
+                ui::fill(
+                    Bounds::new(
+                        point(px(card.x + 3.0), px(header_y + 3.0)),
+                        size(px(18.0), px(18.0)),
+                    ),
+                    palette.brand.opacity(0.16),
+                )
+                .corner_radii(px(4.0)),
+            );
+            badge_inline.paint(point(px(card.x + 3.0), px(header_y + 3.0)), window, cx);
+        });
+    }
+
+    let scale_transform = TransformationMatrix::unit()
+        .translate(point(ScaledPixels(note.rect.x), ScaledPixels(note.rect.y)))
+        .scale(size(note.scale, note.scale))
+        .translate(point(
+            ScaledPixels(-note.rect.x),
+            ScaledPixels(-note.rect.y),
+        ));
+    let inner_bounds = Bounds::new(
+        point(
+            px(note.rect.x + NOTE_CARD_PADDING),
+            px(note.rect.y + NOTE_CARD_PADDING),
+        ),
+        size(
+            px((note.rect.w / note.scale - 2.0 * NOTE_CARD_PADDING).max(0.0)),
+            px((note.rect.h / note.scale - 2.0 * NOTE_CARD_PADDING).max(0.0)),
+        ),
+    );
+    window.with_paint_transformation(scale_transform, |window| {
+        window.with_local_paint_mask(
+            ContentMask {
+                bounds: inner_bounds,
+            },
+            |window| {
+                let active_sel = match editing_overlay {
+                    Some(EditingOverlay {
+                        id,
+                        is_note: true,
+                        text_selections,
+                        ..
+                    }) if id == &note.id => Some(text_selections),
+                    _ => None,
+                };
+                let note_hover = active_note_id
+                    .filter(|id| *id == note.id)
+                    .and(active_note_hover)
+                    .filter(|(h_note, _, _, _)| h_note == &note.id);
+                let blocks = if capturing {
+                    &note.layout.blocks[..]
+                } else {
+                    visible_blocks(
+                        &note.layout,
+                        window.content_mask().bounds,
+                        inner_bounds,
+                        window.paint_transformation(),
+                        window.scale_factor(),
+                        cx.text_system(),
+                    )
+                };
+                for block in blocks {
+                    let origin = point(
+                        px(note.rect.x + NOTE_CARD_PADDING + block.x),
+                        px(note.rect.y + NOTE_CARD_PADDING + block.y),
+                    );
+                    let mut bp = BlockPaint::default();
+                    bp.audio = audio_paints.and_then(|m| m.get(&block.block_id)).cloned();
+                    if let Some(sels) = active_sel {
+                        bp.text_selection = sels.get(&block.block_id).cloned();
+                    }
+                    if let Some((_, h_block, h_cell, h_range)) = note_hover
+                        && h_block == &block.block_id
+                    {
+                        if let Some((row_id, col_id)) = h_cell {
+                            bp.hovered_table_cell =
+                                Some((row_id.clone(), col_id.clone(), h_range.clone()));
+                        } else {
+                            bp.hovered_link = Some(h_range.clone());
+                        }
+                    }
+                    block.body.paint(origin, &bp, window, cx);
+                }
+                if let Some(EditingOverlay {
+                    id,
+                    is_note: true,
+                    sel_rects,
+                    caret,
+                    ..
+                }) = editing_overlay
+                    && id == &note.id
+                {
+                    for sr in sel_rects {
+                        let sb = Bounds::new(
+                            point(
+                                px(note.rect.x + NOTE_CARD_PADDING + sr.x),
+                                px(note.rect.y + NOTE_CARD_PADDING + sr.y),
+                            ),
+                            size(px(sr.w), px(sr.h)),
+                        );
+                        window.paint_quad(ui::fill(sb, palette.brand.opacity(0.22)));
+                    }
+                    if let Some(caret) = caret {
+                        let cb = Bounds::new(
+                            point(
+                                px(note.rect.x + NOTE_CARD_PADDING + caret.x),
+                                px(note.rect.y + NOTE_CARD_PADDING + caret.y),
+                            ),
+                            size(px(caret.w.max(2.0)), px(caret.h.max(16.0))),
+                        );
+                        window.paint_quad(ui::fill(cb, palette.brand));
+                    }
+                }
+            },
+        );
+    });
+}
 
 pub(super) fn visible_blocks<'a>(
     layout: &'a FlowLayout,

@@ -3,26 +3,31 @@
 mod note_body;
 #[cfg(test)]
 mod note_render_tests;
+mod overlays;
 mod spatial_items;
 
+#[cfg(test)]
+use ui::TransformationMatrix;
 use ui::{
-    AnyElement, Background, BorderStyle, Bounds, ContentMask, Corners, Edges, ScaledPixels,
-    TransformationMatrix, Window, canvas, div, point, prelude::*, px, size,
+    AnyElement, Background, Bounds, ContentMask, Window, canvas, div, point, prelude::*, px, size,
 };
 
-use crate::block_flow::{BlockPaint, FlowRect};
-
 use super::{
-    EDGELESS_VIEWPORT_ID, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCanvasState, EdgelessInlineEdit,
-    EdgelessRenderInput, EdgelessTool, FRAME_RADIUS, LabelTarget, MindmapDragPaint,
-    NOTE_CARD_PADDING, PaintItem, PaintSurfaceBlock, PreparedEdgelessScene, WorldRect, bg_grid_gap,
+    EDGELESS_VIEWPORT_ID, EMBED_SYNCED_HEADER_HEIGHT, EdgelessCamera, EdgelessCanvasState,
+    EdgelessGesture, EdgelessInlineEdit, EdgelessRenderInput, EdgelessTool, FRAME_RADIUS,
+    LabelTarget, MindmapDragPaint, NOTE_CARD_PADDING, PaintEdgelessText, PaintItem,
+    PaintSurfaceBlock, PreparedEdgelessScene, WorldRect, bg_grid_gap,
     build_edgeless_authoring_overlay,
-    canvas::{PaintFrame, PaintNote, SyncedDocCard},
-    canvas_caption_shift, prepare_edgeless_scene,
+    canvas::{NOTE_ORDER_BADGE_GAP, NOTE_ORDER_BADGE_SIZE, PaintFrame, PaintNote, SyncedDocCard},
+    canvas_caption_shift,
+    eraser::ERASE_TARGET_OPACITY,
+    hovered_frame_for_drag, prepare_edgeless_scene,
     remote_presence::build_remote_presence_overlay_with_lookup,
     scene_surfaces::GroupTitleMeta,
     world_rect,
 };
+
+use overlays::{CanvasOverlays, EditingOverlay, build_snapshot_markers, prepare_canvas_overlays};
 
 /// Resolve the default canvas hover cursor for active authoring creation tools.
 ///
@@ -127,86 +132,17 @@ pub fn build_edgeless_layer_prepared(
     let visible_world =
         camera.visible_world_bounds(size(px(input.viewport_width), px(input.viewport_height)));
 
-    let snapshot_markers = if capturing {
-        Vec::new()
-    } else {
-        ui::harness::snapshot_children(|markers| {
-            let vp_origin = point(px(0.0), px(0.0));
-            let push_marker = |markers: &mut Vec<AnyElement>,
-                               id: ui::SnapshotId,
-                               rect: WorldRect,
-                               text: Option<&str>| {
-                let tl = camera.world_to_screen(point(px(rect.x), px(rect.y)), vp_origin);
-                let br =
-                    camera.world_to_screen(point(px(rect.right()), px(rect.bottom())), vp_origin);
-                let x = f32::from(tl.x);
-                let y = f32::from(tl.y);
-                let w = f32::from(br.x) - x;
-                let h = f32::from(br.y) - y;
-                if x >= 0.0
-                    && y >= 0.0
-                    && x + w <= input.viewport_width
-                    && y + h <= input.viewport_height
-                    && w >= 1.0
-                    && h >= 1.0
-                {
-                    let mut el = div()
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .w(px(w))
-                        .h(px(h))
-                        .snapshot(id, Some(ui::snap_id!("{EDGELESS_VIEWPORT_ID}")));
-                    if let Some(t) = text {
-                        el = el.snapshot_text(t);
-                    }
-                    markers.push(el.into_any_element());
-                }
-            };
-            for frame in &frames {
-                push_marker(
-                    markers,
-                    ui::snap_id!("edgeless.frame.{}", frame.id),
-                    frame.rect,
-                    Some(frame.title.as_str()),
-                );
-            }
-            for layout in surfaces.iter() {
-                for (id, bounds) in layout.bounds() {
-                    push_marker(
-                        markers,
-                        ui::snap_id!("edgeless.surface.{id}"),
-                        world_rect(bounds),
-                        None,
-                    );
-                }
-            }
-            for note in &notes {
-                push_marker(
-                    markers,
-                    ui::snap_id!("edgeless.note.{}", note.id),
-                    note.rect,
-                    None,
-                );
-            }
-            for et in &texts {
-                push_marker(
-                    markers,
-                    ui::snap_id!("edgeless.text.{}", et.id),
-                    et.world_aabb,
-                    None,
-                );
-            }
-            for sb in &surface_blocks {
-                push_marker(
-                    markers,
-                    ui::snap_id!("edgeless.block.{}", sb.id),
-                    sb.world_aabb,
-                    None,
-                );
-            }
-        })
-    };
+    let snapshot_markers = build_snapshot_markers(
+        capturing,
+        camera,
+        input.viewport_width,
+        input.viewport_height,
+        &frames,
+        &surfaces,
+        &notes,
+        &texts,
+        &surface_blocks,
+    );
 
     let frame_border = theme
         .css_var("--affine-v2-edgeless-frame-border-default")
@@ -227,7 +163,7 @@ pub fn build_edgeless_layer_prepared(
                 .filter(|note| note.id == id)
                 .map(|note| note.id.clone())
         });
-    let (
+    let CanvasOverlays {
         hovered_frame_id,
         remote_presence_overlays,
         authoring_overlays,
@@ -240,166 +176,19 @@ pub fn build_edgeless_layer_prepared(
         faded_items,
         faded_opacity,
         prepared_group_titles,
-    ) = if capturing {
-        (
-            None,
-            Vec::new(),
-            Vec::new(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            std::collections::HashSet::new(),
-            super::eraser::ERASE_TARGET_OPACITY,
-            Vec::new(),
-        )
-    } else {
-        let hovered = super::hovered_frame_for_drag(
-            &state.authoring.painted_items,
-            state.authoring.gesture.as_ref(),
-        );
-        let authoring = &state.authoring;
-        let remote = build_remote_presence_overlay_with_lookup(
-            &state.remote_peers,
-            |id| {
-                // The index stores the last item for each ID. Remote selections use the first.
-                if authoring.painted_index_by_id.len() == authoring.painted_items.len() {
-                    authoring.painted_item(id)
-                } else {
-                    authoring.painted_items.iter().find(|item| item.id == id)
-                }
-            },
-            camera,
-            input.viewport_width,
-            input.viewport_height,
-            input.locale,
-        );
-        let authoring = build_edgeless_authoring_overlay(
-            authoring,
-            camera,
-            input.viewport_width,
-            input.viewport_height,
-            &palette,
-            theme,
-            input.locale,
-            window,
-            editing_page_note_id.is_some(),
-        );
-        let editing: Option<(
-            String,
-            bool,
-            Vec<FlowRect>,
-            Option<FlowRect>,
-            std::collections::HashMap<String, std::ops::Range<u64>>,
-        )> = input
-            .editing_selection
-            .as_ref()
-            .and_then(|(editing_id, is_note, sel, focus)| {
-                let layout = state.cached_block_layout(editing_id, *is_note)?;
-                let sel_rects = crate::overlays::text_selection_rects(
-                    sel,
-                    &layout,
-                    crate::overlays::TextSelectionStyle::EDGELESS,
-                );
-                let mut text_selections = std::collections::HashMap::new();
-                if *is_note
-                    && !sel.empty()
-                    && let Some((start, end, start_idx, end_idx, _)) = sel.ordered(&layout)
-                {
-                    if start_idx == end_idx {
-                        if start.offset() < end.offset() {
-                            text_selections
-                                .insert(start.block_id.clone(), start.offset()..end.offset());
-                        }
-                    } else {
-                        text_selections.insert(start.block_id.clone(), start.offset()..u64::MAX);
-                        for block in &layout.blocks[start_idx + 1..end_idx] {
-                            text_selections.insert(block.block_id.clone(), 0..u64::MAX);
-                        }
-                        if end.offset() > 0 {
-                            text_selections.insert(end.block_id.clone(), 0..end.offset());
-                        }
-                    }
-                }
-                let caret = sel
-                    .empty()
-                    .then(|| {
-                        layout
-                            .block(&focus.block_id)
-                            .and_then(|b| b.caret_rect(focus.caret))
-                    })
-                    .flatten();
-                Some((
-                    editing_id.clone(),
-                    *is_note,
-                    sel_rects,
-                    caret,
-                    text_selections,
-                ))
-            });
-        let active_note_hover = state.authoring.active_note_hover.clone();
-        let active_note_id = active_note_hover.as_ref().and_then(|_| {
-            state
-                .authoring
-                .editing_spatial_block()
-                .filter(|(_, is_note)| *is_note)
-                .map(|(id, _)| id.to_owned())
-        });
-        let label_id = match &state.authoring.inline_edit {
-            Some(EdgelessInlineEdit::Label(ed)) => Some(ed.target.item_id().to_string()),
-            _ => None,
-        };
-        let label_shift = match &state.authoring.gesture {
-            Some(super::EdgelessGesture::DragConnectorLabel(drag)) => drag.preview.map(|preview| {
-                (
-                    drag.id.clone(),
-                    (
-                        (preview.xywh[0] - drag.rect[0]) as f32,
-                        (preview.xywh[1] - drag.rect[1]) as f32,
-                    ),
-                )
-            }),
-            _ => None,
-        };
-        let branch = match &state.authoring.gesture {
-            Some(super::EdgelessGesture::DragMindmapBranch(drag)) => drag.paint_state(),
-            _ => None,
-        };
-        let (faded_items, faded_opacity) = match (&state.authoring.gesture, &branch) {
-            (_, Some(drag)) => (drag.moving.iter().cloned().collect(), 0.3),
-            (Some(super::EdgelessGesture::Erase { targets, .. }), _) => (
-                targets.iter().cloned().collect(),
-                super::eraser::ERASE_TARGET_OPACITY,
-            ),
-            _ => (std::collections::HashSet::new(), 1.0),
-        };
-        let prepared_group_titles = spatial_items::prepare_group_titles(
-            state,
-            &surfaces,
-            &group_titles,
-            &order,
-            label_id.as_deref(),
-            camera.zoom,
-            theme,
-            window,
-        );
-        (
-            hovered,
-            remote,
-            authoring,
-            editing,
-            active_note_hover,
-            active_note_id,
-            label_id,
-            label_shift,
-            branch,
-            faded_items,
-            faded_opacity,
-            prepared_group_titles,
-        )
-    };
+    } = prepare_canvas_overlays(
+        state,
+        input,
+        camera,
+        &palette,
+        theme,
+        &surfaces,
+        &group_titles,
+        &order,
+        editing_page_note_id.as_deref(),
+        capturing,
+        window,
+    );
 
     let paint_canvas = canvas(
         move |bounds, window, cx| {
@@ -477,187 +266,20 @@ pub fn build_edgeless_layer_prepared(
                                 cx,
                             ),
                             PaintItem::Note(i) => {
-                                let note = &notes[i];
-                                let card = note.card_rect(
-                                    editing_page_note_id.as_deref() == Some(note.id.as_str()),
+                                note_body::paint_note_item(
+                                    &notes[i],
+                                    cull_world,
+                                    camera.zoom,
+                                    capturing,
+                                    editing_page_note_id.as_deref(),
+                                    &palette,
+                                    editing_overlay.as_ref(),
+                                    active_note_id.as_deref(),
+                                    active_note_hover.as_ref(),
+                                    audio_paints.as_ref(),
+                                    window,
+                                    cx,
                                 );
-                                if !card.intersects(cull_world) {
-                                    return;
-                                }
-                                note.paint_card(card, window);
-                                // Compact Page reading-order badge, rendered ONLY when this Page Note is selected.
-                                if !capturing && let Some(ref badge_inline) = note.page_order_badge
-                                {
-                                    let inv_zoom = 1.0 / camera.zoom.max(0.1);
-                                    let badge_box = super::canvas::NOTE_ORDER_BADGE_SIZE;
-                                    let header_y = card.y
-                                        - (badge_box + super::canvas::NOTE_ORDER_BADGE_GAP)
-                                            * inv_zoom;
-                                    let hdr_xform = TransformationMatrix::unit()
-                                        .translate(point(
-                                            ScaledPixels(card.x),
-                                            ScaledPixels(header_y),
-                                        ))
-                                        .scale(size(inv_zoom, inv_zoom))
-                                        .translate(point(
-                                            ScaledPixels(-card.x),
-                                            ScaledPixels(-header_y),
-                                        ));
-                                    window.with_paint_transformation(hdr_xform, |window| {
-                                        window.paint_quad(ui::quad(
-                                            Bounds::new(
-                                                point(px(card.x), px(header_y)),
-                                                size(px(badge_box), px(badge_box)),
-                                            ),
-                                            Corners::all(px(6.0)),
-                                            palette.panel,
-                                            Edges::all(px(1.0)),
-                                            palette.border,
-                                            BorderStyle::Solid,
-                                        ));
-                                        window.paint_quad(
-                                            ui::fill(
-                                                Bounds::new(
-                                                    point(px(card.x + 3.0), px(header_y + 3.0)),
-                                                    size(px(18.0), px(18.0)),
-                                                ),
-                                                palette.brand.opacity(0.16),
-                                            )
-                                            .corner_radii(px(4.0)),
-                                        );
-                                        badge_inline.paint(
-                                            point(px(card.x + 3.0), px(header_y + 3.0)),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                }
-
-                                let scale_transform = TransformationMatrix::unit()
-                                    .translate(point(
-                                        ScaledPixels(note.rect.x),
-                                        ScaledPixels(note.rect.y),
-                                    ))
-                                    .scale(size(note.scale, note.scale))
-                                    .translate(point(
-                                        ScaledPixels(-note.rect.x),
-                                        ScaledPixels(-note.rect.y),
-                                    ));
-                                let inner_bounds = Bounds::new(
-                                    point(
-                                        px(note.rect.x + NOTE_CARD_PADDING),
-                                        px(note.rect.y + NOTE_CARD_PADDING),
-                                    ),
-                                    size(
-                                        px((note.rect.w / note.scale - 2.0 * NOTE_CARD_PADDING)
-                                            .max(0.0)),
-                                        px((note.rect.h / note.scale - 2.0 * NOTE_CARD_PADDING)
-                                            .max(0.0)),
-                                    ),
-                                );
-                                window.with_paint_transformation(scale_transform, |window| {
-                                    window.with_local_paint_mask(
-                                        ContentMask {
-                                            bounds: inner_bounds,
-                                        },
-                                        |window| {
-                                            let active_sel = match editing_overlay {
-                                                Some((ref eid, true, _, _, ref sels))
-                                                    if eid == &note.id =>
-                                                {
-                                                    Some(sels)
-                                                }
-                                                _ => None,
-                                            };
-                                            let note_hover = active_note_id
-                                                .as_deref()
-                                                .filter(|id| *id == note.id)
-                                                .and(active_note_hover.as_ref())
-                                                .filter(|(h_note, _, _, _)| h_note == &note.id);
-                                            let blocks = if capturing {
-                                                &note.layout.blocks[..]
-                                            } else {
-                                                note_body::visible_blocks(
-                                                    &note.layout,
-                                                    window.content_mask().bounds,
-                                                    inner_bounds,
-                                                    window.paint_transformation(),
-                                                    window.scale_factor(),
-                                                    cx.text_system(),
-                                                )
-                                            };
-                                            for block in blocks {
-                                                let origin = point(
-                                                    px(note.rect.x + NOTE_CARD_PADDING + block.x),
-                                                    px(note.rect.y + NOTE_CARD_PADDING + block.y),
-                                                );
-                                                let mut bp = BlockPaint::default();
-                                                bp.audio = audio_paints
-                                                    .as_ref()
-                                                    .and_then(|m| m.get(&block.block_id))
-                                                    .cloned();
-                                                if let Some(sels) = active_sel {
-                                                    bp.text_selection =
-                                                        sels.get(&block.block_id).cloned();
-                                                }
-                                                if let Some((_, h_block, h_cell, h_range)) =
-                                                    note_hover
-                                                    && h_block == &block.block_id
-                                                {
-                                                    if let Some((row_id, col_id)) = h_cell {
-                                                        bp.hovered_table_cell = Some((
-                                                            row_id.clone(),
-                                                            col_id.clone(),
-                                                            h_range.clone(),
-                                                        ));
-                                                    } else {
-                                                        bp.hovered_link = Some(h_range.clone());
-                                                    }
-                                                }
-                                                block.body.paint(origin, &bp, window, cx);
-                                            }
-                                            if let Some((ref eid, true, ref sel_rects, caret, _)) =
-                                                editing_overlay
-                                                && eid == &note.id
-                                            {
-                                                for sr in sel_rects {
-                                                    let sb = Bounds::new(
-                                                        point(
-                                                            px(note.rect.x
-                                                                + NOTE_CARD_PADDING
-                                                                + sr.x),
-                                                            px(note.rect.y
-                                                                + NOTE_CARD_PADDING
-                                                                + sr.y),
-                                                        ),
-                                                        size(px(sr.w), px(sr.h)),
-                                                    );
-                                                    window.paint_quad(ui::fill(
-                                                        sb,
-                                                        palette.brand.opacity(0.22),
-                                                    ));
-                                                }
-                                                if let Some(caret) = caret {
-                                                    let cb = Bounds::new(
-                                                        point(
-                                                            px(note.rect.x
-                                                                + NOTE_CARD_PADDING
-                                                                + caret.x),
-                                                            px(note.rect.y
-                                                                + NOTE_CARD_PADDING
-                                                                + caret.y),
-                                                        ),
-                                                        size(
-                                                            px(caret.w.max(2.0)),
-                                                            px(caret.h.max(16.0)),
-                                                        ),
-                                                    );
-                                                    window.paint_quad(ui::fill(cb, palette.brand));
-                                                }
-                                            }
-                                        },
-                                    );
-                                });
                             }
 
                             PaintItem::Text(i) => {
@@ -674,9 +296,14 @@ pub fn build_edgeless_layer_prepared(
                                     super::paint_edgeless_text_blocks(
                                         et.rect, &et.layout, window, cx,
                                     );
-                                    if let Some((ref eid, false, ref sel_rects, caret, _)) =
-                                        editing_overlay
-                                        && eid == &et.id
+                                    if let Some(EditingOverlay {
+                                        ref id,
+                                        is_note: false,
+                                        ref sel_rects,
+                                        caret,
+                                        ..
+                                    }) = editing_overlay
+                                        && id == &et.id
                                     {
                                         for sr in sel_rects {
                                             let sb = Bounds::new(
