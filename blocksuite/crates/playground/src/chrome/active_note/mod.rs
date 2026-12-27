@@ -334,6 +334,7 @@ impl PlaygroundView {
                             rect,
                             audio,
                             ui_state,
+                            self.is_touch_host(),
                             transform,
                             vp_origin,
                             (viewport_width, viewport_height),

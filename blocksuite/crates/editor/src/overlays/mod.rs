@@ -107,9 +107,9 @@ pub use paint_linked_doc::{
     linked_doc_journal_entries,
 };
 pub use paint_page::{
-    AudioHitSpace, BlockSelectionVisualItem, SelectionGeometryWork, TextSelectionStyle,
-    block_selection_visual_items, block_selection_visual_rects, block_text, block_text_spans,
-    bounding_rect, find_parent, selection_geometry_work, text_selection_rects,
+    AudioControlHitRects, AudioHitSpace, BlockSelectionVisualItem, SelectionGeometryWork,
+    TextSelectionStyle, block_selection_visual_items, block_selection_visual_rects, block_text,
+    block_text_spans, bounding_rect, find_parent, selection_geometry_work, text_selection_rects,
 };
 pub use paint_popovers::{PlacedPopover, Placement, PopoverSide, place_popover};
 pub use pdf_viewer::{

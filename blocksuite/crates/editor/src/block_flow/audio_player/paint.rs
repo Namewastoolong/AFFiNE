@@ -143,32 +143,49 @@ pub(crate) fn paint_audio_body(
     let desc = c.description_rect;
     if let AudioProbeViewState::Failed(error) = &paint.probe {
         let style = description_style(prim.status_error);
-        let max_w = if paint.can_reload {
-            c.max_error_width()
-        } else {
-            desc.w
-        };
-        let single = truncate_to_width(window, error, &style, f32::MAX);
-        let measured_w = f32::from(single.width());
-        // An error that is wider than its place wraps into at most two lines above the waveform.
-        let fits = measured_w < max_w && !error.contains('\n');
-        if fits {
-            let x = desc.x + mirror_x_in_width(0.0, measured_w, desc.w, c.direction);
-            let _ = single.paint(
-                point(origin.x + px(x), origin.y + px(desc.y)),
-                px(desc.h),
-                ui::TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        } else {
-            let error_x = mirror_x_in_width(desc.x, max_w, desc.x + desc.right(), c.direction);
-            let rect = FlowRect::new(error_x, desc.y, max_w, desc.h);
-            paint_clamped_error(error, &style, rect, start, origin, window, cx);
-        }
         if paint.can_reload {
-            let reload = c.reload_btn_for_width(measured_w);
+            let measured_w = c.error_width(error, window);
+            let layout = c.failed_description_layout(measured_w);
+            let err_rect = layout.error_rect;
+            if err_rect.w > 0.0 {
+                if layout.allow_wrap {
+                    let single = truncate_to_width(window, error, &style, f32::MAX);
+                    let fits =
+                        f32::from(single.width()) < layout.max_error_width && !error.contains('\n');
+                    if fits {
+                        let w = f32::from(single.width());
+                        let x = err_rect.x + mirror_x_in_width(0.0, w, err_rect.w, c.direction);
+                        let _ = single.paint(
+                            point(origin.x + px(x), origin.y + px(err_rect.y)),
+                            px(err_rect.h),
+                            ui::TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        paint_clamped_error(error, &style, err_rect, start, origin, window, cx);
+                    }
+                } else {
+                    let single_line: std::borrow::Cow<'_, str> = if error.contains('\n') {
+                        std::borrow::Cow::Owned(error.replace('\n', " "))
+                    } else {
+                        std::borrow::Cow::Borrowed(error.as_ref())
+                    };
+                    let shaped = truncate_to_width(window, &single_line, &style, err_rect.w);
+                    let w = f32::from(shaped.width());
+                    let x = err_rect.x + mirror_x_in_width(0.0, w, err_rect.w, c.direction);
+                    let _ = shaped.paint(
+                        point(origin.x + px(x), origin.y + px(err_rect.y)),
+                        px(err_rect.h),
+                        ui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            let reload = layout.reload_rect;
             let color = prim.button_primary;
             let icon_x = mirror_x_in_width(RELOAD_PADDING, RELOAD_ICON, reload.w, c.direction);
             let icon = FlowRect::new(
@@ -178,24 +195,43 @@ pub(crate) fn paint_audio_body(
                 RELOAD_ICON,
             );
             IconPaint::named("ResetIcon").paint(icon.bounds(origin), color, window, cx);
-            let label_w = reload.w - RELOAD_ICON - 3.0 * RELOAD_PADDING;
-            let label_x = mirror_x_in_width(
-                RELOAD_ICON + 2.0 * RELOAD_PADDING,
-                label_w,
-                reload.w,
-                c.direction,
-            );
-            let rect = FlowRect::new(reload.x + label_x, reload.y, label_w, reload.h);
-            let style = reload_style(color);
-            text(
-                &prim.reload_label,
-                &style,
-                rect,
-                reload.h,
-                start,
-                window,
-                cx,
-            );
+            let label_w = (reload.w - RELOAD_ICON - 3.0 * RELOAD_PADDING).max(0.0);
+            if label_w > 0.0 {
+                let label_x = mirror_x_in_width(
+                    RELOAD_ICON + 2.0 * RELOAD_PADDING,
+                    label_w,
+                    reload.w,
+                    c.direction,
+                );
+                let rect = FlowRect::new(reload.x + label_x, reload.y, label_w, reload.h);
+                let style = reload_style(color);
+                text(
+                    &prim.reload_label,
+                    &style,
+                    rect,
+                    reload.h,
+                    start,
+                    window,
+                    cx,
+                );
+            }
+        } else {
+            let single = truncate_to_width(window, error, &style, f32::MAX);
+            let measured_w = f32::from(single.width());
+            let fits = measured_w < desc.w && !error.contains('\n');
+            if fits {
+                let x = desc.x + mirror_x_in_width(0.0, measured_w, desc.w, c.direction);
+                let _ = single.paint(
+                    point(origin.x + px(x), origin.y + px(desc.y)),
+                    px(desc.h),
+                    ui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            } else {
+                paint_clamped_error(error, &style, desc, start, origin, window, cx);
+            }
         }
     } else {
         let style = description_style(prim.text_secondary);
@@ -342,7 +378,7 @@ impl FlowPass<'_> {
         width: f32,
     ) -> BlockBody {
         // The border takes 1 px of the card, as in CSS, and 12 px padding follows it.
-        let pad = 13.0;
+        let pad = AUDIO_CARD_PAD;
         let play_size = 40.0;
         let gap = 8.0;
         let card_w = width.max(180.0);

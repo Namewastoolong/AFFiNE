@@ -1,14 +1,14 @@
 //! Overlay actions, waveform scrubbing, and touch hit-testing for embedded audio blocks.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, rc::Rc, sync::Arc};
 
 use blocksuite_editor::{
     block_flow::{
         AudioMetadata, AudioPlayState, AudioPlaybackKey, AudioProbeResult, AudioResourceKey,
-        audio_playback_host, has_audio_playback_host,
+        FlowLayout, PageViewport, audio_playback_host, has_audio_playback_host,
     },
     edgeless::{SpatialItemKind, WorldRect},
-    overlays::AudioOverlayAction,
+    overlays::{AudioHitSpace, AudioOverlayAction},
 };
 use blocksuite_playground_doc::read::{BlockContent, PageSnapshot, is_audio_attachment};
 use ui::{Context, Window, px, size};
@@ -206,74 +206,19 @@ impl PlaygroundView {
         false
     }
 
-    /// Hit-test a Ready audio waveform in Page or Active Note mode for touch scrub claiming.
+    /// Hit-test a Ready audio waveform in Page or Active Note mode for touch scrub claiming,
+    /// sharing [`AudioHitSpace`] screen mapping, viewport culling, 44 px touch expansion, and
+    /// sibling non-overlap resolution with overlay mounting.
     pub(crate) fn hits_ready_audio_waveform(
         &self,
         window_x: f32,
         window_y: f32,
     ) -> Option<(String, f32)> {
-        if self.mode == PlaygroundMode::Page {
-            let (_, layout) = self.layout.as_ref()?;
-            let indices = layout.audio_block_indices();
-            if indices.is_empty() {
-                return None;
-            }
-            let pane_x: f32 = self.pane_origin().x.into();
-            let pane_y: f32 = self.pane_origin().y.into();
-            let col_x = self.current_page_geometry(self.window_size.0).column_x;
-            let world_x = window_x - pane_x - col_x;
-            let world_y = window_y - pane_y - self.topbar_height() + self.scroll_y;
-            for &idx in indices {
-                let block = layout.blocks.get(idx)?;
-                if !self
-                    .audio
-                    .ui_state_cache
-                    .get(&block.block_id)
-                    .is_some_and(|u| u.is_ready)
-                {
-                    continue;
-                }
-                let controls = block.body.audio_controls()?;
-                let pad_y = ((44.0 - controls.waveform_rect.h).max(0.0) * 0.5).round();
-                let wf = controls.waveform_rect.translated(block.x, block.y);
-                if world_x >= wf.x
-                    && world_x <= wf.right()
-                    && world_y >= wf.y - pad_y
-                    && world_y <= wf.bottom() + pad_y
-                {
-                    let progress = controls.progress_from_local_x(world_x - block.x) as f32;
-                    return Some((block.block_id.clone(), progress));
-                }
-            }
-            return None;
-        }
-        let (note_id, true) = self.edgeless.authoring.editing_spatial_block()? else {
-            return None;
-        };
-        let layout = self.edgeless.cached_block_layout(note_id, true)?;
+        let (layout, space) = self.active_audio_hit_space()?;
         let indices = layout.audio_block_indices();
         if indices.is_empty() {
             return None;
         }
-        let item = self
-            .edgeless
-            .authoring
-            .painted_items
-            .iter()
-            .find(|it| it.id == note_id)?;
-        let vp_origin = ui::point(
-            self.pane_origin().x,
-            self.pane_origin().y + ui::px(self.topbar_height()),
-        );
-        let world_pt = self
-            .edgeless
-            .camera
-            .screen_to_world(ui::point(ui::px(window_x), ui::px(window_y)), vp_origin);
-        let scale = item.scale.max(0.01);
-        let local_x =
-            (f32::from(world_pt.x) - item.rect.x) / scale - crate::edgeless::NOTE_CARD_PADDING;
-        let local_y =
-            (f32::from(world_pt.y) - item.rect.y) / scale - crate::edgeless::NOTE_CARD_PADDING;
         for &idx in indices {
             let block = layout.blocks.get(idx)?;
             if !self
@@ -285,14 +230,10 @@ impl PlaygroundView {
                 continue;
             }
             let controls = block.body.audio_controls()?;
-            let pad_y = ((44.0 - controls.waveform_rect.h).max(0.0) * 0.5).round();
-            let wf = controls.waveform_rect.translated(block.x, block.y);
-            if local_x >= wf.x
-                && local_x <= wf.right()
-                && local_y >= wf.y - pad_y
-                && local_y <= wf.bottom() + pad_y
+            let rate = self.audio.rate_for(&block.block_id);
+            if let Some(progress) =
+                space.hit_test_waveform(block.rect(), controls, rate, true, window_x, window_y)
             {
-                let progress = controls.progress_from_local_x(local_x - block.x) as f32;
                 return Some((block.block_id.clone(), progress));
             }
         }
@@ -364,19 +305,14 @@ impl PlaygroundView {
         }
     }
 
-    fn active_audio_hit_space(
-        &self,
-    ) -> Option<(
-        std::rc::Rc<blocksuite_editor::block_flow::FlowLayout>,
-        blocksuite_editor::overlays::AudioHitSpace,
-    )> {
+    fn active_audio_hit_space(&self) -> Option<(Rc<FlowLayout>, AudioHitSpace)> {
         if self.mode == PlaygroundMode::Page {
             let (_, layout) = self.layout.as_ref()?;
             let pane_x: f32 = self.pane_origin().x.into();
             let pane_y: f32 = self.pane_origin().y.into();
             let topbar = self.topbar_height();
-            let space = blocksuite_editor::overlays::AudioHitSpace::Page {
-                viewport: blocksuite_editor::block_flow::PageViewport {
+            let space = AudioHitSpace::Page {
+                viewport: PageViewport {
                     column_x: self.current_page_geometry(self.window_size.0).column_x,
                     height: (self.window_size.1 - topbar).max(0.0),
                     scroll_y: self.scroll_y,
@@ -392,7 +328,7 @@ impl PlaygroundView {
             };
             let origin = self.canvas_origin();
             let (_, vp_size) = self.canvas_rect_cached();
-            let space = blocksuite_editor::overlays::AudioHitSpace::ActiveNote {
+            let space = AudioHitSpace::ActiveNote {
                 transform,
                 vp_origin: (f32::from(origin.x), f32::from(origin.y)),
                 vp_size: (f32::from(vp_size.width), f32::from(vp_size.height)),

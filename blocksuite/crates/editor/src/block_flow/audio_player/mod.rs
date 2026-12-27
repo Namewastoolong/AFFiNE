@@ -35,12 +35,19 @@ pub const AUDIO_WAVEFORM_PAD_X: f32 = 2.0;
 const AUDIO_WAVEFORM_MAX_WIDTH: f32 = 2000.0;
 /// Height of the bar that takes the place of a waveform without points.
 const SKELETON_HEIGHT: f32 = 18.0;
+/// Card border (1 px) plus inner padding (12 px), matching `audio-player.css.ts`.
+pub(super) const AUDIO_CARD_PAD: f32 = 13.0;
 /// Reload button of a failed player (`audio-block.css.ts`): its icon, and the space around the
 /// icon and the label.
 const RELOAD_ICON: f32 = 16.0;
 const RELOAD_PADDING: f32 = 4.0;
 /// Space between the error text and the Reload button.
 const RELOAD_GAP: f32 = 8.0;
+/// Smallest error width kept inline beside the rate and play buttons before dropping to the
+/// full-width band below `play_btn`.
+const MIN_INLINE_ERROR_WIDTH: f32 = 20.0;
+/// Vertical clearance above and below the narrow-card failed description row.
+const NARROW_DESC_GAP_Y: f32 = 2.0;
 /// Line height of an error text that wraps, so two lines end above the waveform.
 const ERROR_WRAP_LINE_HEIGHT: f32 = 16.0;
 
@@ -276,6 +283,15 @@ pub struct AttachmentAudioControls {
     pub direction: Direction,
 }
 
+/// Resolved block-local layout of the failed-state error text and Reload button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FailedDescriptionLayout {
+    pub error_rect: FlowRect,
+    pub reload_rect: FlowRect,
+    pub max_error_width: f32,
+    pub allow_wrap: bool,
+}
+
 impl AttachmentAudioControls {
     pub(crate) fn translated(self, dx: f32, dy: f32) -> Self {
         Self {
@@ -301,30 +317,82 @@ impl AttachmentAudioControls {
         FlowRect::new(slot.x + x, slot.y, w, slot.h)
     }
 
-    /// Reload button right after `error` in the description row.
+    /// Resolve the failed-state error and Reload rectangles in block-local coordinates.
+    ///
+    /// At normal card widths, the error text and Reload button share `description_rect` beside
+    /// the rate and play controls (matching JS `0.27.5` `styles.description`). On narrow cards
+    /// where `description_rect` cannot fit both without colliding with `rate_slot` or `play_btn`,
+    /// the failed row drops into the full-width band strictly between `play_btn` and
+    /// `waveform_rect` as a single-line row.
+    pub fn failed_description_layout(&self, error_width: f32) -> FailedDescriptionLayout {
+        if self.description_rect.w >= self.reload_width + RELOAD_GAP + MIN_INLINE_ERROR_WIDTH {
+            let row = self.description_rect;
+            let max_error_w = row.w - self.reload_width - RELOAD_GAP;
+            let error_w = error_width.min(max_error_w);
+            let error_x = row.x + mirror_x_in_width(0.0, error_w, row.w, self.direction);
+            let reload_x = row.x
+                + mirror_x_in_width(
+                    error_w + RELOAD_GAP,
+                    self.reload_width,
+                    row.w,
+                    self.direction,
+                );
+            return FailedDescriptionLayout {
+                error_rect: FlowRect::new(error_x, row.y, error_w, row.h),
+                reload_rect: FlowRect::new(reload_x, row.y, self.reload_width, row.h),
+                max_error_width: max_error_w,
+                allow_wrap: true,
+            };
+        }
+
+        let inner_x = self.card_rect.x + AUDIO_CARD_PAD;
+        let inner_w = (self.card_rect.w - 2.0 * AUDIO_CARD_PAD).max(0.0);
+        let top = self.play_btn.bottom().max(self.rate_slot.bottom()) + NARROW_DESC_GAP_Y;
+        let bottom = self.waveform_rect.y - NARROW_DESC_GAP_Y;
+        let row_h = (bottom - top).max(0.0);
+        let reload_w = self.reload_width.min(inner_w);
+        let max_error_w = (inner_w - reload_w - RELOAD_GAP).max(0.0);
+        let error_w = error_width.min(max_error_w);
+        let error_x = inner_x + mirror_x_in_width(0.0, error_w, inner_w, self.direction);
+        let reload_offset = if max_error_w > 0.0 {
+            error_w + RELOAD_GAP
+        } else {
+            0.0
+        };
+        let reload_x =
+            inner_x + mirror_x_in_width(reload_offset, reload_w, inner_w, self.direction);
+        FailedDescriptionLayout {
+            error_rect: FlowRect::new(error_x, top, error_w, row_h),
+            reload_rect: FlowRect::new(reload_x, top, reload_w, row_h),
+            max_error_width: max_error_w,
+            allow_wrap: false,
+        }
+    }
+
+    /// Reload button right after `error` in the failed description row.
     pub fn reload_btn(&self, error: &str, window: &Window) -> FlowRect {
-        self.reload_btn_for_width(self.error_width(error, window))
+        self.failed_description_layout(self.error_width(error, window))
+            .reload_rect
     }
 
-    pub(super) fn reload_btn_for_width(&self, error_width: f32) -> FlowRect {
-        let row = self.description_rect;
-        let error_w = error_width.min(self.max_error_width());
-        let x = mirror_x_in_width(
-            error_w + RELOAD_GAP,
-            self.reload_width,
-            row.w,
-            self.direction,
-        );
-        FlowRect::new(row.x + x, row.y, self.reload_width, row.h)
+    /// Resolve both the failed-state error text area and Reload button for `error`.
+    pub fn failed_description_layout_for_text(
+        &self,
+        error: &str,
+        window: &Window,
+    ) -> FailedDescriptionLayout {
+        self.failed_description_layout(self.error_width(error, window))
     }
 
-    fn error_width(&self, error: &str, window: &Window) -> f32 {
+    pub(super) fn error_width(&self, error: &str, window: &Window) -> f32 {
         let style = description_style(Hsla::default());
+        if self.description_rect.w < self.reload_width + RELOAD_GAP + MIN_INLINE_ERROR_WIDTH
+            && error.contains('\n')
+        {
+            let flat = error.replace('\n', " ");
+            return f32::from(truncate_to_width(window, &flat, &style, f32::MAX).width());
+        }
         f32::from(truncate_to_width(window, error, &style, f32::MAX).width())
-    }
-
-    fn max_error_width(&self) -> f32 {
-        (self.description_rect.w - self.reload_width - RELOAD_GAP).max(20.0)
     }
 
     /// Map a block-local horizontal pointer coordinate inside `waveform_rect` to `[0.0, 1.0]`.

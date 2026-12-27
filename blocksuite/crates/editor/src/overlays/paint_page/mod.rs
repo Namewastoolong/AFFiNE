@@ -6,7 +6,7 @@ mod media_controls;
 #[cfg(test)]
 mod table_tests;
 
-pub use audio::AudioHitSpace;
+pub use audio::{AudioControlHitRects, AudioHitSpace};
 pub use geometry::{
     BlockSelectionVisualItem, SelectionGeometryWork, TextSelectionStyle,
     block_selection_visual_items, block_selection_visual_rects, block_text, block_text_spans,
