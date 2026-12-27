@@ -17,11 +17,58 @@ pub(super) struct WrapState {
 }
 
 pub(super) const MAX_PROBE_WINDOW: usize = 256;
-type Frags<'a> = Vec<StyledFragment<'a>>;
-type FitResult<'a> = (usize, Option<Frags<'a>>);
+pub(super) enum LineFrags<'a> {
+    Empty,
+    One(StyledFragment<'a>),
+    Many(Vec<StyledFragment<'a>>),
+}
+
+impl<'a> LineFrags<'a> {
+    pub(super) fn as_slice(&self) -> &[StyledFragment<'a>] {
+        match self {
+            Self::Empty => &[],
+            Self::One(fragment) => std::slice::from_ref(fragment),
+            Self::Many(fragments) => fragments,
+        }
+    }
+
+    fn push(&mut self, fragment: StyledFragment<'a>) {
+        match self {
+            Self::Empty => *self = Self::One(fragment),
+            Self::Many(fragments) => fragments.push(fragment),
+            Self::One(_) => {
+                if let Self::One(first) = std::mem::replace(self, Self::Empty) {
+                    let mut fragments = Vec::with_capacity(4);
+                    fragments.push(first);
+                    fragments.push(fragment);
+                    *self = Self::Many(fragments);
+                }
+            }
+        }
+    }
+
+    fn for_each(self, mut visit: impl FnMut(StyledFragment<'a>)) {
+        match self {
+            Self::Empty => {}
+            Self::One(fragment) => visit(fragment),
+            Self::Many(fragments) => fragments.into_iter().for_each(visit),
+        }
+    }
+}
+
+impl<'a> FromIterator<StyledFragment<'a>> for LineFrags<'a> {
+    fn from_iter<I: IntoIterator<Item = StyledFragment<'a>>>(iter: I) -> Self {
+        let mut fragments = Self::Empty;
+        for fragment in iter {
+            fragments.push(fragment);
+        }
+        fragments
+    }
+}
+type FitResult<'a> = (usize, Option<LineFrags<'a>>);
 
 pub(super) enum ProbeResult<'a> {
-    Fits(Vec<StyledFragment<'a>>),
+    Fits(LineFrags<'a>),
     Overflow(Pixels, StyledFragment<'a>),
 }
 
@@ -36,7 +83,7 @@ impl<'a> LineSearch<'a, '_> {
         self.2.map_or(i, |b| b[i])
     }
 
-    pub(super) fn try_fit(&self, i: usize) -> Option<Frags<'a>> {
+    pub(super) fn try_fit(&self, i: usize) -> Option<LineFrags<'a>> {
         match self.0.probe(self.1, self.at(i)) {
             ProbeResult::Fits(f) => Some(f),
             ProbeResult::Overflow(..) => None,
@@ -46,7 +93,7 @@ impl<'a> LineSearch<'a, '_> {
     pub(super) fn bisect(
         &self,
         r: Range<usize>,
-        mut lf: Option<Frags<'a>>,
+        mut lf: Option<LineFrags<'a>>,
         exp: bool,
     ) -> FitResult<'a> {
         let (mut lo, mut hi) = (r.start, r.end);
@@ -86,7 +133,7 @@ impl<'a> LineSearch<'a, '_> {
             ProbeResult::Overflow(gp, gf) if idx == r.start && end == self.1 + 1 => {
                 let ok = gp == Pixels::ZERO
                     && gf.bytes.end == self.0.shaper.paragraph.index.grapheme_byte(self.1 + 1);
-                Ok((self.1 + 1, ok.then(|| vec![gf])))
+                Ok((self.1 + 1, ok.then_some(LineFrags::One(gf))))
             }
             ProbeResult::Overflow(..) => self.retreat(r.start..idx),
         }
@@ -103,7 +150,7 @@ pub(super) struct ParagraphLayout<'a> {
 impl<'a> ParagraphLayout<'a> {
     pub(super) fn probe(&self, start: usize, end: usize) -> ProbeResult<'a> {
         let mut acc = Pixels::ZERO;
-        let mut frags = Vec::new();
+        let mut frags = LineFrags::Empty;
         for frag in self.shaper.fragments(start, end) {
             let next_acc = acc + frag.width();
             if !(next_acc <= self.limit) {
@@ -335,15 +382,15 @@ impl<'a> ParagraphLayout<'a> {
         start: usize,
         end: usize,
         top: Pixels,
-        styled_fragments: Vec<StyledFragment<'a>>,
+        styled_fragments: LineFrags<'a>,
         decorations: &mut Vec<InlineDecoration>,
     ) -> LaidOutRichLine {
         let (index, style) = (&self.shaper.paragraph.index, self.shaper.style);
         let baseline_y = top + self.baseline;
         let first_decoration = decorations.len();
         let mut x = Pixels::ZERO;
-        let mut fragments = Vec::with_capacity(styled_fragments.len());
-        for fragment in styled_fragments {
+        let mut fragments = Vec::with_capacity(styled_fragments.as_slice().len());
+        styled_fragments.for_each(|fragment| {
             let right = (x + fragment.width()).min(self.limit);
             let text_x = (x + fragment.inset_start).min(right);
             if fragment.spans.iter().any(RichSpan::has_visual_decoration) {
@@ -369,7 +416,7 @@ impl<'a> ParagraphLayout<'a> {
                 base_rtl: fragment.base_rtl,
             });
             x = right;
-        }
+        });
         // The line was laid out from the left edge; move it to its aligned position. An
         // empty line keeps its caret there too.
         let free = (self.limit - x).max(Pixels::ZERO);

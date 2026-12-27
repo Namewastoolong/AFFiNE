@@ -29,8 +29,9 @@ impl TextBiIndex {
         if text.is_ascii() && !text.as_bytes().windows(2).any(|w| w == b"\r\n") {
             return Self(BiIndexInner::Ascii { len: text.len() });
         }
-        let mut chars = Vec::new();
-        let mut graphemes = Vec::new();
+        let char_capacity = text.chars().count() + 1;
+        let mut chars = Vec::with_capacity(char_capacity);
+        let mut graphemes = Vec::with_capacity(char_capacity);
         let mut utf16 = 0;
         for (start, cluster) in text.grapheme_indices(true) {
             graphemes.push(Boundary { byte: start, utf16 });
@@ -234,6 +235,31 @@ mod tests {
             (empty.prev_grapheme_utf16(1), empty.next_grapheme_utf16(0)),
             (0, 0)
         );
+    }
+
+    #[test]
+    fn character_and_grapheme_boundaries_match_for_each_script() {
+        for (text, utf16_boundaries, grapheme_boundaries) in [
+            ("word", &[0, 1, 2, 3, 4][..], &[0, 1, 2, 3, 4][..]),
+            ("中文段落", &[0, 1, 2, 3, 4][..], &[0, 1, 2, 3, 4][..]),
+            ("😀👩‍💻", &[0, 2, 4, 5, 7][..], &[0, 2, 7][..]),
+            ("e\u{0301}o\u{0308}", &[0, 1, 2, 3, 4][..], &[0, 2, 4][..]),
+        ] {
+            let index = TextBiIndex::new(text);
+            let bytes = text.char_indices().map(|(offset, _)| offset);
+            for (byte, &utf16) in bytes.chain([text.len()]).zip(utf16_boundaries) {
+                assert_eq!(index.utf8_to_utf16(byte), utf16, "{text}");
+                assert_eq!(index.utf16_to_utf8_clamped(utf16), byte, "{text}");
+            }
+            assert_eq!(
+                index.grapheme_count() + 1,
+                grapheme_boundaries.len(),
+                "{text}"
+            );
+            for (offset, &utf16) in grapheme_boundaries.iter().enumerate() {
+                assert_eq!(index.grapheme_utf16(offset), utf16, "{text}");
+            }
+        }
     }
 
     #[test]

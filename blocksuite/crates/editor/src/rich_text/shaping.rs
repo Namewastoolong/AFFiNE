@@ -364,7 +364,7 @@ impl StyledFragment<'_> {
                     decorate(DecorationKind::Highlight, rect(top, line_height), bg);
                 }
                 if span.chip
-                    && let Some(reference) = &span.marks.reference
+                    && let Some(reference) = span.marks.reference.as_deref()
                 {
                     let icon_size = px(style.font_size).min(width);
                     let glyph_color = if span.deleted_reference {
@@ -390,7 +390,7 @@ impl StyledFragment<'_> {
                         style.reference_divider,
                     );
                 } else if span.chip
-                    && let Some(mention) = &span.marks.mention
+                    && let Some(mention) = span.marks.mention.as_deref()
                 {
                     let state = span
                         .mention_state

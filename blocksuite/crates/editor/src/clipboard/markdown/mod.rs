@@ -276,7 +276,8 @@ fn delta_to_markdown(
             }
             let reference = InlineMarkSet::from_attrs(attrs)
                 .reference
-                .and_then(|reference| reference_link(&reference));
+                .as_deref()
+                .and_then(reference_link);
             if let Some((title, _)) = &reference {
                 chunk = escape_link_label(title);
             }

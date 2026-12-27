@@ -307,7 +307,7 @@ mod tests {
             Some("notif-1")
         );
         let _ = DecorationKind::MentionChip(
-            lin_span.marks.mention.clone().unwrap(),
+            lin_span.marks.mention.as_deref().unwrap().clone(),
             MentionVisualState::Default,
         );
     }

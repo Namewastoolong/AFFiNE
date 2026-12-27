@@ -106,8 +106,8 @@ pub struct InlineMarkSet {
     pub code: bool,
     pub link: Option<String>,
     pub latex: Option<String>,
-    pub reference: Option<InlineReference>,
-    pub mention: Option<InlineMention>,
+    pub reference: Option<Box<InlineReference>>,
+    pub mention: Option<Box<InlineMention>>,
     /// Text color as stored in the document (`var(--token)` or a hex color).
     pub color: Option<String>,
     /// Highlight color as stored in the document (`var(--token)` or a hex color).
@@ -150,12 +150,12 @@ impl InlineMarkSet {
                         }),
                         _ => None,
                     };
-                    InlineReference {
+                    Box::new(InlineReference {
                         kind,
                         page_id,
                         title: string_attr(obj.get("title")),
                         params,
-                    }
+                    })
                 }),
             _ => None,
         };
@@ -172,7 +172,7 @@ impl InlineMarkSet {
             link: string_attr(attrs.get("link")),
             latex: string_attr(attrs.get("latex")),
             reference,
-            mention: mention::parse_mention_attr(attrs),
+            mention: mention::parse_mention_attr(attrs).map(Box::new),
             color: string_attr(attrs.get("color")),
             background: string_attr(attrs.get("background")),
             comments,
@@ -270,9 +270,20 @@ impl RichParagraph {
         resolve_reference: impl Fn(&str) -> ReferenceResolution,
         resolve_mention: impl Fn(&str) -> MentionUserState,
     ) -> anyhow::Result<PreparedRichParagraph> {
-        let mut source = String::new();
+        let (mut source_bytes, mut nonempty_ops) = (0, 0);
+        for op in delta {
+            if let TextDeltaOp::Insert { insert, .. } = op {
+                let bytes = match insert {
+                    TextInsert::Text(text) => text.len(),
+                    TextInsert::Embed(values) => '\u{fffc}'.len_utf8() * values.len(),
+                };
+                source_bytes += bytes;
+                nonempty_ops += usize::from(bytes != 0);
+            }
+        }
+        let mut source = String::with_capacity(source_bytes);
         let mut display: Option<String> = None;
-        let mut spans = Vec::new();
+        let mut spans = Vec::with_capacity(nonempty_ops);
         let mut utf16 = 0;
         for op in delta {
             let TextDeltaOp::Insert { insert, format } = op else {
@@ -284,42 +295,42 @@ impl RichParagraph {
                 .as_ref()
                 .map(InlineMarkSet::from_attrs)
                 .unwrap_or_default();
-            let mut append =
-                |text: &str,
-                 label: &str,
-                 chip: bool,
-                 deleted_reference: bool,
-                 link_icon: DocLinkIcon,
-                 mention_state: Option<MentionVisualState>| {
-                    if text.is_empty() {
-                        return;
-                    }
-                    let start = source.len();
-                    let display_start = display.as_ref().map_or(start, String::len);
-                    let display_end = if chip {
-                        let buf = display.get_or_insert_with(|| source.clone());
-                        buf.push_str(label);
-                        buf.len()
-                    } else if let Some(buf) = display.as_mut() {
-                        buf.push_str(label);
-                        buf.len()
-                    } else {
-                        start + text.len()
-                    };
-                    source.push_str(text);
-                    let end = utf16 + text.encode_utf16().count() as u64;
-                    spans.push(RichSpan {
-                        source_bytes: start..source.len(),
-                        source_utf16: utf16..end,
-                        display_bytes: display_start..display_end,
-                        marks: marks.clone(),
-                        chip,
-                        deleted_reference,
-                        link_icon,
-                        mention_state,
-                    });
-                    utf16 = end;
+            let mut append = |text: &str,
+                              label: &str,
+                              chip: bool,
+                              deleted_reference: bool,
+                              link_icon: DocLinkIcon,
+                              mention_state: Option<MentionVisualState>,
+                              marks: InlineMarkSet| {
+                if text.is_empty() {
+                    return;
+                }
+                let start = source.len();
+                let display_start = display.as_ref().map_or(start, String::len);
+                let display_end = if chip {
+                    let buf = display.get_or_insert_with(|| source.clone());
+                    buf.push_str(label);
+                    buf.len()
+                } else if let Some(buf) = display.as_mut() {
+                    buf.push_str(label);
+                    buf.len()
+                } else {
+                    start + text.len()
                 };
+                source.push_str(text);
+                let end = utf16 + text.encode_utf16().count() as u64;
+                spans.push(RichSpan {
+                    source_bytes: start..source.len(),
+                    source_utf16: utf16..end,
+                    display_bytes: display_start..display_end,
+                    marks,
+                    chip,
+                    deleted_reference,
+                    link_icon,
+                    mention_state,
+                });
+                utf16 = end;
+            };
             match insert {
                 TextInsert::Text(s)
                     if let Some(reference) = marks.reference.as_ref()
@@ -341,8 +352,8 @@ impl RichParagraph {
                     let icon =
                         DocLinkIcon::resolve(alias.is_some(), reference.links_to_node(), display);
                     // Y.Text may coalesce consecutive identically formatted placeholders.
-                    for _ in s.bytes() {
-                        append(" ", &label, true, deleted, icon, None);
+                    for marks in std::iter::repeat_n(marks, s.len()) {
+                        append(" ", &label, true, deleted, icon, None, marks);
                     }
                 }
                 TextInsert::Text(s)
@@ -351,7 +362,7 @@ impl RichParagraph {
                 {
                     let (label, state) =
                         mention::mention_label(&resolve_mention(&mention.member), locale);
-                    for _ in s.bytes() {
+                    for marks in std::iter::repeat_n(marks, s.len()) {
                         append(
                             " ",
                             &label,
@@ -359,6 +370,7 @@ impl RichParagraph {
                             false,
                             DocLinkIcon::default(),
                             Some(state),
+                            marks,
                         );
                     }
                 }
@@ -369,11 +381,21 @@ impl RichParagraph {
                     } else {
                         tex.replace(['\r', '\n'], " ")
                     };
-                    for _ in s.bytes() {
-                        append(" ", &label, true, false, DocLinkIcon::default(), None);
+                    for marks in std::iter::repeat_n(marks, s.len()) {
+                        append(
+                            " ",
+                            &label,
+                            true,
+                            false,
+                            DocLinkIcon::default(),
+                            None,
+                            marks,
+                        );
                     }
                 }
-                TextInsert::Text(s) => append(s, s, false, false, DocLinkIcon::default(), None),
+                TextInsert::Text(s) => {
+                    append(s, s, false, false, DocLinkIcon::default(), None, marks)
+                }
                 TextInsert::Embed(values) => {
                     let objects = "\u{fffc}".repeat(values.len());
                     append(
@@ -383,6 +405,7 @@ impl RichParagraph {
                         false,
                         DocLinkIcon::default(),
                         None,
+                        marks,
                     );
                 }
             }

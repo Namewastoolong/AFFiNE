@@ -17,6 +17,7 @@ pub(super) use surface_ref_cache::{
 
 use std::{
     collections::{BTreeSet, HashMap},
+    ops::ControlFlow,
     rc::Rc,
 };
 
@@ -320,9 +321,31 @@ impl BlockFlow {
             .default_align
             .unwrap_or_else(|| input.start_align());
         let phone_calendar_can_add = calendar_can_add && input.form_factor == FormFactor::Phone;
+        let cold_visible_count =
+            (dirty.is_none() && text_preedit.is_none() && self.bodies.is_empty()).then(|| {
+                let mut count = 0;
+                let _ = self.visit_visible_nodes(
+                    input.snapshot,
+                    &crate::editor_session::ContentScope::Page,
+                    title_height.is_none(),
+                    |_| {
+                        count += 1;
+                        ControlFlow::Continue(())
+                    },
+                );
+                count
+            });
         let page = |pass: &mut FlowPass<'_>, env_fp| {
             let env = FlowEnvironment::new(env_fp, phone_calendar_can_add);
-            pass.blocks.reserve(pass.previous.len());
+            if let Some(count) = cold_visible_count {
+                pass.next.reserve(count);
+                // Keep space for blocks that the user adds after the first layout.
+                if count != 0 {
+                    pass.blocks.reserve(count.next_power_of_two().max(4));
+                }
+            } else {
+                pass.blocks.reserve(pass.previous.len());
+            }
             let Some(root) = &input.snapshot.root else {
                 return pass.take_layout();
             };

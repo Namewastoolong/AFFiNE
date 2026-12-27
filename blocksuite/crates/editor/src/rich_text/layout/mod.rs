@@ -13,7 +13,7 @@ use super::shaping::{
 };
 mod wrap;
 
-use wrap::{LineSearch, MAX_PROBE_WINDOW, ParagraphLayout, ProbeResult, WrapState};
+use wrap::{LineFrags, LineSearch, MAX_PROBE_WINDOW, ParagraphLayout, ProbeResult, WrapState};
 
 use super::{
     CaretPosition, InlineDecoration, ParagraphPaintStyle, PreparedRichParagraph, RichParagraph,
@@ -216,7 +216,7 @@ impl RichParagraph {
                 top += line_height;
             };
             if start == end {
-                push(start, end, Vec::new());
+                push(start, end, LineFrags::Empty);
             }
             while start < end {
                 let fitted_hint = prior.as_mut().and_then(|(old_lines, edit, old_len)| {
@@ -270,7 +270,12 @@ impl RichParagraph {
                     let Some(f) = search.try_fit(i + 1) else {
                         return Some((hint, Some(fitted)));
                     };
-                    if next != end && !f.iter().all(StyledFragment::is_monotonic_ltr_run) {
+                    if next != end
+                        && !f
+                            .as_slice()
+                            .iter()
+                            .all(StyledFragment::is_monotonic_ltr_run)
+                    {
                         return None;
                     }
                     let hi = breaks.partition_point(|&b| b <= limit);
@@ -438,6 +443,73 @@ mod tests {
             insert: TextInsert::Text(text.into()),
             format,
         }
+    }
+
+    #[test]
+    fn line_probe_keeps_empty_single_and_multiple_fragments_in_source_order() {
+        let platform = HeadlessPlatform::new(400, 120, 1.);
+        let app = Application::with_platform(platform)
+            .run_embedded(|cx| crate::register_bundled_fonts(cx).unwrap());
+        app.update(|cx| {
+            let ts = WindowTextSystem::new(cx.text_system().clone());
+            let style = RichParagraphStyle::default();
+            let reference = Any::Object(Box::new(
+                [
+                    ("type".into(), Any::String("LinkedPage".into())),
+                    ("pageId".into(), Any::String("doc".into())),
+                ]
+                .into_iter()
+                .collect(),
+            ));
+            let mention = Any::Object(Box::new(
+                [("member".into(), Any::String("member-1".into()))]
+                    .into_iter()
+                    .collect(),
+            ));
+            let mixed = vec![
+                insert("你好 ", Some([("bold".into(), Any::True)].into())),
+                insert(" ", Some([("reference".into(), reference)].into())),
+                insert(" ", Some([("mention".into(), mention)].into())),
+                insert("مرحبا world", Some([("italic".into(), Any::True)].into())),
+            ];
+            for (delta, expected_ranges) in [
+                (vec![], &[][..]),
+                (vec![insert("one word", None)], &[0..8][..]),
+                (mixed, &[0..7, 7..8, 8..9, 9..25][..]),
+            ] {
+                let paragraph = RichParagraph::from_delta(delta).unwrap();
+                let end = paragraph.index.grapheme_count();
+                let layout = ParagraphLayout {
+                    shaper: ParagraphShaper::new(&paragraph, &style, &ts),
+                    limit: px(1000.),
+                    line_height: px(style.line_height),
+                    baseline: px(style.font_size),
+                };
+                let ProbeResult::Fits(fragments) = layout.probe(0, end) else {
+                    panic!("line must fit");
+                };
+                let expected = match expected_ranges.len() {
+                    0 => matches!(fragments, LineFrags::Empty),
+                    1 => matches!(fragments, LineFrags::One(_)),
+                    _ => matches!(fragments, LineFrags::Many(_)),
+                };
+                assert!(expected);
+                let actual: Vec<_> = fragments
+                    .as_slice()
+                    .iter()
+                    .map(|f| f.bytes.clone())
+                    .collect();
+                assert_eq!(actual, expected_ranges);
+                let actual = paragraph.layout(&ts, &style, 75.);
+                let expected = legacy_layout_counted(&paragraph, &ts, &style, 75.).0;
+                assert_layouts_bit_identical("probe fragments", &paragraph, &actual, &expected);
+            }
+            let paragraph =
+                RichParagraph::from_delta(vec![insert("a word\n你好 world", None)]).unwrap();
+            let actual = paragraph.layout(&ts, &style, 70.);
+            let expected = legacy_layout_counted(&paragraph, &ts, &style, 70.).0;
+            assert_layouts_bit_identical("hard and soft breaks", &paragraph, &actual, &expected);
+        });
     }
 
     #[test]
