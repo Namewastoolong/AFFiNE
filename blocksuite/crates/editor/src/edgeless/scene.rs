@@ -232,10 +232,15 @@ fn try_reuse_cached_scene(
     let mut cached = state.prepared_scene.take()?;
     sync_cached_note_selection(state, &mut cached, input, window, key);
     if !has_live {
-        if cached.key.zoom_bits != key.zoom_bits && (!cached.frames.is_empty() || cached.has_groups)
-        {
+        let frames_zoom_dirty = !cached.frames.is_empty() && cached.key.zoom_bits != key.zoom_bits;
+        let group_titles_zoom_dirty = cached.has_groups
+            && state
+                .surfaces
+                .as_ref()
+                .is_some_and(|s| s.group_titles_zoom_dirty(key.zoom_bits));
+        if frames_zoom_dirty || group_titles_zoom_dirty {
             cached.painted_items = empty_painted_items();
-            let new_frames = if !cached.frames.is_empty() {
+            let new_frames = if frames_zoom_dirty {
                 let mut rebuilt = Vec::with_capacity(cached.frames.len());
                 if let Some(root) = &input.snapshot.root {
                     for_each_spatial_frame(root, |c, t, r| {
@@ -488,14 +493,18 @@ pub fn prepare_edgeless_scene(
         LIVE_OVERRIDES_SCRATCH.with(|cell| *cell.borrow_mut() = live_overrides);
         return scene;
     }
-    if !(has_live
+    if has_live
         && scene_key.is_some_and(|k| {
             state
                 .prepared_scene
                 .as_ref()
                 .is_some_and(|c| same_base_key(&c.key, &k, true))
-        }))
+        })
     {
+        if let Some(c) = state.prepared_scene.as_mut() {
+            c.was_live = true;
+        }
+    } else {
         state.prepared_scene = None;
     }
     let (

@@ -79,6 +79,7 @@ pub(super) fn try_patch_cached_scene_surface_geom(
         if cached_scene.has_surface_ref
             || cached_scene.key.doc_rev != patch.from_doc_rev
             || !same_except_doc_rev_and_root_sig(&cached_scene.key, &key)
+            || cached_surfaces.group_titles_zoom_dirty(key.zoom_bits)
             || cached_surfaces.key != (patch.from_doc_rev, input.theme, input.env_rev)
             || cached_surfaces.doc_id != input.snapshot.doc_id
             || cached_surfaces.layouts.len() != 1

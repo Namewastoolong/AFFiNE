@@ -118,7 +118,7 @@ pub(super) fn sync_group_title_pills_for_zoom(state: &mut EdgelessCanvasState) {
     let needs_sync = state
         .surfaces
         .as_ref()
-        .is_some_and(|c| !c.group_titles.is_empty() && c.group_titles_zoom_bits != zoom_bits);
+        .is_some_and(|c| c.group_titles_zoom_dirty(zoom_bits));
     if !needs_sync {
         return;
     }
@@ -134,6 +134,8 @@ pub(super) fn sync_group_title_pills_for_zoom(state: &mut EdgelessCanvasState) {
     };
     state.authoring.painted_items = empty_painted_items();
     state.authoring.painted_index_owner = None;
+    cached.live_painted_items = None;
+    cached.live_dirty_slots.clear();
     let saved_aabbs = state
         .authoring
         .take_polyline_aabbs_if_owner(&cached.painted_items);
@@ -222,13 +224,14 @@ fn sync_frame_title_pills(
             })
         })
     });
-    let groups_changed =
-        !cached.group_titles.is_empty() && cached.group_titles_zoom_bits != zoom_bits;
+    let groups_changed = cached.group_titles_zoom_dirty(zoom_bits);
     if !frames_changed && !groups_changed {
         return;
     }
     authoring.painted_items = empty_painted_items();
     authoring.painted_index_owner = None;
+    cached.live_painted_items = None;
+    cached.live_dirty_slots.clear();
     let saved_aabbs = authoring.take_polyline_aabbs_if_owner(&cached.painted_items);
     let items = Rc::make_mut(&mut cached.painted_items);
     if frames_changed {
@@ -244,6 +247,12 @@ fn sync_frame_title_pills(
     }
     if let Some(aabbs) = saved_aabbs {
         authoring.restore_polyline_aabbs(&cached.painted_items, aabbs);
+    }
+}
+
+impl CachedSurfaces {
+    pub(super) fn group_titles_zoom_dirty(&self, zoom_bits: u32) -> bool {
+        !self.group_titles.is_empty() && self.group_titles_zoom_bits != zoom_bits
     }
 }
 
@@ -1805,6 +1814,652 @@ mod tests {
                     "PreparedEdgelessScene frame title_pill_rect must match cold build"
                 );
                 cx.new(|_| ui::Empty)
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn first_frame_fit_then_restore_1x_refreshes_group_pill_without_frame_rebuild() {
+        use crate::FormFactor;
+        use crate::edgeless::{build_edgeless_layer_prepared, prepare_edgeless_scene};
+        use blocksuite_playground_doc::{
+            schema::{BlockSpec, SurfaceElementSpec},
+            session::PageDocSession,
+        };
+
+        let mut session = PageDocSession::new("doc-fit-restore-1x", 79).unwrap();
+        session
+            .add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Fit Restore 1x".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+        session
+            .add_block("surf", BlockSpec::Surface, Some("root"), None, 2)
+            .unwrap();
+        session
+            .add_block(
+                "fr1",
+                BlockSpec::Frame {
+                    title: "Architecture".into(),
+                    xywh: Some("[0,0,1800,1200]".into()),
+                    presentation_index: None,
+                },
+                Some("surf"),
+                None,
+                3,
+            )
+            .unwrap();
+        session
+            .add_surface_element(
+                "surf",
+                "s1",
+                "a0",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[100,120,160,90]".into(),
+                    seed: 1,
+                    filled: true,
+                    text: Some("Item".into()),
+                },
+                4,
+            )
+            .unwrap();
+        session
+            .add_surface_element(
+                "surf",
+                "g0",
+                "a1",
+                SurfaceElementSpec::Group {
+                    seed: 2,
+                    title: "Group A".into(),
+                    children: vec!["s1".into()],
+                },
+                5,
+            )
+            .unwrap();
+        let snap = session.read_page_snapshot().unwrap();
+
+        let platform = HeadlessPlatform::new(640, 480, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let input = EdgelessRenderInput {
+                    snapshot: &snap,
+                    doc_rev: 1,
+                    env_rev: 1,
+                    preview_rev: 0,
+                    preedit_nonce: 0,
+                    theme: PlaygroundTheme::Light,
+                    palette: &palette,
+                    page_titles: &page_titles,
+                    images: &images,
+                    pdf_previews: None,
+                    audio_paints: None,
+                    doc_directory: None,
+                    viewport_width: 640.0,
+                    viewport_height: 480.0,
+                    direction: ui::Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                    editing_selection: None,
+                    local_collapsed: None,
+                    default_code_line_numbers: None,
+                };
+
+                let mut state = EdgelessCanvasState::new();
+                let prepared = prepare_edgeless_scene(&mut state, &input, window);
+                assert!(!prepared.frames.is_empty());
+                let frames_ptr_before = prepared.frames.as_ptr();
+                let _ = build_edgeless_layer_prepared(
+                    &mut state,
+                    prepared,
+                    &input,
+                    window,
+                    Vec::new(),
+                    false,
+                    std::iter::empty(),
+                );
+                let fitted_zoom = state.camera.zoom;
+                assert!(
+                    (fitted_zoom - 1.0).abs() > 0.05,
+                    "fit_to_bounds must move zoom away from 1.0 (got {fitted_zoom})"
+                );
+                assert_eq!(
+                    state.surfaces.as_ref().unwrap().group_titles_zoom_bits,
+                    fitted_zoom.to_bits()
+                );
+
+                // Immediately restore camera to 1.0x before the next prepare_edgeless_scene.
+                state.camera.zoom = 1.0;
+                let scene = prepare_edgeless_scene(&mut state, &input, window);
+                assert_eq!(
+                    scene.frames.as_ptr(),
+                    frames_ptr_before,
+                    "frames cache must not be redundantly rebuilt when zoom returns to 1.0x"
+                );
+                assert_eq!(
+                    state.surfaces.as_ref().unwrap().group_titles_zoom_bits,
+                    1.0_f32.to_bits(),
+                    "group_titles_zoom_bits must refresh to 1.0x"
+                );
+                let group_pill = state
+                    .authoring
+                    .painted_item("g0")
+                    .expect("g0 painted item")
+                    .title_pill_rect
+                    .expect("g0 title_pill_rect");
+
+                let mut cold = EdgelessCanvasState::new();
+                cold.camera = state.camera;
+                cold.camera_initialized = true;
+                let _ = prepare_edgeless_scene(&mut cold, &input, window);
+                let cold_group_pill = cold
+                    .authoring
+                    .painted_item("g0")
+                    .expect("cold g0 painted item")
+                    .title_pill_rect
+                    .expect("cold g0 title_pill_rect");
+
+                assert_eq!(
+                    group_pill, cold_group_pill,
+                    "g0 title_pill_rect after fit -> 1.0x restore must match cold 1.0x build"
+                );
+                cx.new(|_| ui::Empty)
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn first_frame_fit_live_drag_then_restore_1x_and_redrag_refreshes_group_pill() {
+        use crate::FormFactor;
+        use crate::edgeless::{
+            DragItemInitial, EdgelessGesture, build_edgeless_layer_prepared, prepare_edgeless_scene,
+        };
+        use blocksuite_playground_doc::{
+            schema::{BlockSpec, SurfaceElementSpec},
+            session::PageDocSession,
+        };
+
+        let mut session = PageDocSession::new("doc-fit-live-redrag-1x", 80).unwrap();
+        session
+            .add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Fit Live Redrag 1x".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+        session
+            .add_block("surf", BlockSpec::Surface, Some("root"), None, 2)
+            .unwrap();
+        session
+            .add_block(
+                "fr1",
+                BlockSpec::Frame {
+                    title: "Architecture".into(),
+                    xywh: Some("[0,0,1800,1200]".into()),
+                    presentation_index: None,
+                },
+                Some("surf"),
+                None,
+                3,
+            )
+            .unwrap();
+        session
+            .add_surface_element(
+                "surf",
+                "s1",
+                "a0",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[100,120,160,90]".into(),
+                    seed: 1,
+                    filled: true,
+                    text: Some("Grouped".into()),
+                },
+                4,
+            )
+            .unwrap();
+        session
+            .add_surface_element(
+                "surf",
+                "g0",
+                "a1",
+                SurfaceElementSpec::Group {
+                    seed: 2,
+                    title: "Group A".into(),
+                    children: vec!["s1".into()],
+                },
+                5,
+            )
+            .unwrap();
+        session
+            .add_surface_element(
+                "surf",
+                "s2",
+                "a2",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[400,200,120,80]".into(),
+                    seed: 3,
+                    filled: true,
+                    text: Some("Free".into()),
+                },
+                6,
+            )
+            .unwrap();
+        let snap = session.read_page_snapshot().unwrap();
+
+        let platform = HeadlessPlatform::new(640, 480, 1.0);
+        let app = Application::with_platform(platform).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        app.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let input = EdgelessRenderInput {
+                    snapshot: &snap,
+                    doc_rev: 1,
+                    env_rev: 1,
+                    preview_rev: 0,
+                    preedit_nonce: 0,
+                    theme: PlaygroundTheme::Light,
+                    palette: &palette,
+                    page_titles: &page_titles,
+                    images: &images,
+                    pdf_previews: None,
+                    audio_paints: None,
+                    doc_directory: None,
+                    viewport_width: 640.0,
+                    viewport_height: 480.0,
+                    direction: ui::Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                    editing_selection: None,
+                    local_collapsed: None,
+                    default_code_line_numbers: None,
+                };
+
+                let mut state = EdgelessCanvasState::new();
+                let prepared = prepare_edgeless_scene(&mut state, &input, window);
+                let _ = build_edgeless_layer_prepared(
+                    &mut state,
+                    prepared,
+                    &input,
+                    window,
+                    Vec::new(),
+                    false,
+                    std::iter::empty(),
+                );
+                let fitted_zoom = state.camera.zoom;
+                assert!(
+                    (fitted_zoom - 1.0).abs() > 0.05,
+                    "fit_to_bounds must move zoom away from 1.0 (got {fitted_zoom})"
+                );
+                let fit_group_pill = state
+                    .authoring
+                    .painted_item("g0")
+                    .expect("g0 painted item at fit")
+                    .title_pill_rect
+                    .expect("g0 title_pill_rect at fit");
+
+                let make_drag = |s2_item: SpatialItemInfo, dx: f32, dy: f32| {
+                    EdgelessGesture::DragSelection {
+                        start_world: (0.0, 0.0),
+                        current_world: (dx, dy),
+                        initial: vec![DragItemInitial {
+                            id: s2_item.id,
+                            kind: s2_item.kind,
+                            surface_id: s2_item.surface_id,
+                            rect: s2_item.rect,
+                            rotate_deg: s2_item.rotate_deg,
+                            connector_source: None,
+                            connector_target: None,
+                            connector_label_xywh: None,
+                        }],
+                        shift: false,
+                        alt_clone: false,
+                        pending_dblclick: None,
+                    }
+                };
+
+                // Frame 2: live drag independent shape s2 at fitted_zoom.
+                let s2_item = state.authoring.painted_item("s2").unwrap().clone();
+                state.authoring.gesture = Some(make_drag(s2_item.clone(), 16.0, 8.0));
+                let _ = prepare_edgeless_scene(&mut state, &input, window);
+
+                // Frame 3: cancel drag and restore 1.0x idle prepare.
+                state.authoring.gesture = None;
+                state.camera.zoom = 1.0;
+                let _ = prepare_edgeless_scene(&mut state, &input, window);
+
+                // Frame 4: live drag s2 again at 1.0x; g0 pill must stay at 1.0x, not stale fit.
+                state.authoring.gesture = Some(make_drag(s2_item, 24.0, 12.0));
+                let _ = prepare_edgeless_scene(&mut state, &input, window);
+
+                let redrag_group_pill = state
+                    .authoring
+                    .painted_item("g0")
+                    .expect("g0 painted item on 1.0x redrag")
+                    .title_pill_rect
+                    .expect("g0 title_pill_rect on 1.0x redrag");
+
+                let mut cold = EdgelessCanvasState::new();
+                cold.camera = state.camera;
+                cold.camera_initialized = true;
+                let _ = prepare_edgeless_scene(&mut cold, &input, window);
+                let cold_group_pill = cold
+                    .authoring
+                    .painted_item("g0")
+                    .expect("cold g0 painted item")
+                    .title_pill_rect
+                    .expect("cold g0 title_pill_rect");
+
+                assert_ne!(
+                    cold_group_pill, fit_group_pill,
+                    "fit zoom and 1.0x must yield distinct g0 title_pill_rect"
+                );
+                assert_eq!(
+                    redrag_group_pill, cold_group_pill,
+                    "g0 title_pill_rect on 1.0x redrag after fit live drag must match cold 1.0x build"
+                );
+                cx.new(|_| ui::Empty)
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn first_frame_fit_then_restore_1x_with_surface_geom_patch_refreshes_group_pill() {
+        use crate::FormFactor;
+        use crate::edgeless::{
+            PendingSurfaceGeomPatch, build_edgeless_layer_prepared, prepare_edgeless_scene,
+        };
+        use blocksuite_playground_doc::{
+            schema::{BlockSpec, SurfaceElementSpec},
+            session::PageDocSession,
+        };
+        use y_octo::{Any, SessionValue};
+
+        let mut session = PageDocSession::new("doc-fit-patch-restore-1x", 81).unwrap();
+        session
+            .add_block(
+                "root",
+                BlockSpec::Page {
+                    title: "Fit Patch Restore 1x".into(),
+                },
+                None,
+                None,
+                1,
+            )
+            .unwrap();
+        session
+            .add_block("surf", BlockSpec::Surface, Some("root"), None, 2)
+            .unwrap();
+        session
+            .add_block(
+                "fr1",
+                BlockSpec::Frame {
+                    title: "Architecture".into(),
+                    xywh: Some("[0,0,1800,1200]".into()),
+                    presentation_index: None,
+                },
+                Some("surf"),
+                None,
+                3,
+            )
+            .unwrap();
+        session
+            .add_surface_element(
+                "surf",
+                "s1",
+                "a0",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[100,120,160,90]".into(),
+                    seed: 1,
+                    filled: true,
+                    text: Some("Grouped".into()),
+                },
+                4,
+            )
+            .unwrap();
+        session
+            .add_surface_element(
+                "surf",
+                "g0",
+                "a1",
+                SurfaceElementSpec::Group {
+                    seed: 2,
+                    title: "Group A".into(),
+                    children: vec!["s1".into()],
+                },
+                5,
+            )
+            .unwrap();
+        session
+            .add_surface_element(
+                "surf",
+                "s2",
+                "a2",
+                SurfaceElementSpec::Shape {
+                    shape_type: "rect".into(),
+                    xywh: "[400,200,120,80]".into(),
+                    seed: 3,
+                    filled: true,
+                    text: Some("Free".into()),
+                },
+                6,
+            )
+            .unwrap();
+        let snap1 = session.read_page_snapshot().unwrap();
+        let rect_new = WorldRect::new(560.0, 260.0, 120.0, 80.0);
+        session
+            .set_surface_element_field(
+                "surf",
+                "s2",
+                "xywh",
+                SessionValue::Any(Any::String("[560,260,120,80]".into())),
+                7,
+            )
+            .unwrap();
+        let snap2 = session.read_page_snapshot().unwrap();
+
+        use blocksuite_playground_doc::read::PageSnapshot;
+        use ui::IntoElement;
+
+        struct FitPatchView {
+            snap: PageSnapshot,
+            doc_rev: u64,
+            state: EdgelessCanvasState,
+        }
+
+        impl ui::Render for FitPatchView {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                _: &mut ui::Context<Self>,
+            ) -> impl IntoElement {
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let input = EdgelessRenderInput {
+                    snapshot: &self.snap,
+                    doc_rev: self.doc_rev,
+                    env_rev: 1,
+                    preview_rev: 0,
+                    preedit_nonce: 0,
+                    theme: PlaygroundTheme::Light,
+                    palette: &palette,
+                    page_titles: &page_titles,
+                    images: &images,
+                    pdf_previews: None,
+                    audio_paints: None,
+                    doc_directory: None,
+                    viewport_width: 640.0,
+                    viewport_height: 480.0,
+                    direction: ui::Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                    editing_selection: None,
+                    local_collapsed: None,
+                    default_code_line_numbers: None,
+                };
+                let prepared = prepare_edgeless_scene(&mut self.state, &input, window);
+                build_edgeless_layer_prepared(
+                    &mut self.state,
+                    prepared,
+                    &input,
+                    window,
+                    Vec::new(),
+                    false,
+                    std::iter::empty(),
+                )
+            }
+        }
+
+        let platform = HeadlessPlatform::new(640, 480, 1.0);
+        let app = Application::with_platform(platform.clone()).run_embedded(|cx| {
+            crate::register_bundled_fonts(cx).unwrap();
+        });
+        let win = app.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| FitPatchView {
+                    snap: snap1,
+                    doc_rev: 1,
+                    state: EdgelessCanvasState::new(),
+                })
+            })
+            .unwrap()
+        });
+
+        // Frame 1: real render pass runs fit_to_bounds and releases Frame 1's element arena.
+        platform.windows()[0].request_frame();
+
+        let fit_group_pill = app.update(|cx| {
+            win.update(cx, |view, _, cx| {
+                let fitted_zoom = view.state.camera.zoom;
+                assert!(
+                    (fitted_zoom - 1.0).abs() > 0.05,
+                    "fit_to_bounds must move zoom away from 1.0 (got {fitted_zoom})"
+                );
+                let pill = view
+                    .state
+                    .authoring
+                    .painted_item("g0")
+                    .expect("g0 painted item at fit")
+                    .title_pill_rect
+                    .expect("g0 title_pill_rect at fit");
+
+                // Restore 1.0x while committing an independent shape geom patch (doc_rev 1 -> 2).
+                view.snap = snap2.clone();
+                view.doc_rev = 2;
+                view.state.camera.zoom = 1.0;
+                view.state.pending_surface_geom_patch = Some(PendingSurfaceGeomPatch {
+                    surface_id: "surf".into(),
+                    from_doc_rev: 1,
+                    to_doc_rev: 2,
+                    element_ids: vec!["s2".into()].into(),
+                });
+                cx.notify();
+                pill
+            })
+            .unwrap()
+        });
+
+        // Frame 2: real render pass enters prepare_edgeless_scene with exclusive Rc counts.
+        platform.windows()[0].request_frame();
+
+        app.update(|cx| {
+            win.update(cx, |view, window, _| {
+                assert_eq!(
+                    view.state.authoring.painted_item("s2").unwrap().rect,
+                    rect_new,
+                    "s2 rect must reflect committed geometry update"
+                );
+                assert_eq!(
+                    view.state.surfaces.as_ref().unwrap().group_titles_zoom_bits,
+                    1.0_f32.to_bits(),
+                    "group_titles_zoom_bits must refresh to 1.0x"
+                );
+                let group_pill = view
+                    .state
+                    .authoring
+                    .painted_item("g0")
+                    .expect("g0 painted item after patch")
+                    .title_pill_rect
+                    .expect("g0 title_pill_rect after patch");
+
+                let palette = PlaygroundTheme::Light.palette();
+                let page_titles = BTreeMap::new();
+                let images = HashMap::new();
+                let input2 = EdgelessRenderInput {
+                    snapshot: &snap2,
+                    doc_rev: 2,
+                    env_rev: 1,
+                    preview_rev: 0,
+                    preedit_nonce: 0,
+                    theme: PlaygroundTheme::Light,
+                    palette: &palette,
+                    page_titles: &page_titles,
+                    images: &images,
+                    pdf_previews: None,
+                    audio_paints: None,
+                    doc_directory: None,
+                    viewport_width: 640.0,
+                    viewport_height: 480.0,
+                    direction: ui::Direction::Ltr,
+                    locale: ui_i18n::Locale::En,
+                    form_factor: FormFactor::Desktop,
+                    utc_offset_minutes: 0,
+                    utc_offset_at: None,
+                    editing_selection: None,
+                    local_collapsed: None,
+                    default_code_line_numbers: None,
+                };
+                let mut cold = EdgelessCanvasState::new();
+                cold.camera = view.state.camera;
+                cold.camera_initialized = true;
+                let _ = prepare_edgeless_scene(&mut cold, &input2, window);
+                let cold_group_pill = cold
+                    .authoring
+                    .painted_item("g0")
+                    .expect("cold g0 painted item")
+                    .title_pill_rect
+                    .expect("cold g0 title_pill_rect");
+
+                assert_ne!(
+                    cold_group_pill, fit_group_pill,
+                    "fit zoom and 1.0x must yield distinct g0 title_pill_rect"
+                );
+                assert_eq!(
+                    group_pill, cold_group_pill,
+                    "g0 title_pill_rect after fit -> 1.0x + pending_surface_geom_patch must match cold 1.0x build"
+                );
             })
             .unwrap();
         });
