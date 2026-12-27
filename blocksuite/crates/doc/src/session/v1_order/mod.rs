@@ -12,26 +12,24 @@ pub(super) enum MapParent {
     Item(Id),
 }
 
-#[derive(Clone, Copy)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-enum CompactParent {
-    Root { start: usize, len: usize },
-    Item(Id),
-}
+mod arena;
 
-type CompactEntry = (CompactParent, usize, usize);
+use arena::{Arena, ArenaRange, CompactEntry, WIDE_LEN};
+
 type Clients = BTreeMap<u64, VecDeque<WireHeader>>;
 
 #[derive(Default)]
 pub(super) struct ScannedUpdate {
     headers: Pending,
     map_count: usize,
+    #[cfg(test)]
+    rescanned: bool,
 }
 
 #[derive(Default)]
 struct Pending {
     clients: Clients,
-    arena: String,
+    arena: Arena,
     entries: WireEntries,
 }
 
@@ -46,12 +44,12 @@ impl WireEntries {
         &mut self,
         header: &mut WireHeader,
         source: &Self,
-        source_keys: &str,
-        keys: &mut String,
+        source_keys: &Arena,
+        keys: &mut Arena,
     ) {
         header.parent_entry = source
             .parent(header)
-            .and_then(|entry| copy_entry(entry, source_keys, keys))
+            .and_then(|entry| entry.copy_to(source_keys, keys))
             .map_or(usize::MAX, |entry| self.push_parent(entry));
         let start = self.deps.len();
         self.deps.extend_from_slice(source.dependencies(header));
@@ -79,6 +77,10 @@ impl Pending {
     #[inline(never)]
     fn compact(&mut self) {
         let source_keys = std::mem::take(&mut self.arena);
+        #[cfg(test)]
+        {
+            self.arena.inline_limit = source_keys.inline_limit;
+        }
         let source = std::mem::take(&mut self.entries);
         for queue in self.clients.values_mut() {
             for header in queue {
@@ -95,8 +97,29 @@ impl Pending {
         stack: &mut Vec<WireHeader>,
         clients: &mut Clients,
         entries: &WireEntries,
-        keys: &str,
+        keys: &Arena,
     ) {
+        if self.clients.is_empty()
+            && let [header] = stack.as_slice()
+            && let Some(queue) = clients.get(&header.id.client)
+        {
+            let mut parents = usize::from(entries.parent(header).is_some());
+            let mut deps = header.dep_flags & 3;
+            for item in queue {
+                parents += usize::from(entries.parent(item).is_some());
+                deps += item.dep_flags & 3;
+            }
+            let _ = if self.entries.parents.is_empty() {
+                self.entries.parents.try_reserve_exact(parents)
+            } else {
+                self.entries.parents.try_reserve(parents)
+            };
+            let _ = if self.entries.deps.is_empty() {
+                self.entries.deps.try_reserve_exact(deps)
+            } else {
+                self.entries.deps.try_reserve(deps)
+            };
+        }
         for mut header in stack.drain(..).rev() {
             let queue = self.clients.entry(header.id.client).or_insert_with(|| {
                 let mut queue = clients.remove(&header.id.client).unwrap_or_default();
@@ -118,7 +141,7 @@ pub(super) struct V1Order {
     pending: Pending,
     missing: StateVector,
     map_seq: HashMap<Id, u64>,
-    batch_arena: String,
+    batch_arena: Arena,
     batch_entries: Vec<(CompactEntry, u64)>,
     next_seq: u64,
 }
@@ -161,28 +184,6 @@ impl WireHeader {
     }
 }
 
-#[cold]
-#[inline(never)]
-fn copy_entry(
-    (parent, start, len): CompactEntry,
-    source: &str,
-    target: &mut String,
-) -> Option<CompactEntry> {
-    let key = source.get(start..start + len)?;
-    let parent = match parent {
-        CompactParent::Item(_) => parent,
-        CompactParent::Root { start, len } => {
-            let root = source.get(start..start + len)?;
-            let start = target.len();
-            target.push_str(root);
-            CompactParent::Root { start, len }
-        }
-    };
-    let start = target.len();
-    target.push_str(key);
-    Some((parent, start, len))
-}
-
 impl V1Order {
     pub(super) fn has_pending(&self) -> bool {
         !self.pending.clients.is_empty()
@@ -205,19 +206,19 @@ impl V1Order {
         let mut matched: Vec<_> = self
             .batch_entries
             .iter()
-            .filter_map(|&((candidate, start, len), seq)| {
-                let matches = match (candidate, parent) {
-                    (CompactParent::Item(a), MapParent::Item(b)) => a == *b,
-                    (CompactParent::Root { start, len }, MapParent::Root(name)) => {
-                        self.batch_arena.get(start..start + len) == Some(name.as_ref())
+            .filter_map(|&(entry, seq)| {
+                let key = match (entry, parent) {
+                    (CompactEntry::Item { id, key }, MapParent::Item(parent)) if id == *parent => {
+                        ArenaRange::unpack(key)
                     }
-                    _ => false,
+                    (CompactEntry::Root { root, key }, MapParent::Root(name))
+                        if self.batch_arena.get(root) == Some(name.as_ref()) =>
+                    {
+                        key
+                    }
+                    _ => return None,
                 };
-                if matches {
-                    Some((self.batch_arena.get(start..start + len)?, seq))
-                } else {
-                    None
-                }
+                Some((self.batch_arena.get(key)?, seq))
             })
             .collect();
         let mut gap = 1;
@@ -290,9 +291,6 @@ impl V1Order {
     pub(super) fn clear_batch(&mut self) {
         self.batch_entries.clear();
         self.batch_arena.clear();
-        if self.batch_arena.capacity() > 64 * 1024 {
-            self.batch_arena.shrink_to(0);
-        }
         if self.batch_entries.capacity() > 4096 {
             self.batch_entries.shrink_to(0);
         }
@@ -397,7 +395,7 @@ impl V1Order {
             arena,
             entries,
         } = incoming;
-        let prev_arena = allow_post_catchup.then_some(arena.as_str());
+        let prev_arena = allow_post_catchup.then_some(&arena);
         let mut stack: Vec<WireHeader> = Vec::new();
         let mut dependency = None;
         while let Some(header) = dependency.take().or_else(|| stack.pop()).or_else(|| {
@@ -459,7 +457,7 @@ impl V1Order {
             } else {
                 if id.clock == clock {
                     let entry = entries.parent(&header).and_then(|entry| match prev_arena {
-                        Some(source) => copy_entry(entry, source, &mut self.batch_arena),
+                        Some(source) => entry.copy_to(source, &mut self.batch_arena),
                         None => Some(entry),
                     });
                     if let Some(entry) = entry {
@@ -503,6 +501,9 @@ pub(super) fn scan_for_remote_apply(
     bytes: &[u8],
     mut collect: bool,
 ) -> JwstCodecResult<Option<ScannedUpdate>> {
+    if (bytes.len() as u64) >= u64::from(WIDE_LEN) {
+        return Err(invalid("V1 update exceeds limit"));
+    }
     let mut reader = RawDecoder::new(bytes);
     let mut update = ScannedUpdate::default();
     let mut seen_any_struct = false;
@@ -558,7 +559,15 @@ pub(super) fn scan_for_remote_apply(
                 .ok_or_else(|| invalid("V1 struct clock overflow"))?;
             if !collect && (is_map || key.is_some()) {
                 if seen_any_struct {
-                    return scan_for_remote_apply(bytes, true);
+                    let result = scan_for_remote_apply(bytes, true);
+                    #[cfg(test)]
+                    let result = result.map(|update| {
+                        update.map(|mut update| {
+                            update.rescanned = true;
+                            update
+                        })
+                    });
+                    return result;
                 }
                 collect = true;
                 queue = new_queue(count, &mut cap_budget)?;
@@ -567,27 +576,25 @@ pub(super) fn scan_for_remote_apply(
                 let Pending { arena, entries, .. } = &mut update.headers;
                 let mut parent_entry = usize::MAX;
                 if let Some(key) = key {
-                    let parent = if let Some(root) = root {
-                        let start = match last_root {
-                            Some((name, start)) if name == root => start,
+                    if entries.parents.is_empty() {
+                        reserve_parents(&mut entries.parents, queue.capacity(), bytes.len())?;
+                    }
+                    let entry = if let Some(root) = root {
+                        let range = match last_root {
+                            Some((name, range)) if name == root => range,
                             _ => {
-                                let start = arena.len();
-                                arena.push_str(root);
-                                last_root = Some((root, start));
-                                start
+                                let range = arena.push_scan(root);
+                                last_root = Some((root, range));
+                                range
                             }
                         };
-                        CompactParent::Root {
-                            start,
-                            len: root.len(),
-                        }
+                        CompactEntry::root(range, arena.push_scan(key))
                     } else if let Some(id) = parent_id {
-                        CompactParent::Item(id)
+                        CompactEntry::item(id, arena.push_scan(key))
                     } else {
                         return Err(invalid("Missing V1 map parent"));
                     };
-                    parent_entry = entries.push_parent((parent, arena.len(), key.len()));
-                    arena.push_str(key);
+                    parent_entry = entries.push_parent(entry);
                 }
                 let mut header = WireHeader {
                     id: Id::new(client, clock),
@@ -641,6 +648,19 @@ fn new_queue(count: u64, cap_budget: &mut usize) -> JwstCodecResult<VecDeque<Wir
         .try_reserve_exact(cap)
         .map_err(|_| invalid("V1 header capacity exceeds limit"))?;
     Ok(queue)
+}
+
+#[cold]
+#[inline(never)]
+fn reserve_parents(
+    parents: &mut Vec<CompactEntry>,
+    count: usize,
+    input_len: usize,
+) -> JwstCodecResult<()> {
+    // Limit the hint to one entry per 16 input bytes.
+    parents
+        .try_reserve_exact(count.min(input_len / 16))
+        .map_err(|_| invalid("V1 parent capacity exceeds limit"))
 }
 
 fn validate_key(bytes: &[u8]) -> JwstCodecResult<&str> {
@@ -769,6 +789,11 @@ mod tests {
     }
 
     #[test]
+    fn compact_entry_fits_in_24_bytes() {
+        assert!(std::mem::size_of::<CompactEntry>() <= 24);
+    }
+
+    #[test]
     fn wire_header_fits_in_40_bytes() {
         assert!(std::mem::size_of::<WireHeader>() <= 40);
     }
@@ -790,6 +815,7 @@ mod tests {
             let lazy = scan_for_remote_apply(&bytes, false)?;
             if map_position.is_some() {
                 let lazy = lazy.expect("Expected map headers");
+                assert_eq!(lazy.rescanned, map_position == Some(1));
                 assert_eq!(lazy.map_count, eager.map_count);
                 assert_eq!(lazy.headers.clients, eager.headers.clients);
                 assert_eq!(lazy.headers.arena, eager.headers.arena);
@@ -806,6 +832,48 @@ mod tests {
                 );
             }
         }
+        for (count, first_client) in [(0, 2), (1, 1)] {
+            let mut bytes = vec![2, count, first_client, 0];
+            if count == 1 {
+                root_map(&mut bytes, "blocks", "first");
+            }
+            bytes.extend([1, 1, count]);
+            root_map(&mut bytes, "blocks", "last");
+            bytes.push(0);
+
+            let lazy = scan_for_remote_apply(&bytes, false)?.expect("Expected map headers");
+            assert!(!lazy.rescanned);
+            assert_eq!(lazy.headers.clients.len(), 1);
+            let queue = &lazy.headers.clients[&1];
+            assert_eq!(queue.len(), usize::from(count) + 1);
+            for (clock, header) in queue.iter().enumerate() {
+                assert_eq!(header.id, Id::new(1, clock as u64));
+                let Some(CompactEntry::Root { key, .. }) = lazy.headers.entries.parent(header)
+                else {
+                    panic!("Expected a root entry");
+                };
+                let expected = if clock == usize::from(count) {
+                    "last"
+                } else {
+                    "first"
+                };
+                assert_eq!(lazy.headers.arena.get(key), Some(expected));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_item_key_in_empty_arena() -> JwstCodecResult<()> {
+        let bytes = [1, 1, 1, 0, 0x27, 0, 1, 0, 0, 1, 0];
+        let update = scan_update(&bytes)?;
+        let headers = &update.headers;
+        assert!(headers.arena.text.is_empty());
+        let [CompactEntry::Item { id, key }] = headers.entries.parents.as_slice() else {
+            panic!("Expected an item entry");
+        };
+        assert_eq!(*id, Id::new(1, 0));
+        assert_eq!(headers.arena.get(ArenaRange::unpack(*key)), Some(""));
         Ok(())
     }
 
@@ -815,6 +883,10 @@ mod tests {
         for expected in [200, 50, 0] {
             assert_eq!(new_queue(200, &mut budget)?.capacity(), expected);
         }
+
+        let mut parents = Vec::new();
+        reserve_parents(&mut parents, usize::MAX, 256)?;
+        assert_eq!(parents.capacity(), 16);
 
         let mut bytes = vec![0xe8, 7];
         for _ in 0..1000 {
@@ -857,7 +929,7 @@ mod tests {
             assert_eq!((queue[1].id.clock, queue[1].end), (3, 5));
             assert_eq!(order.pending.entries.dependencies(&queue[1]), [expected]);
             assert_eq!(order.pending.entries.deps, [expected]);
-            assert_eq!(order.pending.arena, "blockslater");
+            assert_eq!(order.pending.arena.text, "blockslater");
             assert_eq!(order.pending.entries.parents.len(), 1);
 
             let mut deps = vec![1, 1, 3, 0];
@@ -901,7 +973,7 @@ mod tests {
         }
         bytes.push(0);
         let incoming = scan_update(&bytes)?;
-        assert_eq!(incoming.headers.arena, "畫布🗺畫框🙂另一框畫框🙂");
+        assert_eq!(incoming.headers.arena.text, "畫布🗺畫框🙂另一框畫框🙂");
         assert_eq!(incoming.map_count, 3);
 
         let mut order = V1Order::default();
@@ -963,7 +1035,7 @@ mod tests {
 
         for _ in 0..3 {
             order.ingest_remote_v1(scan_update(&tail)?, state.clone(), &state);
-            assert_eq!(order.pending.arena.len(), "畫布甲🙂畫布乙🙂".len());
+            assert_eq!(order.pending.arena.text.len(), "畫布甲🙂畫布乙🙂".len());
             order.clear_batch();
         }
 
@@ -976,7 +1048,7 @@ mod tests {
         post_first.set_max(1, 2);
         order.ingest_remote_v1(scan_update(&first)?, state.clone(), &post_first);
         assert_eq!(order.pending.clients.len(), 2);
-        assert!(!order.pending.arena.contains("甲🙂"));
+        assert!(!order.pending.arena.text.contains("甲🙂"));
         let id = TypeIdentity::Item(Id::new(9, 0));
         let parent = MapParent::Root("畫布".into());
         let mut keys = [("甲🙂".into(), id.clone()), ("先".into(), id.clone())];
@@ -1003,7 +1075,83 @@ mod tests {
         order.rank_new(&parent, &mut keys, 9);
         assert_eq!(keys.map(|(key, _)| key), ["後三", "後二", "丙🙂", "乙🙂"]);
         assert!(!order.has_pending());
-        assert_eq!(order.pending.arena.capacity(), 0);
+        assert_eq!(order.pending.arena.text.capacity(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn wide_pending_ranges_keep_first_key_write_through_compact_and_retry() -> JwstCodecResult<()> {
+        let mut bytes = vec![1, 4, 1, 1];
+        for key in ["A", "B", "A", ""] {
+            root_map(&mut bytes, "blocks", key);
+        }
+        bytes.push(0);
+
+        for compact in [false, true] {
+            let mut order = V1Order::default();
+            order.pending.arena.inline_limit = 20;
+            let state = StateVector::default();
+            order.ingest_remote_v1(scan_update(&bytes)?, state.clone(), &state);
+            for stage in 0..=usize::from(compact) {
+                if stage == 1 {
+                    order.pending.compact();
+                }
+                let pending = &order.pending;
+                let keys: Vec<_> = pending.clients[&1]
+                    .iter()
+                    .map(|header| {
+                        let Some(CompactEntry::Root { root, key }) = pending.entries.parent(header)
+                        else {
+                            panic!("Expected a root entry");
+                        };
+                        assert_eq!(pending.arena.get(root), Some("blocks"));
+                        pending.arena.get(key).unwrap()
+                    })
+                    .collect();
+                assert_eq!(keys, ["A", "B", "A", ""]);
+                if stage == 0 {
+                    assert_eq!(pending.arena.text, "blocksBblocksAblocksblocksA");
+                }
+            }
+
+            let mut trigger = scan_update(&[0, 0])?;
+            trigger.headers.arena.inline_limit = 13;
+            let mut post = StateVector::default();
+            post.set_max(1, 5);
+            order.ingest_remote_v1(trigger, state, &post);
+            assert!(!order.has_pending());
+            let mut keys = [
+                ("B".into(), TypeIdentity::Item(Id::new(8, 0))),
+                ("A".into(), TypeIdentity::Item(Id::new(8, 1))),
+                ("".into(), TypeIdentity::Item(Id::new(8, 2))),
+            ];
+            order.rank_new(&MapParent::Root("blocks".into()), &mut keys, 8);
+            assert_eq!(keys.map(|(key, _)| key), ["A", "B", ""]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_pending_packets_grow_side_tables_geometrically() -> JwstCodecResult<()> {
+        let mut order = V1Order::default();
+        let state = StateVector::default();
+        let mut capacities = (0, 0);
+        let mut growths = (0, 0);
+        for clock in (1..64).step_by(2) {
+            let mut payload = vec![1, 2, 1, clock];
+            root_map(&mut payload, "blocks", "A");
+            payload.extend([0x87, 2, 0, 1, 0]);
+            order.ingest_remote_v1(scan_update(&payload)?, state.clone(), &state);
+            let entries = &order.pending.entries;
+            let current = (entries.parents.capacity(), entries.deps.capacity());
+            growths.0 += usize::from(current.0 != capacities.0);
+            growths.1 += usize::from(current.1 != capacities.1);
+            capacities = current;
+        }
+        assert_eq!(order.pending.clients[&1].len(), 32 * 2);
+        assert_eq!(order.pending.entries.parents.len(), 32);
+        assert_eq!(order.pending.entries.deps.len(), 32);
+        assert!(growths.0 <= 6 && growths.1 <= 6, "{growths:?}");
         Ok(())
     }
 
