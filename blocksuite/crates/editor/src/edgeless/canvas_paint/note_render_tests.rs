@@ -1,10 +1,12 @@
+#![cfg(not(target_family = "wasm"))]
+
 use std::borrow::Cow;
 
 use blocksuite_playground_doc::{
     read::{BlockContent, BlockNode, NoteDisplayMode, PageSnapshot, RichText},
     schema::ParagraphType,
 };
-use image::RgbaImage;
+use image::{Rgba, RgbaImage};
 use serde_json::json;
 use ui::{
     AppContext as _, Application, Bounds, HeadlessPlatform, IntoElement, Render, Window,
@@ -124,7 +126,7 @@ impl Render for NoteView {
             pdf_previews: None,
             doc_directory: None,
             viewport_width: WIDTH as f32,
-            viewport_height: HEIGHT as f32,
+            viewport_height: f32::from(window.viewport_size().height),
             direction: ui::Direction::Ltr,
             locale: ui_i18n::Locale::En,
             form_factor: crate::FormFactor::Desktop,
@@ -189,7 +191,11 @@ impl Render for NoteView {
 }
 
 fn render(view: NoteView, arabic_fixture: bool) -> RgbaImage {
-    let platform = HeadlessPlatform::new(WIDTH, HEIGHT, 1.0);
+    render_with_height(view, arabic_fixture, HEIGHT)
+}
+
+fn render_with_height(view: NoteView, arabic_fixture: bool, height: u32) -> RgbaImage {
+    let platform = HeadlessPlatform::new(WIDTH, height, 1.0);
     let app = Application::with_platform(platform.clone()).run_embedded(move |cx| {
         if arabic_fixture {
             let [inter, ..] = ui_tokens::bundled_font_bytes();
@@ -206,7 +212,7 @@ fn render(view: NoteView, arabic_fixture: bool) -> RgbaImage {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(0.0), px(0.0)),
-                    size(px(WIDTH as f32), px(HEIGHT as f32)),
+                    size(px(WIDTH as f32), px(height as f32)),
                 ))),
                 ..Default::default()
             };
@@ -279,24 +285,117 @@ fn canvas_note_paints_the_same_inner_pixels_at_half_double_and_collapsed_scales(
 
 #[test]
 fn canvas_note_matches_full_paint_in_the_padding_below_the_fold() {
-    let draw = |capturing| {
-        render(
+    // Keep the viewport inside the card to compare the complete image.
+    let padding_height = 8;
+    let draw = |angle, capturing| {
+        render_with_height(
             NoteView {
-                snapshot: snapshot("Heading", 1.0, true),
+                snapshot: folded_surface_ref(angle),
                 pan_from_heading: 0.0,
                 pan_below_inner: Some(10.0),
                 verify_overflow: false,
                 capturing,
             },
             false,
+            padding_height,
         )
     };
-    let culled = draw(false);
-    let full = draw(true);
-    // Compare inside the white card, away from its rounded bottom and the canvas grid.
-    for y in 0..8 {
-        for x in 24..WIDTH - 24 {
-            assert_eq!(culled.get_pixel(x, y), full.get_pixel(x, y));
-        }
+    let full = draw(45.0, true);
+    let straight = draw(0.0, true);
+    let text_ink = |image: &RgbaImage| {
+        image
+            .enumerate_pixels()
+            .filter(|&(x, y, pixel)| {
+                let [r, g, b, _] = pixel.0;
+                y < padding_height
+                    && (24..WIDTH - 24).contains(&x)
+                    && *pixel != Rgba([255, 255, 255, 255])
+                    && r > 175
+                    && g < 110
+                    && b < 120
+            })
+            .count()
+    };
+    let rotated_ink = text_ink(&full);
+    let straight_ink = text_ink(&straight);
+    eprintln!(
+        "Red pixels below the fold: {rotated_ink} at 45 degrees, {straight_ink} at 0 degrees"
+    );
+    assert!(
+        rotated_ink > straight_ink + 8,
+        "expected red text below the fold: rotated {rotated_ink}, unrotated {straight_ink}"
+    );
+    let culled = draw(45.0, false);
+    let changed = culled
+        .pixels()
+        .zip(full.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(changed, 0, "note culling must keep the rotated preview ink");
+}
+
+fn folded_surface_ref(angle: f32) -> PageSnapshot {
+    let mut page = snapshot("MMMMMMMMMMMM", 1.0, true);
+    let children = &mut page.root.as_mut().unwrap().children;
+    let note = &mut children[0];
+    let height = 220;
+    let BlockContent::Note { xywh, .. } = &mut note.content else {
+        panic!("expected a note");
+    };
+    *xywh = format!("[-20,0,400,{height}]");
+    note.props
+        .insert("prop:edgeless.collapsedHeight".into(), json!(height));
+    let mut paragraph = std::mem::replace(
+        &mut note.children[0],
+        block(
+            "preview",
+            "affine:surface-ref",
+            BlockContent::SurfaceRef {
+                reference: "frame".into(),
+                ref_flavour: "affine:frame".into(),
+                caption: String::new(),
+            },
+            vec![],
+        ),
+    );
+    if let BlockContent::Paragraph { kind, .. } = &mut paragraph.content {
+        *kind = ParagraphType::Text;
     }
+    // Keep the source frame outside the viewport so only the note can paint its text.
+    let mut frame = block(
+        "frame",
+        "affine:frame",
+        BlockContent::Frame {
+            title: RichText::default(),
+            xywh: "[1000,0,240,240]".into(),
+        },
+        vec![],
+    );
+    frame
+        .props
+        .insert("prop:background".into(), json!("#ffffff"));
+    let mut text = block(
+        "canvas-text",
+        "affine:edgeless-text",
+        BlockContent::EdgelessText {
+            xywh: "[1040,90,165,40]".into(),
+        },
+        vec![paragraph],
+    );
+    text.props.extend([
+        ("prop:rotate".into(), json!(angle)),
+        ("prop:fontFamily".into(), json!("monospace")),
+        ("prop:fontWeight".into(), json!("700")),
+        ("prop:color".into(), json!("#ee0033")),
+    ]);
+    children.push(block(
+        "surface",
+        "affine:surface",
+        BlockContent::Surface {
+            element_count: 0,
+            elements: vec![],
+        },
+        vec![frame, text],
+    ));
+    page
 }
