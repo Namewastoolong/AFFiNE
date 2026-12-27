@@ -30,11 +30,11 @@ pub(crate) struct Table<'a> {
     pub(crate) snapshot: &'a TableSnapshot,
     pub(crate) shell: &'a WeakEntity<DesktopShellView>,
     pub(crate) locale: Locale,
-    pub(crate) text_secondary: Hsla,
+    text_secondary: Hsla,
     pub(crate) text_tertiary: Hsla,
     pub(crate) icon_primary: Hsla,
     pub(crate) icon_secondary: Hsla,
-    pub(crate) divider: Hsla,
+    divider: Hsla,
 }
 
 impl<'a> Table<'a> {

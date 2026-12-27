@@ -191,7 +191,7 @@ impl Contributions {
 
     /// The view of the registered corner widget for `state`, or `None` when none is registered
     /// or it is hidden for `state`.
-    pub(crate) fn corner_widget_view(
+    pub(super) fn corner_widget_view(
         &mut self,
         state: &CornerState<'_>,
         epoch: Option<u64>,

@@ -1836,7 +1836,7 @@ mod cases {
             }
 
             // Read-only SQLite Backup workspace hides the local Enable Cloud panel on all three pages.
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(target_family = "wasm"))]
             {
                 session.shell(|view, _, cx| {
                     let ws_id = view.state().store.active_workspace().id.clone();

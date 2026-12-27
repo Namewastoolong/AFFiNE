@@ -1,18 +1,18 @@
 //! In-place `.affine` / `<spaceId>.db` SQLite workspace loader with lazy per-document
 //! CRDT hydration and zero writeback on read-only inspection.
 
+mod worker;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
 };
-
-const DEFAULT_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 
 use affine_client::{LinkGraph, WeightedSearchEngine};
 use affine_store::{
@@ -25,20 +25,15 @@ use affine_store::{
 use anyhow::{Context as _, Result};
 use blocksuite_playground_doc::try_random_client_id;
 
+#[cfg(test)]
+use self::worker::read_listed_blobs;
+use self::worker::{SqliteWorkerReq, WorkspaceOpenPayload, release_backing, sqlite_worker};
 use crate::doc_store::{
     DesktopDocStore, DesktopWorkspace, LOCAL_DESKTOP_USER, LoadedWorkspace, WorkspaceKind,
     load_workspace,
 };
 
-/// The stored state that opening a workspace reads: its ID, root, `db$` tables, `userdata$`
-/// tables with their source document IDs, and blob count.
-type WorkspaceOpenPayload = (
-    String,
-    Vec<u8>,
-    Vec<(WorkspaceDbTableName, Vec<u8>)>,
-    Vec<(UserdataTableName, String, Vec<u8>)>,
-    usize,
-);
+const DEFAULT_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 
 /// Read a known local user's table. Other user IDs are accepted only for workspace settings.
 async fn read_userdata_table(
@@ -75,42 +70,6 @@ async fn read_userdata_table(
         }
     }
     Ok(None)
-}
-
-enum SqliteWorkerReq {
-    OpenWorkspace {
-        path: PathBuf,
-        busy_timeout: Duration,
-        reply: mpsc::Sender<Result<WorkspaceOpenPayload>>,
-    },
-    LoadDoc {
-        path: PathBuf,
-        doc_id: String,
-        opens: Arc<AtomicU64>,
-        busy_timeout: Duration,
-        reply: mpsc::Sender<Result<Option<Vec<u8>>>>,
-    },
-    ListDocIds {
-        path: PathBuf,
-        opens: Arc<AtomicU64>,
-        busy_timeout: Duration,
-        reply: mpsc::Sender<Result<Vec<String>>>,
-    },
-    LoadAllBlobs {
-        path: PathBuf,
-        opens: Arc<AtomicU64>,
-        busy_timeout: Duration,
-        reply: mpsc::Sender<Result<Vec<(String, String, Vec<u8>)>>>,
-    },
-    LoadBlob {
-        path: PathBuf,
-        key: String,
-        opens: Arc<AtomicU64>,
-        busy_timeout: Duration,
-        reply: mpsc::Sender<Result<Option<Vec<u8>>>>,
-    },
-    /// The last handle of a backing went away: close its read connection.
-    Release { opens: Arc<AtomicU64> },
 }
 
 async fn read_workspace_snapshot(storage: &SqliteDocStorage) -> Result<WorkspaceOpenPayload> {
@@ -159,356 +118,6 @@ async fn read_workspace_snapshot(storage: &SqliteDocStorage) -> Result<Workspace
     Ok((space_id, root_bytes, db_tables, userdata, blob_count))
 }
 
-fn is_readonly_shm_error(err: &anyhow::Error) -> bool {
-    let msg = format!("{err:#}").to_ascii_lowercase();
-    msg.contains("readonly database") || msg.contains("unable to open database")
-}
-
-/// Identity of an on-disk SQLite file. A replaced or rewritten file gets a new identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct FileIdentity {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    inode: (u64, u64),
-}
-
-impl FileIdentity {
-    fn of(path: &Path) -> Result<Self> {
-        let meta = std::fs::metadata(path)
-            .with_context(|| format!("reading SQLite file metadata `{}`", path.display()))?;
-        Ok(Self {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-            #[cfg(unix)]
-            inode: {
-                use std::os::unix::fs::MetadataExt as _;
-                (meta.dev(), meta.ino())
-            },
-        })
-    }
-}
-
-/// Read-only connection pool of the current backing, kept by the worker between requests.
-///
-/// No read transaction outlives a request, so a reused connection still observes new WAL
-/// commits of a live writer.
-struct ReadConnection {
-    opens: Arc<AtomicU64>,
-    path: PathBuf,
-    identity: FileIdentity,
-    storage: SqliteDocStorage,
-    immutable: bool,
-}
-
-impl ReadConnection {
-    /// `true` while the connection still reads the file at `path` with `identity`.
-    fn serves(&self, path: &Path, identity: &FileIdentity) -> bool {
-        self.path == path && &self.identity == identity && !(self.immutable && has_sidecar(path))
-    }
-}
-
-/// `true` when a `-wal` or `-shm` sidecar exists, which marks a database with a live writer.
-fn has_sidecar(path: &Path) -> bool {
-    ["-wal", "-shm"].iter().any(|suffix| {
-        let mut sidecar = path.as_os_str().to_owned();
-        sidecar.push(suffix);
-        Path::new(&sidecar).exists()
-    })
-}
-
-async fn close_connection(cached: &mut Option<ReadConnection>) {
-    if let Some(conn) = cached.take() {
-        conn.storage.close().await;
-    }
-}
-
-async fn read_doc(storage: &SqliteDocStorage, doc_id: &str) -> Result<Option<Vec<u8>>> {
-    storage
-        .get_doc_readonly(doc_id)
-        .await
-        .map(|r| r.map(|rec| rec.bin))
-        .map_err(anyhow::Error::from)
-}
-
-async fn with_read_connection<T, F>(
-    cached: &mut Option<ReadConnection>,
-    path: &Path,
-    opens: &Arc<AtomicU64>,
-    busy_timeout: Duration,
-    op: F,
-) -> Result<T>
-where
-    F: for<'a> Fn(
-        &'a SqliteDocStorage,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + 'a>>,
-{
-    let canonical = std::fs::canonicalize(path)
-        .with_context(|| format!("canonicalizing SQLite path `{}`", path.display()))?;
-    let identity = FileIdentity::of(&canonical)?;
-    if cached
-        .as_ref()
-        .is_some_and(|c| !Arc::ptr_eq(&c.opens, opens) || !c.serves(&canonical, &identity))
-    {
-        close_connection(cached).await;
-    }
-    let path_str = canonical.to_string_lossy().into_owned();
-    let conn = cached.get_or_insert_with(|| {
-        opens.fetch_add(1, Ordering::Relaxed);
-        ReadConnection {
-            opens: opens.clone(),
-            path: canonical.clone(),
-            identity: identity.clone(),
-            storage: SqliteDocStorage::open_read_only_with_busy_timeout(
-                path_str.clone(),
-                busy_timeout,
-            ),
-            immutable: false,
-        }
-    });
-    match op(&conn.storage).await {
-        Ok(value) => Ok(value),
-        Err(err) if !conn.immutable && is_readonly_shm_error(&err) => {
-            close_connection(cached).await;
-            let storage = SqliteDocStorage::open_backup_immutable(path_str)?;
-            opens.fetch_add(1, Ordering::Relaxed);
-            let conn = cached.insert(ReadConnection {
-                opens: opens.clone(),
-                path: canonical,
-                identity,
-                storage,
-                immutable: true,
-            });
-            let res = op(&conn.storage).await;
-            if res.is_err() {
-                close_connection(cached).await;
-            }
-            res
-        }
-        Err(err) => {
-            close_connection(cached).await;
-            Err(err)
-        }
-    }
-}
-
-/// Read one document through the cached read connection of `path`, opening it first when the
-/// cache holds another file or a stale identity of this one.
-async fn load_doc(
-    cached: &mut Option<ReadConnection>,
-    path: &Path,
-    doc_id: &str,
-    opens: &Arc<AtomicU64>,
-    busy_timeout: Duration,
-) -> Result<Option<Vec<u8>>> {
-    let doc_id = doc_id.to_owned();
-    with_read_connection(cached, path, opens, busy_timeout, move |storage| {
-        let doc_id = doc_id.clone();
-        Box::pin(async move { read_doc(storage, &doc_id).await })
-    })
-    .await
-}
-
-fn sort_listed_blobs(listed: &mut [affine_store::sqlite::ListedBlob]) {
-    listed.sort_by(|a, b| a.key.cmp(&b.key));
-}
-
-async fn read_all_blobs(storage: &SqliteDocStorage) -> Result<Vec<(String, String, Vec<u8>)>> {
-    let mut listed = storage.list_blobs().await?;
-    sort_listed_blobs(&mut listed);
-    let mut out = Vec::with_capacity(listed.len());
-    for entry in listed {
-        if let Some(rec) = storage.get_blob(&entry.key).await? {
-            out.push((rec.key, rec.mime, rec.data));
-        }
-    }
-    Ok(out)
-}
-
-async fn read_doc_ids(storage: &SqliteDocStorage) -> Result<Vec<String>> {
-    Ok(storage.list_doc_ids().await?)
-}
-
-async fn load_all_blobs(
-    cached: &mut Option<ReadConnection>,
-    path: &Path,
-    opens: &Arc<AtomicU64>,
-    busy_timeout: Duration,
-) -> Result<Vec<(String, String, Vec<u8>)>> {
-    with_read_connection(cached, path, opens, busy_timeout, |storage| {
-        Box::pin(read_all_blobs(storage))
-    })
-    .await
-}
-
-async fn read_blob(storage: &SqliteDocStorage, key: &str) -> Result<Option<Vec<u8>>> {
-    storage
-        .get_blob(key)
-        .await
-        .map(|r| r.map(|rec| rec.data))
-        .map_err(anyhow::Error::from)
-}
-
-async fn load_blob(
-    cached: &mut Option<ReadConnection>,
-    path: &Path,
-    key: &str,
-    opens: &Arc<AtomicU64>,
-    busy_timeout: Duration,
-) -> Result<Option<Vec<u8>>> {
-    let key = key.to_owned();
-    with_read_connection(cached, path, opens, busy_timeout, move |storage| {
-        let key = key.clone();
-        Box::pin(async move { read_blob(storage, &key).await })
-    })
-    .await
-}
-
-async fn list_doc_ids(
-    cached: &mut Option<ReadConnection>,
-    path: &Path,
-    opens: &Arc<AtomicU64>,
-    busy_timeout: Duration,
-) -> Result<Vec<String>> {
-    with_read_connection(cached, path, opens, busy_timeout, |storage| {
-        Box::pin(read_doc_ids(storage))
-    })
-    .await
-}
-
-static SQLITE_WORKER: OnceLock<std::result::Result<mpsc::Sender<SqliteWorkerReq>, String>> =
-    OnceLock::new();
-
-/// Dedicated single-thread background Tokio worker for read-only SQLite access.
-///
-/// Opens workspaces through the single authoritative [`SqliteDocStorage::open_read_only`]
-/// entry point. Document reads reuse one read-only connection of the current backing and
-/// reopen it when the backing changes, the file is replaced, or its last handle is released.
-/// When the parent directory itself is read-only and no `-wal`/`-shm` sidecar exists, falls
-/// back to [`SqliteDocStorage::open_backup_immutable`] and leaves it as soon as a sidecar appears.
-fn sqlite_worker() -> Result<&'static mpsc::Sender<SqliteWorkerReq>> {
-    SQLITE_WORKER
-        .get_or_init(|| {
-            let (tx, rx) = mpsc::channel::<SqliteWorkerReq>();
-            std::thread::Builder::new()
-                .name("affine-desktop-sqlite-ro".into())
-                .spawn(move || {
-                    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    else {
-                        return;
-                    };
-                    let mut cached: Option<ReadConnection> = None;
-                    while let Ok(req) = rx.recv() {
-                        match req {
-                            SqliteWorkerReq::OpenWorkspace {
-                                path,
-                                busy_timeout,
-                                reply,
-                            } => {
-                                let _ =
-                                    reply.send(rt.block_on(open_workspace(&path, busy_timeout)));
-                            }
-                            SqliteWorkerReq::LoadDoc {
-                                path,
-                                doc_id,
-                                opens,
-                                busy_timeout,
-                                reply,
-                            } => {
-                                let res = rt.block_on(load_doc(
-                                    &mut cached,
-                                    &path,
-                                    &doc_id,
-                                    &opens,
-                                    busy_timeout,
-                                ));
-                                let _ = reply.send(res);
-                            }
-                            SqliteWorkerReq::ListDocIds {
-                                path,
-                                opens,
-                                busy_timeout,
-                                reply,
-                            } => {
-                                let res = rt.block_on(list_doc_ids(
-                                    &mut cached,
-                                    &path,
-                                    &opens,
-                                    busy_timeout,
-                                ));
-                                let _ = reply.send(res);
-                            }
-                            SqliteWorkerReq::LoadAllBlobs {
-                                path,
-                                opens,
-                                busy_timeout,
-                                reply,
-                            } => {
-                                let res = rt.block_on(load_all_blobs(
-                                    &mut cached,
-                                    &path,
-                                    &opens,
-                                    busy_timeout,
-                                ));
-                                let _ = reply.send(res);
-                            }
-                            SqliteWorkerReq::LoadBlob {
-                                path,
-                                key,
-                                opens,
-                                busy_timeout,
-                                reply,
-                            } => {
-                                let res = rt.block_on(load_blob(
-                                    &mut cached,
-                                    &path,
-                                    &key,
-                                    &opens,
-                                    busy_timeout,
-                                ));
-                                let _ = reply.send(res);
-                            }
-                            SqliteWorkerReq::Release { opens } => {
-                                if cached
-                                    .as_ref()
-                                    .is_some_and(|c| Arc::ptr_eq(&c.opens, &opens))
-                                {
-                                    rt.block_on(close_connection(&mut cached));
-                                }
-                            }
-                        }
-                    }
-                })
-                .map(|_| tx)
-                .map_err(|e| format!("failed to spawn affine-desktop-sqlite-ro worker thread: {e}"))
-        })
-        .as_ref()
-        .map_err(|e| anyhow::anyhow!("{e}"))
-}
-
-async fn open_workspace(path: &Path, busy_timeout: Duration) -> Result<WorkspaceOpenPayload> {
-    let canonical_path = std::fs::canonicalize(path)
-        .with_context(|| format!("canonicalizing SQLite path `{}`", path.display()))?;
-    let path_str = canonical_path.to_string_lossy().into_owned();
-    let storage =
-        SqliteDocStorage::open_read_only_with_busy_timeout(path_str.clone(), busy_timeout);
-    let snapshot_res = read_workspace_snapshot(&storage).await;
-    storage.close().await;
-    match snapshot_res {
-        Ok(ok) => Ok(ok),
-        Err(err) if is_readonly_shm_error(&err) => {
-            let immutable =
-                SqliteDocStorage::open_backup_immutable(path_str).map_err(anyhow::Error::from)?;
-            let fallback = read_workspace_snapshot(&immutable).await;
-            immutable.close().await;
-            fallback
-        }
-        Err(err) => Err(err),
-    }
-}
-
 /// Releases the worker read connection of a backing once its last handle is dropped.
 #[derive(Debug)]
 struct BackingLease {
@@ -517,11 +126,7 @@ struct BackingLease {
 
 impl Drop for BackingLease {
     fn drop(&mut self) {
-        if let Some(Ok(tx)) = SQLITE_WORKER.get() {
-            let _ = tx.send(SqliteWorkerReq::Release {
-                opens: self.opens.clone(),
-            });
-        }
+        release_backing(&self.opens);
     }
 }
 
@@ -2322,9 +1927,27 @@ mod tests {
             listed.rotate_right(1);
             let unordered: Vec<&str> = listed.iter().map(|blob| blob.key.as_str()).collect();
             assert_eq!(unordered, vec!["stored-c", "stored-a", "stored-b"]);
-            sort_listed_blobs(&mut listed);
-            let sorted: Vec<&str> = listed.iter().map(|blob| blob.key.as_str()).collect();
-            assert_eq!(sorted, vec!["stored-a", "stored-b", "stored-c"]);
+            let read = read_listed_blobs(&storage, &mut listed).await.unwrap();
+            assert_eq!(
+                read,
+                vec![
+                    (
+                        "stored-a".to_owned(),
+                        "application/octet-stream".to_owned(),
+                        b"stored-a".to_vec(),
+                    ),
+                    (
+                        "stored-b".to_owned(),
+                        "application/octet-stream".to_owned(),
+                        b"stored-b".to_vec(),
+                    ),
+                    (
+                        "stored-c".to_owned(),
+                        "application/octet-stream".to_owned(),
+                        b"stored-c".to_vec(),
+                    ),
+                ]
+            );
             storage.close().await;
         });
 
