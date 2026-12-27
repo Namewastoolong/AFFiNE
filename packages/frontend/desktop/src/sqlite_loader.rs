@@ -310,7 +310,8 @@ async fn load_doc(
 }
 
 async fn read_all_blobs(storage: &SqliteDocStorage) -> Result<Vec<(String, String, Vec<u8>)>> {
-    let listed = storage.list_blobs().await?;
+    let mut listed = storage.list_blobs().await?;
+    listed.sort_by(|a, b| a.key.cmp(&b.key));
     let mut out = Vec::with_capacity(listed.len());
     for entry in listed {
         if let Some(rec) = storage.get_blob(&entry.key).await? {
@@ -2274,6 +2275,56 @@ mod tests {
                 .is_some(),
             "lazy userdata$ prefix lookup must load fallback custom-owner settings"
         );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn load_all_blobs_returns_keys_in_sorted_order_regardless_of_insert_order() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("affine-sqlite-blob-order-{}", random_client_id()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("blobs-order.affine");
+
+        let root_bin = WorkspaceDb::new("ws-blob-order".to_owned(), LOCAL_USER_ID, 1)
+            .root()
+            .encode_update_v1()
+            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let storage = SqliteDocStorage::new(db_path.to_string_lossy().into_owned());
+            storage.connect().await.unwrap();
+            storage.set_space_id("ws-blob-order").await.unwrap();
+            storage
+                .push_update("ws-blob-order", root_bin, 1_764_360_010)
+                .await
+                .unwrap();
+            for key in ["stored-c", "stored-a", "stored-b"] {
+                storage
+                    .set_blob(affine_store::sqlite::SetBlob {
+                        key: key.to_owned(),
+                        data: key.as_bytes().to_vec(),
+                        mime: "application/octet-stream".to_owned(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            storage.close().await;
+        });
+
+        let (store, stats) = open_sqlite_workspace(&db_path).unwrap();
+        assert_eq!(stats.blob_count, 3);
+        let blobs = store
+            .sqlite_backing
+            .as_ref()
+            .unwrap()
+            .load_all_blobs()
+            .unwrap();
+        let keys: Vec<&str> = blobs.iter().map(|(key, _, _)| key.as_str()).collect();
+        assert_eq!(keys, vec!["stored-a", "stored-b", "stored-c"]);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

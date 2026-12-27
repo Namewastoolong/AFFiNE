@@ -1,5 +1,7 @@
 //! Free self-hosted OSS gating tests for the workspace license page and the admin modal
-//! capability probe / delayed reply self-healing paths.
+//! capability probe, delayed-reply self-healing, busy-runtime recovery, and cooldown paths.
+
+use std::time::Duration;
 
 use super::{
     license_write::{
@@ -9,261 +11,302 @@ use super::{
 };
 use crate::admin_modal::{AdminPorts, AdminTab, tests::Fake as StubAdmin};
 
+fn selfhosted_caps(has_oss: bool, has_pro: bool) -> ServerCapabilities {
+    ServerCapabilities {
+        deployment: ServerDeployment::Selfhosted,
+        has_payment: false,
+        has_selfhosted_oss: has_oss,
+        has_selfhosted_pro: has_pro,
+    }
+}
+
+fn open_unknown_admin_session(
+    caps: Option<ServerCapabilities>,
+    hold_replies: bool,
+) -> (Session, Rc<RefCell<BillingMock>>, StubAdmin) {
+    let billing = Rc::new(RefCell::new(BillingMock {
+        caps,
+        ..BillingMock::default()
+    }));
+    let session = billing_session(&billing, true, false);
+    let admin = StubAdmin::default();
+    billing.borrow_mut().calls.clear();
+    if hold_replies {
+        hold(true);
+    }
+    session.shell(|view, _, cx| {
+        for s in &mut view.cloud.servers {
+            s.capabilities = None;
+            s.captcha_required = None;
+        }
+        view.cloud.billing = Default::default();
+        view.admin.attach(AdminPorts {
+            admin: Box::new(admin.clone()),
+            setup: Box::new(admin.clone()),
+        });
+        let scope = test_scope();
+        let epoch = view.cloud.session_epochs.get(&scope).copied().unwrap_or(1);
+        view.cloud.admin_viewers.insert(scope, (epoch, true));
+        view.open_admin_panel(cx);
+    });
+    settle(&session);
+    (session, billing, admin)
+}
+
+fn caps_calls(billing: &Rc<RefCell<BillingMock>>) -> usize {
+    billing
+        .borrow()
+        .calls
+        .iter()
+        .filter(|c| c.as_str() == "caps")
+        .count()
+}
+
+fn mail_delivery_calls(admin: &StubAdmin) -> usize {
+    admin
+        .calls()
+        .iter()
+        .filter(|c| c.as_str() == "mail_delivery")
+        .count()
+}
+
 #[test]
-fn free_oss_license_page_hides_controls_and_shows_pro_image_contact_notice() {
+fn license_page_gates_free_oss_and_keeps_legacy_and_pro_ungated() {
     let owner = Rc::new(RefCell::new(MockState {
         is_owner: true,
         ..MockState::default()
     }));
-    // Free OSS: SelfhostedOss without SelfhostedPro
-    let (session, billing, _) = license_page_with_caps(Some(installed(None)), &owner, true, false);
-    assert!(
-        has(&session, "desktop.settings.license.oss_notice"),
-        "free OSS shows static Pro image notice"
-    );
-    assert_eq!(
-        text(&session, "desktop.settings.license.oss_notice").as_deref(),
-        Some("Contact us for Pro image access")
-    );
-    assert!(has(&session, "desktop.settings.license.contact"));
-    assert!(
-        !has(&session, KEY_INPUT),
-        "free OSS hides license key input"
-    );
-    assert!(!has(&session, ACTIVATE), "free OSS hides activate button");
-    assert!(
-        !has(&session, "desktop.settings.license.upload"),
-        "free OSS hides upload button"
-    );
-    assert!(
-        !has(&session, DEACTIVATE),
-        "free OSS hides deactivate button"
-    );
-    session.shell(|view, _, cx| {
-        assert!(view.license_write_key().is_none());
-        // Defense-in-depth: direct fetch_billing(License) must stay a no-op for Free OSS
-        view.fetch_billing(crate::cloud::BillingTarget::License, 0, 1, cx);
-    });
-    settle(&session);
-    let calls = billing.borrow().calls.clone();
-    assert!(
-        !calls.iter().any(|call| call.starts_with("license:")),
-        "free OSS skips workspace license fetch: {calls:?}"
-    );
-
-    // Legacy 0.27.5 self-hosted (neither flag): remains ungated
-    let (legacy, legacy_billing, _) = license_page_with_caps(None, &owner, false, false);
-    assert!(!has(&legacy, "desktop.settings.license.oss_notice"));
-    assert!(has(&legacy, KEY_INPUT));
-    assert!(
-        legacy_billing
+    let cases = [
+        ("free_oss", Some(installed(None)), true, false, true),
+        ("legacy_027", None, false, false, false),
+        ("selfhosted_pro", None, false, true, false),
+    ];
+    for (label, license, has_oss, has_pro, gated) in cases {
+        let (session, billing, _) = license_page_with_caps(license, &owner, has_oss, has_pro);
+        assert_eq!(
+            has(&session, "desktop.settings.license.oss_notice"),
+            gated,
+            "{label}: oss notice visibility"
+        );
+        assert_eq!(
+            has(&session, KEY_INPUT),
+            !gated,
+            "{label}: license key input visibility"
+        );
+        if gated {
+            assert_eq!(
+                text(&session, "desktop.settings.license.oss_notice").as_deref(),
+                Some("Contact us for Pro image access"),
+                "{label}"
+            );
+            assert!(has(&session, "desktop.settings.license.contact"), "{label}");
+            assert!(!has(&session, ACTIVATE), "{label}");
+            assert!(!has(&session, "desktop.settings.license.upload"), "{label}");
+            assert!(!has(&session, DEACTIVATE), "{label}");
+            session.shell(|view, _, cx| {
+                assert!(view.license_write_key().is_none(), "{label}");
+                // Defense-in-depth: direct fetch_billing(License) must stay a no-op for Free OSS.
+                view.fetch_billing(crate::cloud::BillingTarget::License, 0, 1, cx);
+            });
+            settle(&session);
+        }
+        let fetched_license = billing
             .borrow()
             .calls
             .iter()
-            .any(|call| call.starts_with("license:")),
-        "legacy 0.27.5 still loads workspace license"
-    );
+            .any(|call| call.starts_with("license:"));
+        assert_eq!(fetched_license, !gated, "{label}: workspace license fetch");
+    }
 }
 
 #[test]
 fn admin_unknown_capabilities_probe_and_delayed_reply_self_heals_without_crosstalk() {
-    let run_case = |caps: ServerCapabilities, close_before_reply: bool| {
-        let billing = Rc::new(RefCell::new(BillingMock {
-            caps: Some(caps),
-            ..BillingMock::default()
-        }));
-        let session = billing_session(&billing, true, false);
-        let admin = StubAdmin::default();
-        billing.borrow_mut().calls.clear();
-        hold(true);
-        session.shell(|view, _, cx| {
-            for s in &mut view.cloud.servers {
-                s.capabilities = None;
-                s.captcha_required = None;
-            }
-            view.cloud.billing = Default::default();
-            view.admin.attach(AdminPorts {
-                admin: Box::new(admin.clone()),
-                setup: Box::new(admin.clone()),
-            });
-            let scope = test_scope();
-            let epoch = view.cloud.session_epochs.get(&scope).copied().unwrap_or(1);
-            view.cloud.admin_viewers.insert(scope, (epoch, true));
-            view.open_admin_panel(cx);
-        });
-        settle(&session);
-        // Unknown while probe is held: triggered probe, fail-closed on import/license/mail_delivery
-        assert!(billing.borrow().calls.iter().any(|c| c == "caps"));
-        assert!(!has(&session, "desktop.admin.accounts.import"));
+    let cases = [
+        (
+            "delayed_pro",
+            selfhosted_caps(false, true),
+            false,
+            1usize,
+            Some((true, "No server-wide license")),
+        ),
+        (
+            "delayed_legacy_027",
+            selfhosted_caps(false, false),
+            false,
+            1usize,
+            None,
+        ),
+        (
+            "delayed_free_oss",
+            selfhosted_caps(true, false),
+            false,
+            0usize,
+            Some((false, "Contact us for Pro image access")),
+        ),
+        (
+            "closed_before_pro_reply",
+            selfhosted_caps(false, true),
+            true,
+            0usize,
+            None,
+        ),
+    ];
+    for (label, caps, close_before_reply, expected_mail, expected_ui) in cases {
+        let (session, billing, admin) = open_unknown_admin_session(Some(caps), true);
+        assert!(caps_calls(&billing) >= 1, "{label}: probe dispatched");
+        assert!(
+            !has(&session, "desktop.admin.accounts.import"),
+            "{label}: import closed while unknown"
+        );
         session.shell(|view, _, cx| view.select_admin_tab(AdminTab::Settings, cx));
         settle(&session);
         assert_eq!(
-            admin
-                .calls()
-                .iter()
-                .filter(|c| *c == "mail_delivery")
-                .count(),
+            mail_delivery_calls(&admin),
             0,
-            "unknown capabilities must not query mail_delivery"
+            "{label}: unknown must not query mail_delivery"
         );
         if close_before_reply {
             session.shell(|view, window, cx| view.dismiss_modal(window, cx));
             settle(&session);
         }
-        // Release delayed capability probe
         hold(false);
         settle(&session);
-        (session, admin.calls())
-    };
-
-    // Case A: delayed SelfhostedPro reply self-heals Settings (1 mail_delivery) & unlocks CSV/About
-    let pro = ServerCapabilities {
-        deployment: ServerDeployment::Selfhosted,
-        has_payment: false,
-        has_selfhosted_oss: false,
-        has_selfhosted_pro: true,
-    };
-    let (session, calls_pro) = run_case(pro, false);
-    assert_eq!(
-        calls_pro.iter().filter(|c| *c == "mail_delivery").count(),
-        1,
-        "delayed Pro reply dispatches mail_delivery once"
-    );
-    session.shell(|view, _, cx| view.select_admin_tab(AdminTab::Accounts, cx));
-    settle(&session);
-    assert!(has(&session, "desktop.admin.accounts.import"));
-    session.shell(|view, _, cx| view.select_admin_tab(AdminTab::About, cx));
-    settle(&session);
-    assert_eq!(
-        text(&session, "desktop.admin.about.license").as_deref(),
-        Some("No server-wide license")
-    );
-
-    // Case B: delayed 0.27.5 reply (no flags) also self-heals Settings
-    let legacy = ServerCapabilities {
-        deployment: ServerDeployment::Selfhosted,
-        has_payment: false,
-        has_selfhosted_oss: false,
-        has_selfhosted_pro: false,
-    };
-    let (_, calls_legacy) = run_case(legacy, false);
-    assert_eq!(
-        calls_legacy
-            .iter()
-            .filter(|c| *c == "mail_delivery")
-            .count(),
-        1
-    );
-
-    // Case C: delayed SelfhostedOss reply keeps 0 mail_delivery and shows static Pro notice
-    let oss = ServerCapabilities {
-        deployment: ServerDeployment::Selfhosted,
-        has_payment: false,
-        has_selfhosted_oss: true,
-        has_selfhosted_pro: false,
-    };
-    let (session_oss, calls_oss) = run_case(oss, false);
-    assert_eq!(
-        calls_oss.iter().filter(|c| *c == "mail_delivery").count(),
-        0
-    );
-    session_oss.shell(|view, _, cx| view.select_admin_tab(AdminTab::About, cx));
-    settle(&session_oss);
-    assert_eq!(
-        text(&session_oss, "desktop.admin.about.license").as_deref(),
-        Some("Contact us for Pro image access")
-    );
-
-    // Case D: closing admin modal before delayed Pro reply prevents stale mail_delivery dispatch
-    let (_, calls_closed) = run_case(pro, true);
-    assert_eq!(
-        calls_closed
-            .iter()
-            .filter(|c| *c == "mail_delivery")
-            .count(),
-        0,
-        "closed modal must not dispatch mail_delivery on late probe"
-    );
+        assert_eq!(
+            mail_delivery_calls(&admin),
+            expected_mail,
+            "{label}: mail_delivery count after reply"
+        );
+        if let Some((import_visible, about_license)) = expected_ui {
+            session.shell(|view, _, cx| view.select_admin_tab(AdminTab::Accounts, cx));
+            settle(&session);
+            assert_eq!(
+                has(&session, "desktop.admin.accounts.import"),
+                import_visible,
+                "{label}: import visibility"
+            );
+            session.shell(|view, _, cx| view.select_admin_tab(AdminTab::About, cx));
+            settle(&session);
+            assert_eq!(
+                text(&session, "desktop.admin.about.license").as_deref(),
+                Some(about_license),
+                "{label}: about license text"
+            );
+        }
+    }
 }
 
 #[test]
 fn admin_cross_tab_delayed_reply_backfills_mail_delivery_once_on_return_to_settings() {
-    let run_cross_tab = |caps: ServerCapabilities| {
-        let billing = Rc::new(RefCell::new(BillingMock {
-            caps: Some(caps),
-            ..BillingMock::default()
-        }));
-        let session = billing_session(&billing, true, false);
-        let admin = StubAdmin::default();
-        billing.borrow_mut().calls.clear();
-        hold(true);
-        session.shell(|view, _, cx| {
-            for s in &mut view.cloud.servers {
-                s.capabilities = None;
-                s.captcha_required = None;
-            }
-            view.cloud.billing = Default::default();
-            view.admin.attach(AdminPorts {
-                admin: Box::new(admin.clone()),
-                setup: Box::new(admin.clone()),
-            });
-            let scope = test_scope();
-            let epoch = view.cloud.session_epochs.get(&scope).copied().unwrap_or(1);
-            view.cloud.admin_viewers.insert(scope, (epoch, true));
-            view.open_admin_panel(cx);
-        });
-        settle(&session);
-        // Visit Settings while Unknown: caches settings, 0 mail_delivery
+    let cases = [
+        ("selfhosted_pro", selfhosted_caps(false, true), 1usize),
+        ("legacy_027", selfhosted_caps(false, false), 1usize),
+        ("free_oss", selfhosted_caps(true, false), 0usize),
+    ];
+    for (label, caps, expected_mail) in cases {
+        let (session, _, admin) = open_unknown_admin_session(Some(caps), true);
         session.shell(|view, _, cx| view.select_admin_tab(AdminTab::Settings, cx));
         settle(&session);
-        assert_eq!(
-            admin
-                .calls()
-                .iter()
-                .filter(|c| *c == "mail_delivery")
-                .count(),
-            0
-        );
-        // Switch away to About before the delayed capability reply lands
+        assert_eq!(mail_delivery_calls(&admin), 0, "{label}");
         session.shell(|view, _, cx| view.select_admin_tab(AdminTab::About, cx));
         settle(&session);
         hold(false);
         settle(&session);
-        // Return to Settings twice: Allowed backfills mail_delivery exactly once; FreeOss stays 0
         for _ in 0..2 {
             session.shell(|view, _, cx| view.select_admin_tab(AdminTab::Settings, cx));
             settle(&session);
             session.shell(|view, _, cx| view.select_admin_tab(AdminTab::About, cx));
             settle(&session);
         }
-        admin
-            .calls()
-            .iter()
-            .filter(|c| *c == "mail_delivery")
-            .count()
-    };
+        assert_eq!(
+            mail_delivery_calls(&admin),
+            expected_mail,
+            "{label}: return-to-settings backfill count"
+        );
+    }
+}
 
-    let pro = ServerCapabilities {
-        deployment: ServerDeployment::Selfhosted,
-        has_payment: false,
-        has_selfhosted_oss: false,
-        has_selfhosted_pro: true,
-    };
-    let legacy = ServerCapabilities {
-        deployment: ServerDeployment::Selfhosted,
-        has_payment: false,
-        has_selfhosted_oss: false,
-        has_selfhosted_pro: false,
-    };
-    let oss = ServerCapabilities {
-        deployment: ServerDeployment::Selfhosted,
-        has_payment: false,
-        has_selfhosted_oss: true,
-        has_selfhosted_pro: false,
-    };
-    assert_eq!(run_cross_tab(pro), 1);
-    assert_eq!(run_cross_tab(legacy), 1);
-    assert_eq!(run_cross_tab(oss), 0);
+#[test]
+fn admin_capability_probe_handles_busy_runtime_cooldown_and_tab_switch() {
+    let billing = Rc::new(RefCell::new(BillingMock {
+        caps: None,
+        ..BillingMock::default()
+    }));
+    let session = billing_session(&billing, true, false);
+    let admin = StubAdmin::default();
+    billing.borrow_mut().calls.clear();
+
+    // 1. Busy cloud_runtime during open_admin_panel: 0 probes until runtime frees and notifies.
+    let held_runtime = Rc::new(RefCell::new(None));
+    let held_clone = Rc::clone(&held_runtime);
+    session.shell(|view, _, cx| {
+        for s in &mut view.cloud.servers {
+            s.capabilities = None;
+            s.captcha_required = None;
+        }
+        view.cloud.billing = Default::default();
+        view.admin.attach(AdminPorts {
+            admin: Box::new(admin.clone()),
+            setup: Box::new(admin.clone()),
+        });
+        let scope = test_scope();
+        let epoch = view.cloud.session_epochs.get(&scope).copied().unwrap_or(1);
+        view.cloud.admin_viewers.insert(scope, (epoch, true));
+        *held_clone.borrow_mut() = view.cloud_runtime.take();
+        view.open_admin_panel(cx);
+    });
+    settle(&session);
+    assert_eq!(caps_calls(&billing), 0, "busy runtime defers probe");
+
+    // Restoring cloud_runtime and notifying triggers the initial probe (which fails with caps=None).
+    let held_restore = Rc::clone(&held_runtime);
+    session.shell(|view, _, cx| {
+        view.cloud_runtime = held_restore.borrow_mut().take();
+        cx.notify();
+    });
+    settle(&session);
+    assert_eq!(caps_calls(&billing), 1, "freed runtime fires initial probe");
+
+    // 2. Cooldown on the same tab: re-renders and re-selecting the same tab within 60s do not re-probe.
+    for (seconds, expected) in [(0u64, 1usize), (30, 1), (29, 1)] {
+        if seconds > 0 {
+            session.platform.advance_clock(Duration::from_secs(seconds));
+        }
+        session.shell(|view, _, cx| view.select_admin_tab(AdminTab::Accounts, cx));
+        session.window.request_frame();
+        settle(&session);
+        assert_eq!(
+            caps_calls(&billing),
+            expected,
+            "same-tab cooldown after +{seconds}s"
+        );
+    }
+
+    // 3. Cooldown expiry at 60s automatically triggers one retry probe (still failing).
+    session.platform.advance_clock(Duration::from_secs(1));
+    session.window.request_frame();
+    settle(&session);
+    assert_eq!(caps_calls(&billing), 2, "cooldown expiry retries once");
+
+    // Still inside the second 60s cooldown (+10s): same tab stays quiet.
+    session.platform.advance_clock(Duration::from_secs(10));
+    session.window.request_frame();
+    settle(&session);
+    assert_eq!(caps_calls(&billing), 2, "second cooldown holds on same tab");
+
+    // 4. Switching to a different tab during cooldown clears failed state and re-probes immediately.
+    billing.borrow_mut().caps = Some(selfhosted_caps(false, true));
+    session.shell(|view, _, cx| view.select_admin_tab(AdminTab::Settings, cx));
+    settle(&session);
+    assert_eq!(
+        caps_calls(&billing),
+        3,
+        "switching tabs bypasses failed cooldown and re-probes"
+    );
+    assert_eq!(
+        mail_delivery_calls(&admin),
+        1,
+        "recovered Pro probe backfills mail_delivery on Settings"
+    );
 }
 
 #[test]

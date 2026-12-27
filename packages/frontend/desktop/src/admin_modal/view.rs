@@ -185,12 +185,18 @@ impl RenderOnce for AdminModal {
             return div().into_any_element();
         };
         let tabs = tabs(shell_ref, locale, app);
+        let probe_caps = shell_ref.should_probe_admin_capabilities();
         let view = match current {
             AdminTab::Contributed(id) => (shell_ref.admin.views.iter())
                 .find(|(known, _)| *known == id)
                 .map(|(_, view)| view.clone()),
             _ => None,
         };
+        if probe_caps {
+            self.shell.update(app, |shell, cx| {
+                shell.request_server_capabilities(cx);
+            });
+        }
         let shell = self.shell.downgrade();
         let page_scroll = ScrollRegion::use_state("desktop.admin.page.scroll", window, app);
         let mut stops = FocusStops::default();

@@ -11,6 +11,7 @@ mod about_page;
 mod accounts_dialogs;
 mod accounts_page;
 mod ops;
+mod ops_reply;
 mod settings_page;
 mod setup_page;
 mod signing_keys_page;
@@ -81,6 +82,17 @@ impl crate::DesktopShellView {
             .and_then(AdminSession::scope)
             .and_then(|scope| self.cloud.server_capabilities(&scope.origin));
         AdminEdition::from_capabilities(caps)
+    }
+
+    pub(super) fn should_probe_admin_capabilities(&self) -> bool {
+        self.admin
+            .session
+            .as_ref()
+            .and_then(AdminSession::scope)
+            .is_some()
+            && self.admin_edition() == AdminEdition::Unknown
+            && self.cloud_runtime.is_some()
+            && self.capability_read_scope().is_some()
     }
 
     pub(super) fn maybe_read_admin_mail_delivery(&mut self, cx: &mut ui::Context<Self>) {

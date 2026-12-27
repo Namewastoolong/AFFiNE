@@ -300,6 +300,17 @@ impl DesktopShellView {
             })
     }
 
+    /// Clear a recorded failed capability probe for `origin` so an explicit navigation
+    /// (such as switching administration tabs) can retry before the 60s same-page cooldown.
+    pub(crate) fn clear_failed_capability_probe(&mut self, origin: &CanonicalOrigin) {
+        if matches!(
+            self.cloud.billing.probes.get(origin.as_str()),
+            Some(Probe::Failed { .. })
+        ) {
+            self.cloud.billing.probes.remove(origin.as_str());
+        }
+    }
+
     /// Read the server capabilities of `capability_read_scope` from the billing port.
     ///
     /// Only registry entries that were stored before the client cached the probe result lack
