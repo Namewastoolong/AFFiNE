@@ -1,0 +1,775 @@
+//! Regression tests for the Database tag/select option `...` menu (JS `0.27.5` parity).
+
+use blocksuite_editor::database::{DatabaseAuthoringHitKind, DatabasePrim};
+use ui::{EntityInputHandler, point, px};
+
+use crate::{PlaygroundOptions, PlaygroundTheme};
+
+use super::{
+    tests::read_db,
+    tests_inline_and_popovers::open_authoring_window,
+    tests_select_popover::{key_event, seed_tag_picker_doc},
+};
+
+#[test]
+fn select_option_menu_capture_evidence_light_and_dark() {
+    let out_dir = std::env::var_os("W18N_SHOT_OUT_DIR").map(std::path::PathBuf::from);
+    let prefix = std::env::var("W18N_SHOT_PREFIX").unwrap_or_else(|_| "after".into());
+
+    for (theme, suffix) in [
+        (PlaygroundTheme::Light, "light"),
+        (PlaygroundTheme::Dark, "dark"),
+    ] {
+        let (state, db_id) = seed_tag_picker_doc(vec!["t-ui"]);
+        let (platform, app, win, headless) = open_authoring_window(
+            760,
+            620,
+            PlaygroundOptions {
+                theme,
+                ..PlaygroundOptions::default()
+            },
+            state,
+        );
+        let tick = || {
+            platform.run_until_parked();
+            headless.request_frame();
+            platform.run_until_parked();
+        };
+        tick();
+
+        let status_pt = app
+            .update(|cx| {
+                win.update(cx, |v, w, _| {
+                    v.database_authoring_hit_screen_center(&db_id, w, |k| {
+                        matches!(
+                            k,
+                            DatabaseAuthoringHitKind::EditCell { row_id, column_id, .. }
+                                if row_id == "row-1" && column_id == "col-status"
+                        )
+                    })
+                })
+                .unwrap()
+            })
+            .expect("status cell");
+        headless.simulate_click(point(px(status_pt.0), px(status_pt.1)));
+        tick();
+
+        let more_pt = app.update(|cx| {
+            win.update(cx, |v, w, _| {
+                let layout = v.flow_layout().unwrap();
+                let (_, ov) = v.database_popover_overlay(&layout, w).unwrap();
+                let hit = ov
+                    .hits
+                    .iter()
+                    .find(|h| {
+                        matches!(
+                            &h.kind,
+                            DatabaseAuthoringHitKind::SelectOptionMenu { option_id }
+                                if option_id == "s-todo"
+                        )
+                    })
+                    .expect("todo option more button");
+                point(
+                    px(hit.rect.x + hit.rect.w * 0.5),
+                    px(hit.rect.y + hit.rect.h * 0.5),
+                )
+            })
+            .unwrap()
+        });
+        headless.simulate_click(more_pt);
+        tick();
+
+        let img = app
+            .update(|cx| win.update(cx, |_, w, _| w.render_to_image()).unwrap())
+            .expect("render option menu image");
+        assert!(img.width() > 0 && img.height() > 0);
+        if let Some(dir) = out_dir.as_ref() {
+            std::fs::create_dir_all(dir).expect("create shot dir");
+            let path = dir.join(format!("{prefix}-{suffix}.png"));
+            img.save(&path).expect("save option menu png");
+        }
+    }
+}
+
+#[test]
+fn select_option_menu_matches_js_delete_colors_rename_blur_and_readonly() {
+    use DatabaseAuthoringHitKind as Hit;
+    let (state, db_id) = seed_tag_picker_doc(vec!["t-ui"]);
+    let (platform, app, win, headless) = open_authoring_window(
+        760,
+        620,
+        PlaygroundOptions {
+            theme: PlaygroundTheme::Light,
+            ..PlaygroundOptions::default()
+        },
+        state,
+    );
+    let tick = || {
+        platform.run_until_parked();
+        headless.request_frame();
+        platform.run_until_parked();
+    };
+    tick();
+
+    let read_options = || {
+        app.update(|cx| {
+            read_db(win.read(cx).unwrap(), &db_id)
+                .columns
+                .into_iter()
+                .find(|c| c.id == "col-status")
+                .unwrap()
+                .select_options()
+        })
+    };
+    let open_todo_menu = || {
+        let cell_pt = app
+            .update(|cx| {
+                win.update(cx, |v, w, _| {
+                    v.database_authoring_hit_screen_center(&db_id, w, |k| {
+                        matches!(
+                            k,
+                            Hit::EditCell { row_id, column_id, .. }
+                                if row_id == "row-1" && column_id == "col-status"
+                        )
+                    })
+                })
+                .unwrap()
+            })
+            .expect("status cell");
+        headless.simulate_click(point(px(cell_pt.0), px(cell_pt.1)));
+        tick();
+        let more_pt = app.update(|cx| {
+            win.update(cx, |v, w, _| {
+                let (_, ov) = v
+                    .database_popover_overlay(&v.flow_layout().unwrap(), w)
+                    .unwrap();
+                let hit = ov
+                    .hits
+                    .iter()
+                    .find(|h| {
+                        matches!(&h.kind, Hit::SelectOptionMenu { option_id } if option_id == "s-todo")
+                    })
+                    .expect("todo more");
+                point(
+                    px(hit.rect.x + hit.rect.w * 0.5),
+                    px(hit.rect.y + hit.rect.h * 0.5),
+                )
+            })
+            .unwrap()
+        });
+        headless.simulate_click(more_pt);
+        tick();
+    };
+
+    // 1. Structure: 10 JS colors (Red..White), 20x20 circular swatches, Delete row, no Save name button,
+    // and selected checkmark matching legacy `--affine-tag-blue`.
+    open_todo_menu();
+    app.update(|cx| {
+        win.update(cx, |v, w, _| {
+            let (_, ov) = v
+                .database_popover_overlay(&v.flow_layout().unwrap(), w)
+                .unwrap();
+            assert!(
+                !ov.hits
+                    .iter()
+                    .any(|h| matches!(h.kind, Hit::SelectSaveOption { color: None })),
+                "option menu must not have a non-JS Save name button"
+            );
+            let color_hits: Vec<_> = ov
+                .hits
+                .iter()
+                .filter(|h| matches!(h.kind, Hit::SelectSaveOption { color: Some(_) }))
+                .collect();
+            assert_eq!(color_hits.len(), 10, "expected exact 10 JS colors");
+            let swatches: Vec<_> = ov
+                .prims
+                .iter()
+                .filter(|p| {
+                    matches!(
+                        p,
+                        DatabasePrim::Quad { rect, radius, .. }
+                            if (rect.w - 20.0).abs() < 0.5
+                                && (rect.h - 20.0).abs() < 0.5
+                                && (*radius - 10.0).abs() < 0.5
+                    )
+                })
+                .collect();
+            assert_eq!(
+                swatches.len(),
+                10,
+                "expected 10 circular 20x20 color swatches"
+            );
+
+            let mut frame = w.frame_snapshot().clone();
+            ui_kit::apply_snapshot_meta(&mut frame);
+            assert!(
+                frame
+                    .elements
+                    .contains_key("overlay.database_popover.select.option_menu.delete")
+            );
+            let expected_names = [
+                "Red", "Magenta", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Grey",
+                "White",
+            ];
+            for (i, expected) in expected_names.iter().enumerate() {
+                let id = format!("overlay.database_popover.select.option_menu.color.{i}");
+                let node = frame
+                    .elements
+                    .get(&id)
+                    .unwrap_or_else(|| panic!("missing color row {i}"));
+                assert_eq!(node.text.as_deref(), Some(*expected));
+                let state_json = serde_json::to_value(&node.state).unwrap();
+                let is_selected = state_json
+                    .get("selected")
+                    .and_then(|val| val.as_bool())
+                    .unwrap_or(false);
+                assert_eq!(
+                    is_selected,
+                    *expected == "Blue",
+                    "legacy --affine-tag-blue must mark Blue as selected"
+                );
+            }
+        })
+        .unwrap();
+    });
+
+    // 2. Clicking padding inside the option menu must NOT click through or dismiss it.
+    let pad_pt = app.update(|cx| {
+        win.update(cx, |v, w, _| {
+            let (_, ov) = v
+                .database_popover_overlay(&v.flow_layout().unwrap(), w)
+                .unwrap();
+            point(px(ov.bounds.x + 2.0), px(ov.bounds.y + 40.0))
+        })
+        .unwrap()
+    });
+    headless.simulate_click(pad_pt);
+    tick();
+    assert!(app.update(|cx| {
+        win.read(cx)
+            .unwrap()
+            .flow
+            .database_state
+            .state_for(&db_id)
+            .authoring
+            .option_menu
+            .as_deref()
+            == Some("s-todo")
+    }));
+
+    // 3. Rename via outside-click blur commits the new name in 1 undo step.
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            v.replace_text_in_range(Some(0..4), "Backlog", w, cx);
+        })
+        .unwrap();
+    });
+    tick();
+    headless.simulate_click(point(px(40.0), px(120.0)));
+    tick();
+    assert_eq!(read_options()[0].value, "Backlog");
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| v.history(false, w, cx).unwrap())
+            .unwrap();
+    });
+    tick();
+    assert_eq!(read_options()[0].value, "Todo");
+
+    // 4. Rename via Enter + recolor to White commits and marks White as selected.
+    open_todo_menu();
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            v.replace_text_in_range(Some(0..4), "Queued", w, cx);
+            assert!(v.database_authoring_key_down(&key_event("enter"), w, cx));
+        })
+        .unwrap();
+    });
+    tick();
+    assert_eq!(read_options()[0].value, "Queued");
+
+    // Reopen and pick White color.
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectOptionMenu { option_id } if option_id == "s-todo"),
+    ));
+    tick();
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectSaveOption { color: Some(c) } if c.contains("white")),
+    ));
+    tick();
+    assert_eq!(read_options()[0].color, "var(--affine-v2-chip-label-white)");
+
+    // 5. Delete option removes `s-todo` cleanly.
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectOptionMenu { option_id } if option_id == "s-todo"),
+    ));
+    tick();
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectDeleteOption { option_id, .. } if option_id == "s-todo"),
+    ));
+    tick();
+    assert_eq!(read_options().len(), 2);
+
+    // 6. Read-only guard: toggling readonly while option menu is open blocks blur commit.
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectOptionMenu { option_id } if option_id == "s-doing"),
+    ));
+    tick();
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            v.replace_text_in_range(Some(0..11), "Blocked", w, cx);
+            v.database_readonly = true;
+            cx.notify();
+        })
+        .unwrap();
+    });
+    tick();
+    headless.simulate_click(point(px(40.0), px(120.0)));
+    tick();
+    assert_eq!(
+        read_options()[0].value,
+        "In Progress",
+        "read-only guard must prevent blur rename commit"
+    );
+}
+
+fn popover_hit_pt(
+    app: &ui::ApplicationHandle,
+    win: ui::WindowHandle<crate::PlaygroundView>,
+    pred: impl Fn(&DatabaseAuthoringHitKind) -> bool,
+) -> ui::Point<ui::Pixels> {
+    app.update(|cx| {
+        win.update(cx, |v, w, _| {
+            let (_, ov) = v
+                .database_popover_overlay(&v.flow_layout().unwrap(), w)
+                .unwrap();
+            let hit = ov.hits.iter().find(|h| pred(&h.kind)).expect("popover hit");
+            point(
+                px(hit.rect.x + hit.rect.w * 0.5),
+                px(hit.rect.y + hit.rect.h * 0.5),
+            )
+        })
+        .unwrap()
+    })
+}
+
+fn open_option_menu(
+    platform: &std::rc::Rc<ui::HeadlessPlatform>,
+    app: &ui::ApplicationHandle,
+    win: ui::WindowHandle<crate::PlaygroundView>,
+    headless: &ui::HeadlessWindow,
+    db_id: &str,
+    col: &str,
+    opt: &str,
+) {
+    let tick = || {
+        platform.run_until_parked();
+        headless.request_frame();
+        platform.run_until_parked();
+    };
+    let open_col = app.update(|cx| {
+        win.update(cx, |v, _, _| {
+            v.flow
+                .database_state
+                .state_for(db_id)
+                .authoring
+                .active_cell
+                .as_ref()
+                .map(|c| c.column_id.clone())
+        })
+        .unwrap()
+    });
+    if open_col.as_deref().is_some_and(|c| c != col) {
+        headless.simulate_click(point(px(40.0), px(120.0)));
+        tick();
+    }
+    if open_col.as_deref() != Some(col) {
+        let pt = app
+            .update(|cx| {
+                win.update(cx, |v, w, _| {
+                    v.database_authoring_hit_screen_center(db_id, w, |k| {
+                        matches!(k, DatabaseAuthoringHitKind::EditCell { row_id, column_id, .. } if row_id == "row-1" && column_id == col)
+                    })
+                })
+                .unwrap()
+            })
+            .expect("cell");
+        headless.simulate_click(point(px(pt.0), px(pt.1)));
+        tick();
+    }
+    headless.simulate_click(popover_hit_pt(app, win, |k| {
+        matches!(k, DatabaseAuthoringHitKind::SelectOptionMenu { option_id } if option_id == opt)
+    }));
+    tick();
+}
+
+fn shift_tab_event() -> ui::KeyDownEvent {
+    super::tests::key_event(
+        "tab",
+        None,
+        ui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn select_option_menu_tab_swallows_navigation_and_peer_rename_is_preserved() {
+    use DatabaseAuthoringHitKind as Hit;
+
+    let (state, db_id) = seed_tag_picker_doc(vec!["t-ui"]);
+    let (platform, app, win, headless) =
+        open_authoring_window(760, 620, PlaygroundOptions::default(), state);
+    let tick = || {
+        platform.run_until_parked();
+        headless.request_frame();
+        platform.run_until_parked();
+    };
+    tick();
+
+    let read_todo = || {
+        app.update(|cx| {
+            win.update(cx, |v, _, _| {
+                read_db(v, &db_id)
+                    .columns
+                    .into_iter()
+                    .find(|c| c.id == "col-status")
+                    .unwrap()
+                    .select_options()
+                    .into_iter()
+                    .find(|o| o.id == "s-todo")
+                    .unwrap()
+            })
+            .unwrap()
+        })
+    };
+
+    // 1. Tab / Shift+Tab inside option_menu must not step cells or drop draft.
+    open_option_menu(
+        &platform,
+        &app,
+        win,
+        &headless,
+        &db_id,
+        "col-status",
+        "s-todo",
+    );
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            v.replace_text_in_range(Some(0..4), "Draft", w, cx);
+            assert!(v.database_authoring_key_down(&key_event("tab"), w, cx));
+            assert!(v.database_authoring_key_down(&shift_tab_event(), w, cx));
+            let auth = &v.flow.database_state.state_for(&db_id).authoring;
+            assert_eq!(auth.option_menu.as_deref(), Some("s-todo"));
+            assert_eq!(
+                auth.active_cell.as_ref().map(|c| c.column_id.as_str()),
+                Some("col-status")
+            );
+            assert_eq!(
+                auth.active_cell.as_ref().map(|c| c.select_filter.as_str()),
+                Some("Draft")
+            );
+        })
+        .unwrap();
+    });
+
+    // clear_active_cell invariant clears option_menu and option_menu_name too.
+    app.update(|cx| {
+        win.update(cx, |v, _, _| {
+            let auth = v.flow.database_state.authoring_mut(&db_id);
+            auth.clear_active_cell();
+            assert!(auth.option_menu.is_none());
+            assert!(auth.option_menu_name.is_empty());
+        })
+        .unwrap();
+    });
+    tick();
+
+    // 2. Peer rename while option_menu is open: untyped Enter keeps "Peer name" with 0 writes.
+    open_option_menu(
+        &platform,
+        &app,
+        win,
+        &headless,
+        &db_id,
+        "col-status",
+        "s-todo",
+    );
+    let commits_before = app.update(|cx| {
+        win.update(cx, |v, _, _| {
+            let page = v.page_mut().unwrap();
+            page.upsert_database_select_option(
+                &db_id,
+                "col-status",
+                "s-todo",
+                "Peer name",
+                "var(--affine-tag-blue)",
+                200,
+            )
+            .unwrap();
+            let _ = page.stop_capturing();
+            v.refresh_document();
+            v.local_commits()
+        })
+        .unwrap()
+    });
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            assert!(v.database_authoring_key_down(&key_event("enter"), w, cx));
+        })
+        .unwrap();
+    });
+    tick();
+    assert_eq!(read_todo().value, "Peer name");
+    assert_eq!(
+        app.update(|cx| win.update(cx, |v, _, _| v.local_commits()).unwrap()),
+        commits_before,
+        "untyped Enter must produce 0 CRDT writes"
+    );
+
+    // 3. Peer rename + color pick keeps live peer name; empty draft + color pick still recolors.
+    open_option_menu(
+        &platform,
+        &app,
+        win,
+        &headless,
+        &db_id,
+        "col-status",
+        "s-todo",
+    );
+    app.update(|cx| {
+        win.update(cx, |v, _, _| {
+            v.page_mut()
+                .unwrap()
+                .upsert_database_select_option(
+                    &db_id,
+                    "col-status",
+                    "s-todo",
+                    "Peer v2",
+                    "var(--affine-tag-blue)",
+                    300,
+                )
+                .unwrap();
+            v.refresh_document();
+        })
+        .unwrap();
+    });
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectSaveOption { color: Some(c) } if c.contains("white")),
+    ));
+    tick();
+    assert_eq!(read_todo().value, "Peer v2");
+    assert_eq!(read_todo().color, "var(--affine-v2-chip-label-white)");
+
+    // Clear input to empty, then click Red: color updates while live "Peer v2" is preserved.
+    open_option_menu(
+        &platform,
+        &app,
+        win,
+        &headless,
+        &db_id,
+        "col-status",
+        "s-todo",
+    );
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            v.replace_text_in_range(Some(0..7), "", w, cx);
+        })
+        .unwrap();
+    });
+    tick();
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectSaveOption { color: Some(c) } if c.contains("red")),
+    ));
+    tick();
+    assert_eq!(read_todo().value, "Peer v2");
+    assert_eq!(read_todo().color, "var(--affine-v2-chip-label-red)");
+}
+
+#[test]
+fn select_option_menu_ime_preedit_color_escape_delete_and_multiselect_undo() {
+    use DatabaseAuthoringHitKind as Hit;
+    use blocksuite_playground_doc::read::DatabaseCellValue;
+
+    let (state, db_id) = seed_tag_picker_doc(vec!["t-ui"]);
+    let (platform, app, win, headless) =
+        open_authoring_window(760, 620, PlaygroundOptions::default(), state);
+    let tick = || {
+        platform.run_until_parked();
+        headless.request_frame();
+        platform.run_until_parked();
+    };
+    tick();
+
+    let assert_parent_filter_clean = || {
+        app.update(|cx| {
+            win.update(cx, |v, _, _| {
+                let auth = &v.flow.database_state.state_for(&db_id).authoring;
+                assert!(auth.option_menu.is_none());
+                assert_eq!(
+                    auth.active_cell.as_ref().map(|c| c.select_filter.as_str()),
+                    Some("")
+                );
+                let input = &v
+                    .database_input
+                    .as_ref()
+                    .expect("parent filter")
+                    .anchored
+                    .input;
+                assert!(!input.composing(), "composing must be cleared");
+                assert_eq!(input.text(), "", "parent filter text must reset to empty");
+            })
+            .unwrap();
+        });
+    };
+
+    // 1. IME preedit "ni" + color click: "ni" never written, only color updates, late unmark clean.
+    open_option_menu(
+        &platform,
+        &app,
+        win,
+        &headless,
+        &db_id,
+        "col-status",
+        "s-todo",
+    );
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            v.replace_and_mark_text_in_range(None, "ni", None, w, cx);
+            assert!(
+                v.database_input
+                    .as_ref()
+                    .unwrap()
+                    .anchored
+                    .input
+                    .composing()
+            );
+        })
+        .unwrap();
+    });
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectSaveOption { color: Some(c) } if c.contains("red")),
+    ));
+    tick();
+    assert_parent_filter_clean();
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| v.unmark_text(w, cx)).unwrap();
+    });
+    tick();
+    assert_parent_filter_clean();
+    let todo = app.update(|cx| {
+        win.update(cx, |v, _, _| {
+            read_db(v, &db_id)
+                .columns
+                .into_iter()
+                .find(|c| c.id == "col-status")
+                .unwrap()
+                .select_options()
+                .into_iter()
+                .find(|o| o.id == "s-todo")
+                .unwrap()
+        })
+        .unwrap()
+    });
+    assert_eq!(
+        todo.value, "Todo",
+        "uncommitted IME preedit must not be saved"
+    );
+    assert_eq!(todo.color, "var(--affine-v2-chip-label-red)");
+
+    // 2. Escape during IME composition cancels rename and clears composing cleanly.
+    open_option_menu(
+        &platform,
+        &app,
+        win,
+        &headless,
+        &db_id,
+        "col-status",
+        "s-todo",
+    );
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            v.replace_text_in_range(Some(0..4), "Temp", w, cx);
+            v.replace_and_mark_text_in_range(None, "ka", None, w, cx);
+            assert!(v.dismiss_database_transient_on_escape(w, cx));
+        })
+        .unwrap();
+    });
+    tick();
+    assert_parent_filter_clean();
+
+    // 3. Multi-select Delete during IME cleans schema + row array, and undo/redo restores both.
+    open_option_menu(&platform, &app, win, &headless, &db_id, "col-tags", "t-ui");
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| {
+            v.replace_and_mark_text_in_range(None, "del", None, w, cx);
+        })
+        .unwrap();
+    });
+    headless.simulate_click(popover_hit_pt(
+        &app,
+        win,
+        |k| matches!(k, Hit::SelectDeleteOption { option_id, .. } if option_id == "t-ui"),
+    ));
+    tick();
+    assert_parent_filter_clean();
+    let read_tags_state = || {
+        app.update(|cx| {
+            win.update(cx, |v, _, _| {
+                let db = read_db(v, &db_id);
+                let has_opt = db
+                    .columns
+                    .iter()
+                    .find(|c| c.id == "col-tags")
+                    .unwrap()
+                    .select_options()
+                    .iter()
+                    .any(|o| o.id == "t-ui");
+                let cell = db.cell("row-1", "col-tags").cloned();
+                (has_opt, cell)
+            })
+            .unwrap()
+        })
+    };
+    assert_eq!(
+        read_tags_state(),
+        (false, Some(DatabaseCellValue::MultiSelect(vec![])))
+    );
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| v.history(false, w, cx).unwrap())
+            .unwrap()
+    });
+    tick();
+    assert_eq!(
+        read_tags_state(),
+        (
+            true,
+            Some(DatabaseCellValue::MultiSelect(vec!["t-ui".into()]))
+        )
+    );
+    app.update(|cx| {
+        win.update(cx, |v, w, cx| v.history(true, w, cx).unwrap())
+            .unwrap()
+    });
+    tick();
+    assert_eq!(
+        read_tags_state(),
+        (false, Some(DatabaseCellValue::MultiSelect(vec![])))
+    );
+}
