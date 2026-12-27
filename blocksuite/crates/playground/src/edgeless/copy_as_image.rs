@@ -49,13 +49,15 @@ struct CopyAsImagePlan {
     vp_size: Size<Pixels>,
 }
 
-/// Resolve Mindmap single-node selection promotion and recursively collect all live container
-/// descendants (`affine:frame`, `Group`, `Mindmap`) matching `0.27.5` `withDescendantElements`,
-/// guarding against cycles and skipping dangling references.
+/// Collect live container descendants (`affine:frame`, `Group`, `Mindmap`) matching `0.27.5`
+/// `withDescendantElements`, guarding against cycles and skipping dangling references. When
+/// `promote_single_mindmap_node` is `true`, a single selected Mindmap node promotes to its
+/// enclosing Mindmap container.
 #[cfg(not(target_family = "wasm"))]
-fn resolve_target_and_descendants(
+pub(crate) fn collect_capture_descendants(
     snapshot: &PageSnapshot,
     selection: &BTreeSet<String>,
+    promote_single_mindmap_node: bool,
 ) -> (Vec<String>, BTreeSet<String>) {
     if selection.is_empty() {
         return (Vec::new(), BTreeSet::new());
@@ -76,7 +78,8 @@ fn resolve_target_and_descendants(
             if let BlockContent::Surface { elements: els, .. } = &block.content {
                 for el in els {
                     elements.entry(el.id.as_str()).or_insert(el);
-                    if let SurfaceElementKind::Mindmap(mm) = &el.kind {
+                    if promote_single_mindmap_node && let SurfaceElementKind::Mindmap(mm) = &el.kind
+                    {
                         for nid in mm.nodes.keys() {
                             mindmap_of_node
                                 .entry(nid.as_str())
@@ -93,7 +96,8 @@ fn resolve_target_and_descendants(
         .filter(|id| blocks.contains_key(id.as_str()) || elements.contains_key(id.as_str()))
         .cloned()
         .collect();
-    if target_roots.len() == 1
+    if promote_single_mindmap_node
+        && target_roots.len() == 1
         && let Some(single_id) = target_roots.first()
         && let Some(&mindmap_id) = mindmap_of_node.get(single_id.as_str())
     {
@@ -128,6 +132,14 @@ fn resolve_target_and_descendants(
         }
     }
     (target_roots, keep_ids)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn resolve_target_and_descendants(
+    snapshot: &PageSnapshot,
+    selection: &BTreeSet<String>,
+) -> (Vec<String>, BTreeSet<String>) {
+    collect_capture_descendants(snapshot, selection, true)
 }
 
 #[cfg(not(target_family = "wasm"))]

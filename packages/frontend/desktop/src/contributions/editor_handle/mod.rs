@@ -1,6 +1,9 @@
 //! The document editors of the panes and the narrow handle that a contribution edits a page
 //! with.
 
+mod edgeless;
+pub use edgeless::RasterizedCanvasImage;
+
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -448,7 +451,15 @@ pub enum EditorError {
     ReadOnly,
     /// An input method composes text.
     Composing,
+    /// A blocking shell modal/overlay or a sealed/signed-out/locked account blocks the action.
+    Blocked,
+    /// A canvas or pointer drag gesture is in progress.
+    DragInProgress,
+    /// One or more selected local images are still decoding.
+    ImagesStillLoading,
     Rejected(EditRejected),
+    /// Offscreen canvas capture or PNG encoding failed.
+    Capture(String),
 }
 
 impl fmt::Display for EditorError {
@@ -457,7 +468,11 @@ impl fmt::Display for EditorError {
             Self::Stale => f.write_str("the editor no longer shows the document"),
             Self::ReadOnly => f.write_str("the document is read-only"),
             Self::Composing => f.write_str("input method composition is active"),
+            Self::Blocked => f.write_str("the action is blocked by an overlay or account lock"),
+            Self::DragInProgress => f.write_str("a canvas drag is in progress"),
+            Self::ImagesStillLoading => f.write_str("selected local images are still loading"),
             Self::Rejected(err) => err.fmt(f),
+            Self::Capture(msg) => f.write_str(msg),
         }
     }
 }
@@ -466,7 +481,13 @@ impl std::error::Error for EditorError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Rejected(err) => Some(err),
-            Self::Stale | Self::ReadOnly | Self::Composing => None,
+            Self::Stale
+            | Self::ReadOnly
+            | Self::Composing
+            | Self::Blocked
+            | Self::DragInProgress
+            | Self::ImagesStillLoading
+            | Self::Capture(_) => None,
         }
     }
 }
@@ -569,35 +590,6 @@ impl EditorHandle {
             .ok_or(EditorError::Stale)?;
         selection.readonly |= pane_readonly;
         Ok(selection)
-    }
-
-    /// Visible world-space viewport `[x, y, w, h]` when the pane shows an Edgeless canvas, or
-    /// `None` in Page mode, before the editor is mounted, or when the handle is stale.
-    pub fn edgeless_viewport_bounds(&self, cx: &App) -> Option<[f64; 4]> {
-        let (view, _) = self.view(cx).ok()?;
-        view.read(cx).edgeless_viewport_bounds()
-    }
-
-    /// Select the existing visible Edgeless canvas items in `element_ids` and focus the viewport
-    /// on their combined bounding box. Returns `Err(EditorError::Stale)` while the shell renders
-    /// or when the handle is stale, `Err(EditorError::Composing)` during active IME composition
-    /// (checked before touching the editor view), and `Ok(false)` with no side effects outside
-    /// Edgeless mode or when none of `element_ids` match a visible canvas item.
-    pub fn edgeless_select_and_focus(
-        &self,
-        element_ids: &[String],
-        cx: &mut App,
-    ) -> Result<bool, EditorError> {
-        if self.editors.live.borrow().rendering.get() {
-            return Err(EditorError::Stale);
-        }
-        if self.selection_snapshot(cx)?.composing {
-            return Err(EditorError::Composing);
-        }
-        let (view, _) = self.view(cx)?;
-        Ok(view.update(cx, |view, cx| {
-            view.edgeless_select_and_focus(element_ids, cx)
-        }))
     }
 
     /// Run `edit` as one undo step through [`PlaygroundView::edit_page`]. A read-only document

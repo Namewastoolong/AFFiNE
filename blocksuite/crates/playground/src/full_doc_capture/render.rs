@@ -3,8 +3,8 @@ use std::{cell::Cell, collections::BTreeSet, io::Write, rc::Rc};
 use blocksuite_playground_doc::read::PageSnapshot;
 use image::RgbaImage;
 use ui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, Render, Window, WindowBounds,
-    WindowOptions, div, point, prelude::*, px, size,
+    AnyElement, App, AppContext, Bounds, Context, Entity, Hsla, Render, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use super::{CaptureError, DocumentCapture};
@@ -44,12 +44,16 @@ struct CaptureView {
     view: Entity<PlaygroundView>,
     content: Content,
     tile: Rc<Cell<(f32, f32)>>,
+    bg_override: Option<Rc<Cell<Hsla>>>,
 }
 
 impl Render for CaptureView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.view.read(cx);
-        let palette = view.theme.palette();
+        let mut palette = view.theme.palette();
+        if let Some(bg) = &self.bg_override {
+            palette.background = bg.get();
+        }
         let viewport = window.viewport_size();
         let (x, y) = self.tile.get();
         let children: Vec<AnyElement> = match &mut self.content {
@@ -90,20 +94,24 @@ impl Render for CaptureView {
                 )]
             }
         };
-        div()
+        let el = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
             .font_family(FONT_SANS)
-            .bg(palette.background)
             .text_color(palette.text_primary)
-            .children(children)
+            .children(children);
+        if self.bg_override.is_none() {
+            el.bg(palette.background)
+        } else {
+            el
+        }
     }
 }
 
-fn canvas_input<'a>(
+pub(crate) fn canvas_input<'a>(
     view: &'a PlaygroundView,
     snapshot: &'a PageSnapshot,
     palette: &'a crate::theme::Palette,
@@ -135,6 +143,70 @@ fn canvas_input<'a>(
         local_collapsed: Some(&view.flow.local_collapsed),
         default_code_line_numbers: view.default_code_line_numbers,
     }
+}
+
+pub(crate) fn edgeless_item_bounds(
+    state: &EdgelessCanvasState,
+    item: &edgeless::SpatialItemInfo,
+) -> WorldRect {
+    let mut rect = edgeless::rotated_bounds(item.rect, item.rotate_deg);
+    if item.kind == edgeless::SpatialItemKind::Frame
+        && let Some(title) = item.title_pill_rect
+    {
+        rect = rect.union(title);
+    }
+    if item.kind == edgeless::SpatialItemKind::SurfaceBlock
+        && let Some(layout) = state.cached_surface_block_layout(&item.id)
+        && let Some(block) = layout.block(&item.id)
+        && let Some(caption) = &block.body.caption_slot
+        && let Some(shift) = edgeless::canvas_caption_shift(block, item.rect.h, item.scale)
+    {
+        let caption_local = caption.rect.translated(block.x, block.y + shift);
+        let caption_world = WorldRect::new(
+            item.rect.x + caption_local.x * item.scale,
+            item.rect.y + caption_local.y * item.scale,
+            caption_local.w * item.scale,
+            caption_local.h * item.scale,
+        );
+        let (x, y) = caption_world.center();
+        let (cx, cy) = item.rect.center();
+        let (x, y) = edgeless::rotate_point_around(x, y, cx, cy, item.rotate_deg);
+        rect = rect.union(edgeless::rotated_bounds(
+            WorldRect::new(
+                x - caption_world.w * 0.5,
+                y - caption_world.h * 0.5,
+                caption_world.w,
+                caption_world.h,
+            ),
+            item.rotate_deg,
+        ));
+    }
+    rect
+}
+
+pub(crate) fn check_capture_drag_guard(
+    view_state: &PlaygroundView,
+    cx: &App,
+) -> Result<(), CaptureError> {
+    if cx.has_active_drag()
+        || (view_state.mode == PlaygroundMode::Edgeless
+            && view_state
+                .edgeless
+                .authoring
+                .gesture
+                .as_ref()
+                .is_some_and(|gesture| {
+                    !matches!(
+                        gesture,
+                        edgeless::EdgelessGesture::Pan { .. }
+                            | edgeless::EdgelessGesture::Marquee { .. }
+                            | edgeless::EdgelessGesture::SelectLabelText { .. }
+                    )
+                }))
+    {
+        return Err(CaptureError::DragInProgress);
+    }
+    Ok(())
 }
 
 impl Content {
@@ -215,39 +287,7 @@ impl Content {
                 let mut visible = state.scene_world_bounds(snapshot);
                 let mut ids = BTreeSet::new();
                 for item in state.authoring.painted_items.iter() {
-                    visible = visible.union(edgeless::rotated_bounds(item.rect, item.rotate_deg));
-                    if item.kind == edgeless::SpatialItemKind::Frame
-                        && let Some(title) = item.title_pill_rect
-                    {
-                        visible = visible.union(title);
-                    }
-                    if item.kind == edgeless::SpatialItemKind::SurfaceBlock
-                        && let Some(layout) = state.cached_surface_block_layout(&item.id)
-                        && let Some(block) = layout.block(&item.id)
-                        && let Some(caption) = &block.body.caption_slot
-                        && let Some(shift) =
-                            edgeless::canvas_caption_shift(block, item.rect.h, item.scale)
-                    {
-                        let rect = caption.rect.translated(block.x, block.y + shift);
-                        let caption = WorldRect::new(
-                            item.rect.x + rect.x * item.scale,
-                            item.rect.y + rect.y * item.scale,
-                            rect.w * item.scale,
-                            rect.h * item.scale,
-                        );
-                        let (x, y) = caption.center();
-                        let (cx, cy) = item.rect.center();
-                        let (x, y) = edgeless::rotate_point_around(x, y, cx, cy, item.rotate_deg);
-                        visible = visible.union(edgeless::rotated_bounds(
-                            WorldRect::new(
-                                x - caption.w * 0.5,
-                                y - caption.h * 0.5,
-                                caption.w,
-                                caption.h,
-                            ),
-                            item.rotate_deg,
-                        ));
-                    }
+                    visible = visible.union(edgeless_item_bounds(&state, item));
                     ids.insert(item.id.clone());
                 }
                 if ids.is_empty() || visible.is_empty() {
@@ -368,24 +408,7 @@ pub(super) fn prepare_capture(
     cx: &App,
 ) -> Result<(Content, (u32, u32), f32), CaptureError> {
     let view_state = view.read(cx);
-    if cx.has_active_drag()
-        || (view_state.mode == PlaygroundMode::Edgeless
-            && view_state
-                .edgeless
-                .authoring
-                .gesture
-                .as_ref()
-                .is_some_and(|gesture| {
-                    !matches!(
-                        gesture,
-                        edgeless::EdgelessGesture::Pan { .. }
-                            | edgeless::EdgelessGesture::Marquee { .. }
-                            | edgeless::EdgelessGesture::SelectLabelText { .. }
-                    )
-                }))
-    {
-        return Err(CaptureError::DragInProgress);
-    }
+    check_capture_drag_guard(view_state, cx)?;
     if view_state.has_unready_local_images(None) {
         return Err(CaptureError::ImagesStillLoading);
     }
@@ -427,6 +450,7 @@ pub(super) fn render_bands(
                     view: view.clone(),
                     content,
                     tile: tile_position.clone(),
+                    bg_override: None,
                 })
             },
         )
@@ -623,4 +647,125 @@ pub(super) fn capture_png(
         stream.finish().map_err(png_encode_error)?;
     }
     Ok(bytes)
+}
+
+#[cfg(all(
+    not(target_family = "wasm"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_canvas_single_tile(
+    view: &Entity<PlaygroundView>,
+    source: &Window,
+    cx: &mut App,
+    state: Box<EdgelessCanvasState>,
+    snapshot: std::sync::Arc<PageSnapshot>,
+    revisions: (u64, u64),
+    utc_offset_minutes: i32,
+    window_logical: (f32, f32),
+    target_pixels: (u32, u32),
+    bg_hsla: Hsla,
+    transparent_bg: bool,
+    on_opaque_fallback: impl FnOnce(&mut [u8], &[u8]),
+    on_transparent_native: impl FnOnce(&mut [u8]),
+) -> Result<RgbaImage, CaptureError> {
+    let origin = (state.camera.pan_x, state.camera.pan_y);
+    let content = Content::Canvas {
+        state,
+        origin,
+        snapshot,
+        revisions,
+        utc_offset_minutes,
+    };
+    let direction = source.layout_direction();
+    let tile_position = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
+    let bg_cell = Rc::new(Cell::new(bg_hsla));
+    let bg_cell_view = bg_cell.clone();
+    let window = cx
+        .open_window(
+            WindowOptions {
+                titlebar: None,
+                show: false,
+                focus: false,
+                window_background: if transparent_bg {
+                    WindowBackgroundAppearance::Transparent
+                } else {
+                    WindowBackgroundAppearance::Opaque
+                },
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(-6000.0), px(-6000.0)),
+                    size(px(window_logical.0.ceil()), px(window_logical.1.ceil())),
+                ))),
+                ..Default::default()
+            },
+            |window, cx| {
+                window.set_root_layout_direction(direction);
+                cx.new(|_| CaptureView {
+                    view: view.clone(),
+                    content,
+                    tile: tile_position.clone(),
+                    bg_override: Some(bg_cell_view),
+                })
+            },
+        )
+        .map_err(CaptureError::Render)?;
+
+    cx.update_window(window.into(), |_, window, cx| {
+        let result = (|| {
+            let first = window.render_to_image().map_err(|err| {
+                if err
+                    .to_string()
+                    .contains("render_to_image not implemented for this platform")
+                {
+                    CaptureError::Unsupported
+                } else {
+                    CaptureError::Render(err)
+                }
+            })?;
+            let mut first_tile = Some(first);
+            let mut rgba = render_tile(
+                window,
+                cx,
+                &tile_position,
+                &mut first_tile,
+                (0.0, 0.0),
+                window_logical,
+                target_pixels,
+            )?;
+            if transparent_bg {
+                if rgba.as_raw().chunks_exact(4).all(|px| px[3] == 255) {
+                    if bg_hsla != Hsla::transparent_black() {
+                        bg_cell.set(ui::black());
+                        rgba = render_tile(
+                            window,
+                            cx,
+                            &tile_position,
+                            &mut first_tile,
+                            (0.0, 0.0),
+                            window_logical,
+                            target_pixels,
+                        )?;
+                    }
+                    bg_cell.set(ui::white());
+                    let white = render_tile(
+                        window,
+                        cx,
+                        &tile_position,
+                        &mut first_tile,
+                        (0.0, 0.0),
+                        window_logical,
+                        target_pixels,
+                    )?;
+                    on_opaque_fallback(rgba.as_mut(), white.as_raw());
+                } else {
+                    on_transparent_native(rgba.as_mut());
+                }
+            }
+            Ok(rgba)
+        })();
+        window.remove_window();
+        result
+    })
+    .map_err(CaptureError::Render)?
 }

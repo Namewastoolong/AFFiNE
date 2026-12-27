@@ -593,12 +593,18 @@ fn run(
 }
 
 fn workspace_export_allowed(shell: &DesktopShellView, target: &DocTarget) -> bool {
-    use affine_client::auth::AccountAccess;
-    match shell.cloud.active_access(&target.workspace) {
-        Some(AccountAccess::Sealed | AccountAccess::SignedOut) => false,
-        #[cfg(not(target_arch = "wasm32"))]
-        Some(AccountAccess::VaultLocked) => false,
-        _ => true,
+    shell.workspace_export_allowed(&target.workspace)
+}
+
+impl DesktopShellView {
+    pub(crate) fn workspace_export_allowed(&self, workspace_id: &str) -> bool {
+        use affine_client::auth::AccountAccess;
+        match self.cloud.active_access(workspace_id) {
+            Some(AccountAccess::Sealed | AccountAccess::SignedOut) => false,
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(AccountAccess::VaultLocked) => false,
+            _ => true,
+        }
     }
 }
 

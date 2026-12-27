@@ -6,6 +6,7 @@ mod anchored_panel;
 mod focus;
 mod frame_sync;
 mod handle;
+mod rasterize;
 mod surfaces;
 mod typing;
 mod visibility_and_sidebar;

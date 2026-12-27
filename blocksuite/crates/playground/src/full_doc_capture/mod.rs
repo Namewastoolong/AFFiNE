@@ -7,6 +7,14 @@ use crate::PlaygroundView;
 
 #[cfg(not(target_family = "wasm"))]
 mod render;
+#[cfg(all(
+    not(target_family = "wasm"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+pub(crate) use render::{
+    canvas_input, check_capture_drag_guard, edgeless_item_bounds, render_canvas_single_tile,
+};
 
 #[derive(Debug)]
 pub enum CaptureError {
@@ -74,16 +82,7 @@ impl DocumentCapture {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn encode_png(&self) -> Result<Vec<u8>, CaptureError> {
-        let mut bytes = Vec::new();
-        PngEncoder::new(&mut bytes)
-            .write_image(
-                self.rgba.as_raw(),
-                self.rgba.width(),
-                self.rgba.height(),
-                image::ExtendedColorType::Rgba8,
-            )
-            .map_err(CaptureError::Encode)?;
-        Ok(bytes)
+        encode_rgba_png(&self.rgba)
     }
 
     /// Borrow consecutive RGBA row bands for portrait pages. The last page can be shorter.
@@ -158,6 +157,20 @@ impl PlaygroundView {
             Err(CaptureError::Unsupported)
         }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn encode_rgba_png(rgba: &RgbaImage) -> Result<Vec<u8>, CaptureError> {
+    let mut bytes = Vec::new();
+    PngEncoder::new(&mut bytes)
+        .write_image(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(CaptureError::Encode)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

@@ -70,6 +70,12 @@ mod mindmap_layout;
 mod mindmap_node_style;
 #[cfg(test)]
 mod phone_element_toolbar_tests;
+#[cfg(all(
+    not(target_family = "wasm"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
+mod rasterize;
 pub(crate) use mindmap_layout::{add_default_mindmap_shapes, measure_mindmap_child_width};
 mod mindmap_ops;
 #[cfg(test)]
