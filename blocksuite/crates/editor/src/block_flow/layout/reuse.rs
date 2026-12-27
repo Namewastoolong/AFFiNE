@@ -282,6 +282,7 @@ impl BlockFlow {
         let moved = dy != 0.0 || body.code_scroll != old_body.code_scroll;
         let audio_changed = body.audio_controls().is_some() != old_body.audio_controls().is_some();
         layout.blocks[idx].body = body;
+        layout.lookup.invalidate_note_ink();
         if moved {
             if dy != 0.0 {
                 for block in &mut layout.blocks[idx + 1..] {

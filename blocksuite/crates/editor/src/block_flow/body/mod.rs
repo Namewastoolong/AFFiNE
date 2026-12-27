@@ -15,6 +15,7 @@ use crate::rich_text::{CaretPosition, LaidOutRichParagraph, WrapAffinity};
 use crate::theme::PlaygroundTheme;
 
 mod lookup;
+mod note_ink;
 mod paint;
 
 pub use lookup::FlowLookup;
@@ -164,7 +165,10 @@ impl FlowTextLayout {
 
     /// Vertical span `(top, bottom)`, relative to the text origin, outside which the
     /// text draws nothing into a content mask.
-    pub(super) fn ink_extent(&self, glyphs: &mut crate::rich_text::GlyphInkSpan<'_>) -> (f32, f32) {
+    pub(super) fn ink_extent<const TRANSFORMED: bool>(
+        &self,
+        glyphs: &mut crate::rich_text::GlyphInkSpan<'_, TRANSFORMED>,
+    ) -> (f32, f32) {
         match self {
             Self::Rich(layout) => layout.ink_extent(glyphs),
             Self::Plain(layout) => layout.ink_extent(glyphs),

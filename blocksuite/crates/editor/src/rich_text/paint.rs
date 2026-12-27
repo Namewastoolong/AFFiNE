@@ -71,18 +71,31 @@ impl LaidOutRichParagraph {
     /// Vertical span `(top, bottom)`, relative to the paragraph origin, outside which
     /// [`Self::paint_block_at`] draws nothing into a content mask: the reach of each glyph
     /// (see [`GlyphInkSpan`]), every decoration box, and every inline math image.
-    pub(crate) fn ink_extent(&self, glyphs: &mut GlyphInkSpan<'_>) -> (f32, f32) {
+    pub(crate) fn ink_extent<const TRANSFORMED: bool>(
+        &self,
+        glyphs: &mut GlyphInkSpan<'_, TRANSFORMED>,
+    ) -> (f32, f32) {
         let mut span = (f32::INFINITY, f32::NEG_INFINITY);
         for d in &self.decorations {
-            span.0 = span.0.min(f32::from(d.bounds.top()));
-            span.1 = span.1.max(f32::from(d.bounds.bottom()));
+            glyphs.include(
+                &mut span,
+                f32::from(d.bounds.top()),
+                f32::from(d.bounds.bottom()),
+            );
         }
         for line in &self.lines {
+            if TRANSFORMED {
+                // The hovered underline sits two pixels below the baseline.
+                glyphs.include(
+                    &mut span,
+                    f32::from(line.top),
+                    f32::from(line.baseline_y) + 2.0,
+                );
+            }
             for fragment in &line.fragments {
                 if let Some((_, img_size, ascent)) = &fragment.math {
                     let top = f32::from((line.baseline_y - *ascent).max(line.top));
-                    span.0 = span.0.min(top);
-                    span.1 = span.1.max(top + f32::from(img_size.height));
+                    glyphs.include(&mut span, top, top + f32::from(img_size.height));
                 } else {
                     glyphs.widen(&fragment.shaped, f32::from(line.baseline_y), &mut span);
                 }
@@ -255,16 +268,34 @@ impl LaidOutRichParagraph {
 
 /// The vertical span of glyph baselines pushed out by the reach of the renderer's glyph
 /// cull ([`ui::glyph_cull_reach`]), with the reach looked up once for each font and size.
-pub(crate) struct GlyphInkSpan<'a> {
+pub(crate) struct GlyphInkSpan<'a, const TRANSFORMED: bool = false> {
     text_system: &'a TextSystem,
     reaches: Vec<(FontId, Pixels, f32)>,
 }
 
 impl<'a> GlyphInkSpan<'a> {
     pub(crate) fn new(text_system: &'a TextSystem) -> Self {
+        Self::empty(text_system)
+    }
+
+    pub(crate) fn for_transformed_text(text_system: &'a TextSystem) -> GlyphInkSpan<'a, true> {
+        GlyphInkSpan::empty(text_system)
+    }
+}
+
+impl<'a, const TRANSFORMED: bool> GlyphInkSpan<'a, TRANSFORMED> {
+    fn empty(text_system: &'a TextSystem) -> Self {
         Self {
             text_system,
             reaches: Vec::new(),
+        }
+    }
+
+    fn include(&self, span: &mut (f32, f32), top: f32, bottom: f32) {
+        if TRANSFORMED && !(top.is_finite() && bottom.is_finite() && top <= bottom) {
+            *span = (f32::NEG_INFINITY, f32::INFINITY);
+        } else {
+            *span = (span.0.min(top), span.1.max(bottom));
         }
     }
 
@@ -276,6 +307,17 @@ impl<'a> GlyphInkSpan<'a> {
             let Some(first) = run.glyphs.first() else {
                 continue;
             };
+            // Bitmap strikes and color emoji have bounds independent of the outline box.
+            if TRANSFORMED
+                && run.glyphs.iter().any(|glyph| {
+                    glyph.is_emoji
+                        || !f32::from(glyph.position.y).is_finite()
+                        || !f32::from(glyph.position.x).is_finite()
+                })
+            {
+                *span = (f32::NEG_INFINITY, f32::INFINITY);
+                return;
+            }
             let (mut low, mut high) = (first.position.y, first.position.y);
             for glyph in &run.glyphs[1..] {
                 if glyph.position.y < low {
@@ -285,8 +327,11 @@ impl<'a> GlyphInkSpan<'a> {
                 }
             }
             let reach = self.reach(run.font_id, shaped.font_size);
-            span.0 = span.0.min(baseline + f32::from(low) - reach);
-            span.1 = span.1.max(baseline + f32::from(high) + reach);
+            self.include(
+                span,
+                baseline + f32::from(low) - reach,
+                baseline + f32::from(high) + reach,
+            );
         }
     }
 
@@ -298,12 +343,23 @@ impl<'a> GlyphInkSpan<'a> {
         {
             return reach;
         }
-        let reach = f32::from(ui::glyph_cull_reach(
-            self.text_system
-                .bounding_box(font_id, font_size)
-                .size
-                .height,
-        ));
+        let bounds = self.text_system.bounding_box(font_id, font_size);
+        let reach = if TRANSFORMED {
+            let [x, y, w, h] = [
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.size.width,
+                bounds.size.height,
+            ]
+            .map(f32::from);
+            if [x, y, w, h].into_iter().all(f32::is_finite) && w > 0.0 && h > 0.0 {
+                h.max(y.abs()).max((y + h).abs()) + 2.0
+            } else {
+                f32::INFINITY
+            }
+        } else {
+            f32::from(ui::glyph_cull_reach(bounds.size.height))
+        };
         self.reaches.push((font_id, font_size, reach));
         reach
     }

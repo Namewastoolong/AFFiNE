@@ -292,7 +292,10 @@ impl InlineLayout {
 
     /// Vertical span `(top, bottom)`, relative to the layout origin, outside which
     /// [`Self::paint`] draws nothing into a content mask (see `GlyphInkSpan`).
-    pub(crate) fn ink_extent(&self, glyphs: &mut crate::rich_text::GlyphInkSpan<'_>) -> (f32, f32) {
+    pub(crate) fn ink_extent<const TRANSFORMED: bool>(
+        &self,
+        glyphs: &mut crate::rich_text::GlyphInkSpan<'_, TRANSFORMED>,
+    ) -> (f32, f32) {
         let mut span = (f32::INFINITY, f32::NEG_INFINITY);
         for piece in &self.pieces {
             let top = piece.line as f32 * self.line_height + piece.baseline_shift;

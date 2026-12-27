@@ -25,6 +25,49 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 
+#[cfg(test)]
+#[test]
+fn font_metrics_enclose_the_noto_arabic_font_box() {
+    const NOTO_ARABIC: &[u8] =
+        include_bytes!("../../../../tokens/fonts/noto/NotoSansArabic-Regular.ttf");
+    let system = CosmicTextSystem::new_without_system_fonts("Noto Sans Arabic");
+    system.add_fonts(vec![Cow::Borrowed(NOTO_ARABIC)]).unwrap();
+    let id = {
+        let mut state = system.0.write();
+        let face = state
+            .font_system
+            .db()
+            .faces()
+            .find(|face| {
+                face.families
+                    .iter()
+                    .any(|(name, _)| name == "Noto Sans Arabic")
+            })
+            .unwrap()
+            .id;
+        state
+            .font_id_for_cosmic_id(face, Weight::NORMAL, false)
+            .unwrap()
+    };
+    let metrics = system.font_metrics(id);
+    let font = swash::FontRef::from_index(NOTO_ARABIC, 0).unwrap();
+    let head = font.table(swash::tag_from_bytes(b"head")).unwrap();
+    let top = f32::from(i16::from_be_bytes(head[38..40].try_into().unwrap()));
+    let bottom = f32::from(i16::from_be_bytes(head[42..44].try_into().unwrap()));
+    assert!(top < 0.0, "test font must extend below its baseline");
+    assert!(metrics.bounding_box.origin.y <= top);
+    assert!(metrics.bounding_box.bottom() >= bottom);
+    let state = system.0.read();
+    let loaded = state.loaded_font(id);
+    let max_width = loaded
+        .font
+        .as_swash()
+        .metrics(&loaded.normalized_coords)
+        .max_width;
+    assert_eq!(metrics.bounding_box.origin.x, 0.0);
+    assert_eq!(metrics.bounding_box.size.width, max_width);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FontKey {
     family: SharedString,
@@ -287,7 +330,18 @@ impl PlatformTextSystem for CosmicTextSystem {
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
         let state = self.0.read();
         let loaded = state.loaded_font(font_id);
-        let metrics = loaded.font.as_swash().metrics(&loaded.normalized_coords);
+        let font = loaded.font.as_swash();
+        let metrics = font.metrics(&loaded.normalized_coords);
+        let mut min_y = -metrics.descent;
+        let mut max_y = metrics.ascent;
+        // Expand only the vertical bounds. Horizontal layout uses the advance width.
+        if let Some(&[y1, y2, _, _, y3, y4]) = font
+            .table(swash::tag_from_bytes(b"head"))
+            .and_then(|head| head.get(38..44))
+        {
+            min_y = min_y.min(f32::from(i16::from_be_bytes([y1, y2])));
+            max_y = max_y.max(f32::from(i16::from_be_bytes([y3, y4])));
+        }
 
         FontMetrics {
             units_per_em: metrics.units_per_em as u32,
@@ -299,8 +353,8 @@ impl PlatformTextSystem for CosmicTextSystem {
             cap_height: metrics.cap_height,
             x_height: metrics.x_height,
             bounding_box: Bounds {
-                origin: point(0.0, 0.0),
-                size: size(metrics.max_width, metrics.ascent + metrics.descent),
+                origin: point(0.0, min_y),
+                size: size(metrics.max_width, max_y - min_y),
             },
         }
     }

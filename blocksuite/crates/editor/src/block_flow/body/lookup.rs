@@ -2,10 +2,34 @@
 
 use std::{cell::OnceCell, collections::BTreeSet, ops::Range};
 
-use super::{FlowBlock, FlowLayout};
+use super::{FlowBlock, FlowLayout, note_ink::NoteInkIndex};
 
 /// Layouts with fewer blocks scan from the first block: an index costs more than it saves.
 pub(in crate::block_flow) const LOOKUP_MIN_BLOCKS: usize = 64;
+
+impl FlowLayout {
+    pub(crate) fn note_blocks_intersecting_y(
+        &self,
+        top: f32,
+        bottom: f32,
+        text_system: &ui::TextSystem,
+    ) -> &[FlowBlock] {
+        if self.blocks.len() < LOOKUP_MIN_BLOCKS {
+            return &self.blocks;
+        }
+        self.lookup
+            .note_ink_index
+            .get_or_init(|| NoteInkIndex::from_blocks(&self.blocks, text_system))
+            .as_ref()
+            .map_or(self.blocks.as_slice(), |index| {
+                if top > bottom {
+                    &[]
+                } else {
+                    index.slice(&self.blocks, top, bottom)
+                }
+            })
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -26,6 +50,7 @@ pub struct FlowLookup {
     /// `(id_hash(block_id), index)` for each block, sorted.
     ids: OnceCell<Vec<(u64, u32)>>,
     cull: OnceCell<CullIndex>,
+    note_ink_index: OnceCell<Option<NoteInkIndex>>,
     /// Indices in `blocks` of the embedded audio players.
     audio_block_indices: OnceCell<Box<[usize]>>,
     /// Whether the page pass placed each block with whole-pixel `f32` values that add up
@@ -69,6 +94,7 @@ impl FlowLookup {
     pub fn clear_indexes(&mut self) {
         self.ids.take();
         self.cull.take();
+        self.invalidate_note_ink();
         self.audio_block_indices.take();
     }
 
@@ -85,6 +111,10 @@ impl FlowLookup {
     /// index, the audio index and the page facts.
     pub(crate) fn invalidate_cull(&mut self) {
         self.cull.take();
+    }
+
+    pub(in crate::block_flow) fn invalidate_note_ink(&mut self) {
+        self.note_ink_index.take();
     }
 
     /// Drop the audio index after a block gets or loses its audio player.
@@ -308,6 +338,7 @@ impl FlowLookup {
         body_dirty: Range<usize>,
         dy: f32,
     ) {
+        self.invalidate_note_ink();
         let Some(cull) = self.cull.get_mut() else {
             return;
         };
@@ -807,6 +838,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn empty_viewport_band_keeps_rotated_text_previews() {
+        use blocksuite_playground_doc::read::{BlockContent, BlockNode, RichText};
+
+        use crate::edgeless::{EdgelessTextGeometry, WorldRect};
+
+        let ids = ["paragraph"; LOOKUP_MIN_BLOCKS];
+        let text_system = ui::TextSystem::new(std::sync::Arc::new(ui::NoopTextSystem));
+        let plain = layout(&ids);
+        assert!(
+            plain
+                .note_blocks_intersecting_y(1.0, 0.0, &text_system)
+                .is_empty()
+        );
+
+        let mut note = layout(&ids);
+        let node = BlockNode {
+            id: "preview".into(),
+            flavour: "affine:edgeless-text".into(),
+            version: None,
+            content: BlockContent::Page {
+                title: RichText::default(),
+            },
+            props: [("prop:rotate".into(), serde_json::json!(45.0))].into(),
+            children: vec![],
+        };
+        let geometry = EdgelessTextGeometry::new(&node, WorldRect::new(0.0, 0.0, 100.0, 24.0));
+        Rc::make_mut(&mut note.blocks[0].body)
+            .prims
+            .push(super::super::Prim::ScaledEdgelessText(Box::new(
+                crate::block_flow::ScaledEdgelessTextPrim {
+                    clip: FlowRect::new(0.0, 0.0, 100.0, 48.0),
+                    world_origin: (0.0, 0.0),
+                    viewport_scale: 1.0,
+                    geometry,
+                    layout: Rc::new(layout(&["text"])),
+                },
+            )));
+
+        // The viewport starts 10 px below the collapsed inner mask.
+        let collapsed = 24.0;
+        let viewport_top = collapsed + 10.0;
+        let visible = note.note_blocks_intersecting_y(viewport_top, collapsed, &text_system);
+        assert!(std::ptr::eq(visible, note.blocks.as_slice()));
+    }
+
+    #[test]
+    fn note_ink_index_is_rebuilt_after_block_splice_and_rotation() {
+        let ids = (0..80).map(|i| i.to_string()).collect::<Vec<_>>();
+        let mut layout = layout(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+        let text = ui::TextSystem::new(std::sync::Arc::new(ui::NoopTextSystem));
+        assert_eq!(
+            layout.note_blocks_intersecting_y(0.0, 0.0, &text)[0].block_id,
+            "0"
+        );
+
+        layout.blocks[0].y = 600.0;
+        layout
+            .lookup
+            .patch_after_splice(&layout.blocks, 80, 0, 0, 0, 0..1, 0.0, false);
+        assert!(layout.lookup.note_ink_index.get().is_none());
+        assert!(
+            layout
+                .note_blocks_intersecting_y(0.0, 0.0, &text)
+                .is_empty()
+        );
+
+        layout.blocks.swap(0, 1);
+        layout.blocks[0].y = 0.0;
+        layout
+            .lookup
+            .patch_after_rotate(&layout.blocks, 0, 1, true, 0.0);
+        assert!(layout.lookup.note_ink_index.get().is_none());
+        assert_eq!(
+            layout.note_blocks_intersecting_y(0.0, 0.0, &text)[0].block_id,
+            "1"
+        );
     }
 
     #[test]
