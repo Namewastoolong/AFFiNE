@@ -194,7 +194,6 @@ impl Overlays {
 
         let current_style =
             BookmarkCardStyle::from_wire(node.props.get("prop:style").and_then(|v| v.as_str()));
-        let block_id_owned = block_id.to_string();
         let vp = scene.popover_viewport();
         let btn = if touch { 44.0 } else { TOOLBAR_CHROME_BTN };
         let group_gap = if touch || vp.w < 460.0 {
@@ -324,7 +323,7 @@ impl Overlays {
         let btn_y = rect.y + (height - btn) * 0.5;
         let menu_ctx = menus::EmbedToolbarMenuCtx {
             scene,
-            block_id: &block_id_owned,
+            block_id,
             rect,
             vp,
             bar_clip,

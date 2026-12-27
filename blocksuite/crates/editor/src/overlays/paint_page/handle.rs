@@ -435,50 +435,38 @@ impl Overlays {
                 });
                 let clipped = (hit_rect.x - container.x).abs() > 1e-3
                     || (hit_rect.w - container.w).abs() > 1e-3;
-                let element = if clipped {
-                    let mut outer = place(viewport.to_local(&container));
-                    if viewport.fully_visible(&container) {
-                        outer = outer
-                            .snapshot(
-                                ui::snap_id!("overlay.drag_handle"),
-                                Some(ui::snap_id!("{PAGE_SURFACE_ID}")),
-                            )
-                            .snapshot_focused(dragging)
-                            .snapshot_text(block.block_id.clone());
-                    }
-                    let mut hit_layer = div()
+                let mut outer = place(viewport.to_local(&container));
+                if viewport.fully_visible(&container) {
+                    outer = outer
+                        .snapshot(
+                            ui::snap_id!("overlay.drag_handle"),
+                            Some(ui::snap_id!("{PAGE_SURFACE_ID}")),
+                        )
+                        .snapshot_focused(dragging)
+                        .snapshot_text(block.block_id.clone());
+                }
+                let attach_hit = |el: ui::Div| {
+                    let el = el
                         .id("drag-handle")
-                        .absolute()
-                        .left(px(hit_rect.x - container.x))
-                        .top(px(0.0))
-                        .w(px(hit_rect.w))
-                        .h(px(hit_rect.h))
                         .on_mouse_down(MouseButton::Left, on_press);
-                    hit_layer = if dragging {
-                        hit_layer.cursor_grabbing()
+                    if dragging {
+                        el.cursor_grabbing()
                     } else {
-                        hit_layer.cursor_grab()
-                    };
+                        el.cursor_grab()
+                    }
+                };
+                let element = if clipped {
+                    let hit_layer = attach_hit(
+                        div()
+                            .absolute()
+                            .left(px(hit_rect.x - container.x))
+                            .top(px(0.0))
+                            .w(px(hit_rect.w))
+                            .h(px(hit_rect.h)),
+                    );
                     outer.child(grip).child(hit_layer).into_any_element()
                 } else {
-                    let mut outer = place(viewport.to_local(&container))
-                        .id("drag-handle")
-                        .on_mouse_down(MouseButton::Left, on_press);
-                    outer = if dragging {
-                        outer.cursor_grabbing()
-                    } else {
-                        outer.cursor_grab()
-                    };
-                    if viewport.fully_visible(&container) {
-                        outer = outer
-                            .snapshot(
-                                ui::snap_id!("overlay.drag_handle"),
-                                Some(ui::snap_id!("{PAGE_SURFACE_ID}")),
-                            )
-                            .snapshot_focused(dragging)
-                            .snapshot_text(block.block_id.clone());
-                    }
-                    outer.child(grip).into_any_element()
+                    attach_hit(outer).child(grip).into_any_element()
                 };
                 elements.push(element);
             }

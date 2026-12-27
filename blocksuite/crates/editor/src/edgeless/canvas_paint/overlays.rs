@@ -135,7 +135,7 @@ pub(super) fn build_snapshot_markers(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_canvas_overlays(
-    state: &mut EdgelessCanvasState,
+    state: &EdgelessCanvasState,
     input: &EdgelessRenderInput<'_>,
     camera: EdgelessCamera,
     palette: &Palette,
