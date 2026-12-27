@@ -321,32 +321,34 @@ impl Overlays {
         let embed_same_doc = target_page_id.is_some_and(|page_id| {
             super::link_popup::is_same_open_doc(scene, page_id, target_mode)
         });
+        let btn_y = rect.y + (height - btn) * 0.5;
+        let menu_ctx = menus::EmbedToolbarMenuCtx {
+            scene,
+            block_id: &block_id_owned,
+            rect,
+            vp,
+            bar_clip,
+            btn,
+            btn_y,
+            group_gap,
+            sep_w,
+            palette,
+        };
         let open_dropdown_built = if open_menu_open && target_page_id.is_some() {
-            Some(self.render_embed_open_dropdown(
-                scene,
-                rect,
-                embed_same_doc,
-                &block_id_owned,
-                palette,
-                cx,
-            ))
+            Some(self.render_embed_open_dropdown(&menu_ctx, embed_same_doc, cx))
         } else {
             None
         };
 
         let mut groups: Vec<Vec<AnyElement>> = Vec::new();
         let mut cursor_x = rect.x + TOOLBAR_CHROME_BORDER + TOOLBAR_CHROME_PX;
-        let btn_y = rect.y + (height - btn) * 0.5;
 
         if open_w > 0.0 {
             let el = Self::render_embed_open_button(
-                scene,
-                &block_id_owned,
+                &menu_ctx,
                 embed_same_doc,
                 open_menu_open,
-                btn,
                 open_btn_measure,
-                palette,
                 cx,
             );
             groups.push(vec![el]);
@@ -355,12 +357,10 @@ impl Overlays {
 
         if preview_w > 0.0 {
             let el = Self::render_embed_preview_button(
+                &menu_ctx,
                 kind_tag,
                 preview_label,
                 preview_w,
-                btn,
-                &block_id_owned,
-                palette,
                 cx,
             );
             groups.push(vec![el]);
@@ -369,16 +369,11 @@ impl Overlays {
 
         if link_count > 0 {
             let link_group = Self::render_embed_link_group(
-                scene,
+                &menu_ctx,
                 copy_link_label,
                 has_edit,
                 link_count,
                 &mut cursor_x,
-                btn_y,
-                btn,
-                group_gap,
-                &block_id_owned,
-                palette,
                 cx,
             );
             groups.push(link_group);
@@ -386,16 +381,20 @@ impl Overlays {
         }
 
         let more = self.render_embed_trailing_controls(
-            scene,
+            &menu_ctx,
             &mut groups,
-            bar_clip,
-            &block_id_owned,
-            (open_menu_open, view_open, style_open, more_open),
-            (has_style, has_caption),
-            view_label,
-            (view_w, style_w, btn, btn_y, group_gap, sep_w),
+            menus::EmbedTrailingControls {
+                open_menu_open,
+                view_open,
+                style_open,
+                more_open,
+                has_style,
+                has_caption,
+                view_label,
+                view_w,
+                style_w,
+            },
             &mut cursor_x,
-            palette,
             cx,
         );
 
@@ -432,28 +431,11 @@ impl Overlays {
                 .set(MeasuredOverlayRect::Visible(menu_rect));
             out.push(panel);
         } else if view_open {
-            if let Some(el) = self.render_embed_view_menu(
-                scene,
-                &node.content,
-                kind_tag,
-                &block_id_owned,
-                rect,
-                vp,
-                palette,
-                cx,
-            ) {
+            if let Some(el) = self.render_embed_view_menu(&menu_ctx, &node.content, kind_tag, cx) {
                 out.push(el);
             }
         } else if style_open {
-            if let Some(el) = self.render_embed_style_menu(
-                scene,
-                current_style,
-                &block_id_owned,
-                rect,
-                vp,
-                palette,
-                cx,
-            ) {
+            if let Some(el) = self.render_embed_style_menu(&menu_ctx, current_style, cx) {
                 out.push(el);
             }
         } else if more_open

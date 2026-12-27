@@ -17,23 +17,46 @@ use super::{
     toolbar_icon_button,
 };
 
+#[derive(Clone, Copy)]
+pub(super) struct EmbedToolbarMenuCtx<'a> {
+    pub(super) scene: &'a OverlayScene<'a>,
+    pub(super) block_id: &'a str,
+    pub(super) rect: FlowRect,
+    pub(super) vp: FlowRect,
+    pub(super) bar_clip: Option<FlowRect>,
+    pub(super) btn: f32,
+    pub(super) btn_y: f32,
+    pub(super) group_gap: f32,
+    pub(super) sep_w: f32,
+    pub(super) palette: &'a Palette,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct EmbedTrailingControls {
+    pub(super) open_menu_open: bool,
+    pub(super) view_open: bool,
+    pub(super) style_open: bool,
+    pub(super) more_open: bool,
+    pub(super) has_style: bool,
+    pub(super) has_caption: bool,
+    pub(super) view_label: &'static str,
+    pub(super) view_w: f32,
+    pub(super) style_w: f32,
+}
+
 impl Overlays {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_embed_open_dropdown<V: OverlayHost>(
         &self,
-        scene: &OverlayScene<'_>,
-        rect: FlowRect,
+        ctx: &EmbedToolbarMenuCtx<'_>,
         embed_same_doc: bool,
-        block_id_owned: &str,
-        palette: &Palette,
         cx: &mut Context<V>,
     ) -> (FlowRect, AnyElement) {
         render_open_doc_dropdown(
             self,
-            scene,
+            ctx.scene,
             "embed",
             "embed-tb-open",
-            rect,
+            ctx.rect,
             1.0,
             true,
             embed_same_doc,
@@ -49,40 +72,36 @@ impl Overlays {
                 split_snap: ui::snap_id!("overlay.embed_toolbar.open_menu.split_view"),
                 peek_snap: ui::snap_id!("overlay.embed_toolbar.open_menu.center_peek"),
                 active_event: OverlayEvent::EmbedToolbarAction {
-                    block_id: block_id_owned.to_string(),
+                    block_id: ctx.block_id.to_string(),
                     action: EmbedToolbarAction::Open,
                 },
                 new_tab_event: OverlayEvent::EmbedToolbarAction {
-                    block_id: block_id_owned.to_string(),
+                    block_id: ctx.block_id.to_string(),
                     action: EmbedToolbarAction::OpenInNewTab,
                 },
                 split_event: OverlayEvent::EmbedToolbarAction {
-                    block_id: block_id_owned.to_string(),
+                    block_id: ctx.block_id.to_string(),
                     action: EmbedToolbarAction::OpenInSplitView,
                 },
                 peek_event: OverlayEvent::EmbedToolbarAction {
-                    block_id: block_id_owned.to_string(),
+                    block_id: ctx.block_id.to_string(),
                     action: EmbedToolbarAction::OpenInCenterPeek,
                 },
             },
-            palette,
+            ctx.palette,
             cx,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_embed_open_button<V: OverlayHost>(
-        scene: &OverlayScene<'_>,
-        block_id_owned: &str,
+        ctx: &EmbedToolbarMenuCtx<'_>,
         embed_same_doc: bool,
         open_menu_open: bool,
-        btn: f32,
         open_btn_measure: Option<AnyElement>,
-        palette: &Palette,
         cx: &mut Context<V>,
     ) -> AnyElement {
         let open_ev = OverlayEvent::EmbedToolbarAction {
-            block_id: block_id_owned.to_string(),
+            block_id: ctx.block_id.to_string(),
             action: EmbedToolbarAction::Open,
         };
         if let Some(measure) = open_btn_measure {
@@ -93,18 +112,18 @@ impl Overlays {
                 ui::snap_id!("overlay.embed_toolbar.open_menu_trigger"),
                 ui::snap_id!("overlay.embed_toolbar"),
                 OpenTarget::Doc,
-                scene.locale,
+                ctx.scene.locale,
                 embed_same_doc,
                 open_menu_open,
                 true,
-                btn,
+                ctx.btn,
                 open_ev,
                 OverlayEvent::EmbedToolbarAction {
-                    block_id: block_id_owned.to_string(),
+                    block_id: ctx.block_id.to_string(),
                     action: EmbedToolbarAction::ToggleOpenMenu,
                 },
                 measure,
-                palette,
+                ctx.palette,
                 cx,
             )
         } else {
@@ -113,42 +132,39 @@ impl Overlays {
                 ui::snap_id!("overlay.embed_toolbar.open"),
                 ui::snap_id!("overlay.embed_toolbar"),
                 OpenTarget::Doc,
-                scene.locale,
+                ctx.scene.locale,
                 embed_same_doc,
                 true,
-                btn,
+                ctx.btn,
                 open_ev,
-                palette,
+                ctx.palette,
                 cx,
             )
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_embed_preview_button<V: OverlayHost>(
+        ctx: &EmbedToolbarMenuCtx<'_>,
         kind_tag: &str,
         preview_label: String,
         preview_w: f32,
-        btn: f32,
-        block_id_owned: &str,
-        palette: &Palette,
         cx: &mut Context<V>,
     ) -> AnyElement {
-        let hover = palette.hover;
+        let hover = ctx.palette.hover;
         let open_ev = OverlayEvent::EmbedToolbarAction {
-            block_id: block_id_owned.to_string(),
+            block_id: ctx.block_id.to_string(),
             action: EmbedToolbarAction::Open,
         };
         let link_color = if kind_tag == "external" {
-            chrome_link_color(palette)
+            chrome_link_color(ctx.palette)
         } else {
-            palette.text_primary
+            ctx.palette.text_primary
         };
         div()
             .id("embed-tb-preview")
             .flex_none()
             .w(px(preview_w))
-            .h(px(btn))
+            .h(px(ctx.btn))
             .px(px(6.0))
             .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
             .overflow_hidden()
@@ -169,18 +185,12 @@ impl Overlays {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_embed_link_group<V: OverlayHost>(
-        scene: &OverlayScene<'_>,
+        ctx: &EmbedToolbarMenuCtx<'_>,
         copy_link_label: Option<&'static str>,
         has_edit: bool,
         link_count: usize,
         cursor_x: &mut f32,
-        btn_y: f32,
-        btn: f32,
-        group_gap: f32,
-        block_id_owned: &str,
-        palette: &Palette,
         cx: &mut Context<V>,
     ) -> Vec<AnyElement> {
         let mut link_group = Vec::with_capacity(link_count);
@@ -189,7 +199,7 @@ impl Overlays {
                 "embed-tb-copy-link",
                 ui::snap_id!("overlay.embed_toolbar.copy_link"),
                 label,
-                icon("CopyIcon", TOOLBAR_CHROME_ICON, palette.icon).into_any_element(),
+                icon("CopyIcon", TOOLBAR_CHROME_ICON, ctx.palette.icon).into_any_element(),
                 EmbedToolbarAction::CopyLink,
             )
         });
@@ -197,8 +207,8 @@ impl Overlays {
             (
                 "embed-tb-edit",
                 ui::snap_id!("overlay.embed_toolbar.edit"),
-                Key::EditorCommonEditDescription.t(scene.locale),
-                chrome_icon(ChromeIcon::Edit, TOOLBAR_CHROME_ICON, palette.icon),
+                Key::EditorCommonEditDescription.t(ctx.scene.locale),
+                chrome_icon(ChromeIcon::Edit, TOOLBAR_CHROME_ICON, ctx.palette.icon),
                 EmbedToolbarAction::Edit,
             )
         });
@@ -208,63 +218,56 @@ impl Overlays {
                 snap,
                 ui::snap_id!("overlay.embed_toolbar"),
                 label,
-                FlowRect::new(*cursor_x, btn_y, btn, btn),
+                FlowRect::new(*cursor_x, ctx.btn_y, ctx.btn, ctx.btn),
                 false,
                 true,
                 glyph,
                 OverlayEvent::EmbedToolbarAction {
-                    block_id: block_id_owned.to_string(),
+                    block_id: ctx.block_id.to_string(),
                     action,
                 },
-                palette,
+                ctx.palette,
                 cx,
             ));
-            *cursor_x += btn + group_gap;
+            *cursor_x += ctx.btn + ctx.group_gap;
         }
         link_group
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_embed_trailing_controls<V: OverlayHost>(
         &mut self,
-        scene: &OverlayScene<'_>,
+        ctx: &EmbedToolbarMenuCtx<'_>,
         groups: &mut Vec<Vec<AnyElement>>,
-        bar_clip: Option<FlowRect>,
-        block_id_owned: &str,
-        (open_menu_open, view_open, style_open, more_open): (bool, bool, bool, bool),
-        (has_style, has_caption): (bool, bool),
-        view_label: &'static str,
-        (view_w, style_w, btn, btn_y, group_gap, sep_w): (f32, f32, f32, f32, f32, f32),
+        controls: EmbedTrailingControls,
         cursor_x: &mut f32,
-        palette: &Palette,
         cx: &mut Context<V>,
     ) -> AnyElement {
-        let hover = palette.hover;
-        let toggle_view_ev = if open_menu_open {
+        let hover = ctx.palette.hover;
+        let toggle_view_ev = if controls.open_menu_open {
             OverlayEvent::EmbedToolbarAction {
-                block_id: block_id_owned.to_string(),
+                block_id: ctx.block_id.to_string(),
                 action: EmbedToolbarAction::OpenViewMenu,
             }
         } else {
             OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::EmbedView(
-                block_id_owned.to_string(),
+                ctx.block_id.to_string(),
             ))
         };
-        let view_ink = if view_open {
-            palette.brand
+        let view_ink = if controls.view_open {
+            ctx.palette.brand
         } else {
-            palette.text_primary
+            ctx.palette.text_primary
         };
         groups.push(vec![
             self.trigger_bounds.probe(
                 TriggerKey::ToolbarButton("embed", "embed-tb-view"),
-                scene.pane_origin,
-                bar_clip,
+                ctx.scene.pane_origin,
+                ctx.bar_clip,
                 div()
                     .id("embed-tb-view")
                     .flex_none()
-                    .w(px(view_w))
-                    .h(px(btn))
+                    .w(px(controls.view_w))
+                    .h(px(ctx.btn))
                     .px(px(6.0))
                     .rounded(px(TOOLBAR_CHROME_BTN_RADIUS))
                     .flex()
@@ -282,105 +285,100 @@ impl Overlays {
                         ui::snap_id!("overlay.embed_toolbar.view"),
                         Some(ui::snap_id!("overlay.embed_toolbar")),
                     )
-                    .snapshot_focused(view_open)
-                    .snapshot_text(view_label)
-                    .child(view_label)
+                    .snapshot_focused(controls.view_open)
+                    .snapshot_text(controls.view_label)
+                    .child(controls.view_label)
                     .child(chrome_icon(ChromeIcon::ChevronDown, 12.0, view_ink))
                     .into_any_element(),
             ),
         ]);
-        *cursor_x += view_w + group_gap + sep_w + group_gap;
+        *cursor_x += controls.view_w + ctx.group_gap + ctx.sep_w + ctx.group_gap;
 
-        if has_style {
+        if controls.has_style {
             let style_button = self.trigger_bounds.probe(
                 TriggerKey::ToolbarButton("embed", "embed-tb-style"),
-                scene.pane_origin,
-                bar_clip,
+                ctx.scene.pane_origin,
+                ctx.bar_clip,
                 toolbar_icon_button(
                     "embed-tb-style",
                     ui::snap_id!("overlay.embed_toolbar.style"),
                     ui::snap_id!("overlay.embed_toolbar"),
-                    Key::EditorCommonCardStyle.t(scene.locale),
-                    FlowRect::new(*cursor_x, btn_y, btn, btn),
-                    style_open,
+                    Key::EditorCommonCardStyle.t(ctx.scene.locale),
+                    FlowRect::new(*cursor_x, ctx.btn_y, ctx.btn, ctx.btn),
+                    controls.style_open,
                     true,
                     icon(
                         ui_tokens::icons::PALETTE.name,
                         TOOLBAR_CHROME_ICON,
-                        palette.icon,
+                        ctx.palette.icon,
                     )
                     .into_any_element(),
                     OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::EmbedStyle(
-                        block_id_owned.to_string(),
+                        ctx.block_id.to_string(),
                     )),
-                    palette,
+                    ctx.palette,
                     cx,
                 ),
             );
             groups.push(vec![style_button]);
-            *cursor_x += style_w + group_gap + sep_w + group_gap;
+            *cursor_x += controls.style_w + ctx.group_gap + ctx.sep_w + ctx.group_gap;
         }
 
-        let cap_ink = if has_caption {
-            palette.brand
+        let cap_ink = if controls.has_caption {
+            ctx.palette.brand
         } else {
-            palette.icon
+            ctx.palette.icon
         };
         groups.push(vec![toolbar_icon_button(
             "embed-tb-caption",
             ui::snap_id!("overlay.embed_toolbar.caption"),
             ui::snap_id!("overlay.embed_toolbar"),
-            Key::EditorCommonCaption.t(scene.locale),
-            FlowRect::new(*cursor_x, btn_y, btn, btn),
-            has_caption,
+            Key::EditorCommonCaption.t(ctx.scene.locale),
+            FlowRect::new(*cursor_x, ctx.btn_y, ctx.btn, ctx.btn),
+            controls.has_caption,
             true,
             chrome_icon(ChromeIcon::Caption, TOOLBAR_CHROME_ICON, cap_ink),
             OverlayEvent::EmbedToolbarAction {
-                block_id: block_id_owned.to_string(),
+                block_id: ctx.block_id.to_string(),
                 action: EmbedToolbarAction::Caption,
             },
-            palette,
+            ctx.palette,
             cx,
         )]);
-        *cursor_x += btn + group_gap + sep_w + group_gap;
+        *cursor_x += ctx.btn + ctx.group_gap + ctx.sep_w + ctx.group_gap;
 
-        let more_ink = if more_open {
-            palette.brand
+        let more_ink = if controls.more_open {
+            ctx.palette.brand
         } else {
-            palette.icon
+            ctx.palette.icon
         };
         self.trigger_bounds.probe(
             TriggerKey::ToolbarButton("embed", "embed-tb-more"),
-            scene.pane_origin,
-            bar_clip,
+            ctx.scene.pane_origin,
+            ctx.bar_clip,
             toolbar_icon_button(
                 "embed-tb-more",
                 ui::snap_id!("overlay.embed_toolbar.more"),
                 ui::snap_id!("overlay.embed_toolbar"),
-                Key::EditorCommonMore.t(scene.locale),
-                FlowRect::new(*cursor_x, btn_y, btn, btn),
-                more_open,
+                Key::EditorCommonMore.t(ctx.scene.locale),
+                FlowRect::new(*cursor_x, ctx.btn_y, ctx.btn, ctx.btn),
+                controls.more_open,
                 true,
                 chrome_icon(ChromeIcon::MoreVertical, TOOLBAR_CHROME_ICON, more_ink),
                 OverlayEvent::ToggleBlockSubmenu(BlockToolbarSubmenu::EmbedMore(
-                    block_id_owned.to_string(),
+                    ctx.block_id.to_string(),
                 )),
-                palette,
+                ctx.palette,
                 cx,
             ),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_embed_view_menu<V: OverlayHost>(
         &mut self,
-        scene: &OverlayScene<'_>,
+        ctx: &EmbedToolbarMenuCtx<'_>,
         content: &BlockContent,
         kind_tag: &str,
-        block_id_owned: &str,
-        rect: FlowRect,
-        vp: FlowRect,
-        palette: &Palette,
         cx: &mut Context<V>,
     ) -> Option<AnyElement> {
         let Some(trigger) = self
@@ -422,17 +420,19 @@ impl Overlays {
         ]
         .into_iter()
         .filter(|(_, _, action)| *action == current || convertible)
-        .map(|(suffix, label, action)| (suffix, label.t(scene.locale), action == current, action))
+        .map(|(suffix, label, action)| {
+            (suffix, label.t(ctx.scene.locale), action == current, action)
+        })
         .collect();
         let mut panel = measured_toolbar_dropdown_body(
             "embed-view-menu",
             TOOLBAR_MENU_MIN_W,
-            vp,
+            ctx.vp,
             1.0,
             true,
             ui::snap_id!("overlay.embed_toolbar.view_menu"),
             ui::snap_id!("overlay.embed_toolbar"),
-            palette,
+            ctx.palette,
         );
         for (suffix, label, selected, action) in rows {
             panel = panel.child(choice_row(
@@ -442,33 +442,28 @@ impl Overlays {
                 label,
                 selected,
                 OverlayEvent::EmbedToolbarAction {
-                    block_id: block_id_owned.to_string(),
+                    block_id: ctx.block_id.to_string(),
                     action,
                 },
-                palette,
+                ctx.palette,
                 cx,
             ));
         }
         Some(mount_measured_dropdown(
-            dismiss_submenu_outside(panel, rect, cx),
+            dismiss_submenu_outside(panel, ctx.rect, cx),
             trigger,
             TOOLBAR_MENU_MIN_W,
-            vp,
-            scene.direction,
+            ctx.vp,
+            ctx.scene.direction,
             true,
             std::rc::Rc::clone(&self.block_submenu_measure),
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_embed_style_menu<V: OverlayHost>(
         &mut self,
-        scene: &OverlayScene<'_>,
+        ctx: &EmbedToolbarMenuCtx<'_>,
         current_style: BookmarkCardStyle,
-        block_id_owned: &str,
-        rect: FlowRect,
-        vp: FlowRect,
-        palette: &Palette,
         cx: &mut Context<V>,
     ) -> Option<AnyElement> {
         let Some(trigger) = self
@@ -482,12 +477,12 @@ impl Overlays {
         let panel = measured_toolbar_dropdown_body(
             "embed-style-menu",
             CARD_STYLE_MENU_SIZE.0,
-            vp,
+            ctx.vp,
             1.0,
             true,
             ui::snap_id!("overlay.embed_toolbar.style_menu"),
             ui::snap_id!("overlay.embed_toolbar"),
-            palette,
+            ctx.palette,
         )
         .child(card_style_options(
             ui::snap_id!("overlay.embed_toolbar.style_menu"),
@@ -496,20 +491,20 @@ impl Overlays {
                 ui::snap_id!("overlay.embed_toolbar.style.list"),
             ],
             current_style,
-            scene.locale,
+            ctx.scene.locale,
             |style| OverlayEvent::EmbedToolbarAction {
-                block_id: block_id_owned.to_string(),
+                block_id: ctx.block_id.to_string(),
                 action: EmbedToolbarAction::SetStyle(style),
             },
-            palette,
+            ctx.palette,
             cx,
         ));
         Some(mount_measured_dropdown(
-            dismiss_submenu_outside(panel, rect, cx),
+            dismiss_submenu_outside(panel, ctx.rect, cx),
             trigger,
             CARD_STYLE_MENU_SIZE.0,
-            vp,
-            scene.direction,
+            ctx.vp,
+            ctx.scene.direction,
             true,
             std::rc::Rc::clone(&self.block_submenu_measure),
         ))

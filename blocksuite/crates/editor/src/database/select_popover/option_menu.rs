@@ -707,8 +707,9 @@ mod tests {
 
     #[test]
     fn fractional_scale_snap_never_leaves_empty_color_band() {
-        // Non-integer 1.1x scale, physical height 175 px at y=5 px -> visible_list_h = 54.091 px
-        // (>= 54.0), where raw_scroll_y = 15.0 leaves zero complete swatches unless snapped.
+        // Non-integer 1.1x scale, physical height 175 px at y=5 px -> visible_list_h = 70.091 px
+        // (wide band >= 54.0), where raw_scroll_y = 15.0 already shows a complete swatch and must
+        // stay untouched instead of snapping.
         let scale = 1.1_f32;
         let pop_top = 5.0 / scale;
         let pop_h = 175.0 / scale;
@@ -725,6 +726,11 @@ mod tests {
         let total_list_h = OPTION_MENU_COLORS.len() as f32 * OPTION_MENU_ROW_H
             + (OPTION_MENU_COLORS.len().saturating_sub(1)) as f32 * OPTION_MENU_ROW_GAP;
         let max_scroll = (total_list_h - visible_list_h).max(0.0);
+        assert_eq!(
+            resolve_option_menu_scroll_y(list_top, list_bottom, scale, 15.0, max_scroll),
+            15.0,
+            "wide 1.1x band already shows a complete color row at raw=15.0 and must preserve scroll"
+        );
         for raw in [0.0_f32, 15.0, 15.5, 16.0, 17.0, 49.0, max_scroll] {
             let resolved =
                 resolve_option_menu_scroll_y(list_top, list_bottom, scale, raw, max_scroll);
@@ -736,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn fractional_scale_counterexamples_keep_visible_color_row_with_and_without_delete() {
+    fn fractional_scale_counterexamples_keep_visible_color_row_across_list_tops() {
         let total_list_h = OPTION_MENU_COLORS.len() as f32 * OPTION_MENU_ROW_H
             + (OPTION_MENU_COLORS.len().saturating_sub(1)) as f32 * OPTION_MENU_ROW_GAP;
         let base_header = OPTION_MENU_PAD
@@ -772,14 +778,13 @@ mod tests {
             );
         }
 
-        // scale=1.3 with max_scroll > 0 across Delete shown/hidden geometries.
+        // scale=1.3 with max_scroll > 0 across distinct geometric list-top bands.
         let scale_13 = 1.3_f32;
-        for has_delete in [true, false] {
-            let header_h = base_header + if has_delete { delete_band } else { 0.0 };
+        for top_band in [base_header + delete_band, base_header] {
             for pop_top in [5.0_f32, 8.0, 12.3] {
                 for extra_h in [0.0_f32, 24.0, 60.0] {
                     let visible_h = OPTION_MENU_ROW_H + extra_h;
-                    let list_top = pop_top + header_h;
+                    let list_top = pop_top + top_band;
                     let list_bottom = list_top + visible_h;
                     let max_scroll = (total_list_h - visible_h).max(0.0);
                     assert!(max_scroll > 0.0);
@@ -799,7 +804,7 @@ mod tests {
                                 scale_13,
                                 resolved
                             ),
-                            "scale=1.3 has_delete={has_delete} pop_top={pop_top} visible_h={visible_h} raw={raw} resolved={resolved} left 0 visible color rows"
+                            "scale=1.3 top_band={top_band} pop_top={pop_top} visible_h={visible_h} raw={raw} resolved={resolved} left 0 visible color rows"
                         );
                     }
                 }

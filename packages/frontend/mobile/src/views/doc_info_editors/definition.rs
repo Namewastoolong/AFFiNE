@@ -26,7 +26,7 @@ pub(crate) struct DefinitionItem {
     pub(crate) id: &'static str,
     pub(crate) label: String,
     pub(crate) detail: String,
-    pub(crate) icon: IconDef,
+    icon: IconDef,
     pub(crate) control: Option<bool>,
     pub(crate) selected: bool,
 }
