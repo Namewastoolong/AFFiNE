@@ -417,518 +417,176 @@ impl crate::refineable::IsEmpty for StyleRefinement {
     }
 }
 
+macro_rules! refine_style_field {
+    (concrete, $style:ident, $refinement:ident, required $field:ident) => {
+        if let Some(ref val) = $refinement.$field {
+            $style.$field = val.clone();
+        }
+    };
+    (concrete, $style:ident, $refinement:ident, required_copy $field:ident) => {
+        if let Some(ref val) = $refinement.$field {
+            $style.$field = *val;
+        }
+    };
+    ($kind:ident, $style:ident, $refinement:ident, nested $field:ident) => {
+        $style.$field.refine(&$refinement.$field);
+    };
+    ($kind:ident, $style:ident, $refinement:ident, optional $field:ident) => {
+        if let Some(ref val) = $refinement.$field {
+            $style.$field = Some(val.clone());
+        }
+    };
+    (refinement, $style:ident, $refinement:ident, required $field:ident) => {
+        refine_style_field!(refinement, $style, $refinement, optional $field);
+    };
+    (refinement, $style:ident, $refinement:ident, required_copy $field:ident) => {
+        if let Some(ref val) = $refinement.$field {
+            $style.$field = Some(*val);
+        }
+    };
+}
+
 macro_rules! check_style_field {
-    ($sup:ident, $style:ident, $refinement:ident, required $field:ident) => {
+    (concrete, $sup:ident, $style:ident, $refinement:ident, required $field:ident) => {
         $sup = $sup
             && $refinement
                 .$field
                 .as_ref()
                 .is_none_or(|v| &$style.$field == v);
     };
-    ($sup:ident, $style:ident, $refinement:ident, optional $field:ident) => {
+    ($kind:ident, $sup:ident, $style:ident, $refinement:ident, required_copy $field:ident) => {
+        check_style_field!($kind, $sup, $style, $refinement, required $field);
+    };
+    ($kind:ident, $sup:ident, $style:ident, $refinement:ident, nested $field:ident) => {{
+        $sup = $sup && $style.$field.is_superset_of(&$refinement.$field);
+    }};
+    ($kind:ident, $sup:ident, $style:ident, $refinement:ident, optional $field:ident) => {
         $sup = $sup
             && $refinement
                 .$field
                 .as_ref()
                 .is_none_or(|v| $style.$field.as_ref() == Some(v));
     };
+    (refinement, $sup:ident, $style:ident, $refinement:ident, required $field:ident) => {
+        check_style_field!(refinement, $sup, $style, $refinement, optional $field);
+    };
 }
 
-impl crate::refineable::Refineable for Style {
-    type Refinement = StyleRefinement;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.display {
-            self.display = val.clone();
+macro_rules! subtract_style_field {
+    (concrete, $out:ident, $style:ident, $refinement:ident, required $field:ident) => {
+        if $refinement.$field.as_ref() != Some(&$style.$field) {
+            $out.$field = Some($style.$field.clone());
         }
-        if let Some(ref val) = refinement.visibility {
-            self.visibility = val.clone();
+    };
+    (concrete, $out:ident, $style:ident, $refinement:ident, required_copy $field:ident) => {
+        if $refinement.$field.as_ref() != Some(&$style.$field) {
+            $out.$field = Some($style.$field);
         }
-        self.overflow.refine(&refinement.overflow);
-        if let Some(ref val) = refinement.scrollbar_width {
-            self.scrollbar_width = val.clone();
+    };
+    ($kind:ident, $out:ident, $style:ident, $refinement:ident, nested $field:ident) => {
+        $out.$field = $style.$field.subtract(&$refinement.$field);
+    };
+    ($kind:ident, $out:ident, $style:ident, $refinement:ident, optional $field:ident) => {
+        if $style.$field != $refinement.$field {
+            $out.$field = $style.$field.clone();
         }
-        if let Some(ref val) = refinement.allow_concurrent_scroll {
-            self.allow_concurrent_scroll = val.clone();
+    };
+    (refinement, $out:ident, $style:ident, $refinement:ident, required $field:ident) => {
+        subtract_style_field!(refinement, $out, $style, $refinement, optional $field);
+    };
+    (refinement, $out:ident, $style:ident, $refinement:ident, required_copy $field:ident) => {
+        if $style.$field != $refinement.$field {
+            $out.$field = $style.$field;
         }
-        if let Some(ref val) = refinement.restrict_scroll_to_axis {
-            self.restrict_scroll_to_axis = val.clone();
-        }
-        if let Some(ref val) = refinement.position {
-            self.position = val.clone();
-        }
-        self.inset.refine(&refinement.inset);
-        self.size.refine(&refinement.size);
-        self.min_size.refine(&refinement.min_size);
-        self.max_size.refine(&refinement.max_size);
-        if let Some(ref val) = refinement.aspect_ratio {
-            self.aspect_ratio = Some(val.clone());
-        }
-        self.margin.refine(&refinement.margin);
-        self.padding.refine(&refinement.padding);
-        self.border_widths.refine(&refinement.border_widths);
-        if let Some(ref val) = refinement.align_items {
-            self.align_items = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.align_self {
-            self.align_self = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.align_content {
-            self.align_content = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.justify_content {
-            self.justify_content = Some(val.clone());
-        }
-        self.gap.refine(&refinement.gap);
-        if let Some(ref val) = refinement.flex_direction {
-            self.flex_direction = val.clone();
-        }
-        if let Some(ref val) = refinement.flex_wrap {
-            self.flex_wrap = val.clone();
-        }
-        if let Some(ref val) = refinement.flex_basis {
-            self.flex_basis = val.clone();
-        }
-        if let Some(ref val) = refinement.flex_grow {
-            self.flex_grow = val.clone();
-        }
-        if let Some(ref val) = refinement.flex_shrink {
-            self.flex_shrink = val.clone();
-        }
-        if let Some(ref val) = refinement.background {
-            self.background = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.border_color {
-            self.border_color = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.border_style {
-            self.border_style = val.clone();
-        }
-        self.corner_radii.refine(&refinement.corner_radii);
-        if let Some(ref val) = refinement.box_shadow {
-            self.box_shadow = val.clone();
-        }
-        self.text.refine(&refinement.text);
-        if let Some(ref val) = refinement.mouse_cursor {
-            self.mouse_cursor = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.opacity {
-            self.opacity = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.direction {
-            self.direction = *val;
-        }
-        #[cfg(debug_assertions)]
-        if let Some(ref val) = refinement.debug {
-            self.debug = val.clone();
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        check_style_field!(sup, self, refinement, required display);
-        check_style_field!(sup, self, refinement, required visibility);
-        {
-            sup = sup && self.overflow.is_superset_of(&refinement.overflow);
-        }
-        check_style_field!(sup, self, refinement, required scrollbar_width);
-        check_style_field!(sup, self, refinement, required allow_concurrent_scroll);
-        check_style_field!(sup, self, refinement, required restrict_scroll_to_axis);
-        check_style_field!(sup, self, refinement, required position);
-        {
-            sup = sup && self.inset.is_superset_of(&refinement.inset);
-        }
-        {
-            sup = sup && self.size.is_superset_of(&refinement.size);
-        }
-        {
-            sup = sup && self.min_size.is_superset_of(&refinement.min_size);
-        }
-        {
-            sup = sup && self.max_size.is_superset_of(&refinement.max_size);
-        }
-        check_style_field!(sup, self, refinement, optional aspect_ratio);
-        {
-            sup = sup && self.margin.is_superset_of(&refinement.margin);
-        }
-        {
-            sup = sup && self.padding.is_superset_of(&refinement.padding);
-        }
-        {
-            sup = sup && self.border_widths.is_superset_of(&refinement.border_widths);
-        }
-        check_style_field!(sup, self, refinement, optional align_items);
-        check_style_field!(sup, self, refinement, optional align_self);
-        check_style_field!(sup, self, refinement, optional align_content);
-        check_style_field!(sup, self, refinement, optional justify_content);
-        {
-            sup = sup && self.gap.is_superset_of(&refinement.gap);
-        }
-        check_style_field!(sup, self, refinement, required flex_direction);
-        check_style_field!(sup, self, refinement, required flex_wrap);
-        check_style_field!(sup, self, refinement, required flex_basis);
-        check_style_field!(sup, self, refinement, required flex_grow);
-        check_style_field!(sup, self, refinement, required flex_shrink);
-        check_style_field!(sup, self, refinement, optional background);
-        check_style_field!(sup, self, refinement, optional border_color);
-        check_style_field!(sup, self, refinement, required border_style);
-        {
-            sup = sup && self.corner_radii.is_superset_of(&refinement.corner_radii);
-        }
-        check_style_field!(sup, self, refinement, required box_shadow);
-        {
-            sup = sup && self.text.is_superset_of(&refinement.text);
-        }
-        check_style_field!(sup, self, refinement, optional mouse_cursor);
-        check_style_field!(sup, self, refinement, optional opacity);
-        check_style_field!(sup, self, refinement, required direction);
-        #[cfg(debug_assertions)]
-        check_style_field!(sup, self, refinement, required debug);
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = StyleRefinement::default();
-        if refinement.display.as_ref() != Some(&self.display) {
-            out.display = Some(self.display.clone());
-        }
-        if refinement.visibility.as_ref() != Some(&self.visibility) {
-            out.visibility = Some(self.visibility.clone());
-        }
-        out.overflow = self.overflow.subtract(&refinement.overflow);
-        if refinement.scrollbar_width.as_ref() != Some(&self.scrollbar_width) {
-            out.scrollbar_width = Some(self.scrollbar_width.clone());
-        }
-        if refinement.allow_concurrent_scroll.as_ref() != Some(&self.allow_concurrent_scroll) {
-            out.allow_concurrent_scroll = Some(self.allow_concurrent_scroll.clone());
-        }
-        if refinement.restrict_scroll_to_axis.as_ref() != Some(&self.restrict_scroll_to_axis) {
-            out.restrict_scroll_to_axis = Some(self.restrict_scroll_to_axis.clone());
-        }
-        if refinement.position.as_ref() != Some(&self.position) {
-            out.position = Some(self.position.clone());
-        }
-        out.inset = self.inset.subtract(&refinement.inset);
-        out.size = self.size.subtract(&refinement.size);
-        out.min_size = self.min_size.subtract(&refinement.min_size);
-        out.max_size = self.max_size.subtract(&refinement.max_size);
-        if self.aspect_ratio != refinement.aspect_ratio {
-            out.aspect_ratio = self.aspect_ratio.clone();
-        }
-        out.margin = self.margin.subtract(&refinement.margin);
-        out.padding = self.padding.subtract(&refinement.padding);
-        out.border_widths = self.border_widths.subtract(&refinement.border_widths);
-        if self.align_items != refinement.align_items {
-            out.align_items = self.align_items.clone();
-        }
-        if self.align_self != refinement.align_self {
-            out.align_self = self.align_self.clone();
-        }
-        if self.align_content != refinement.align_content {
-            out.align_content = self.align_content.clone();
-        }
-        if self.justify_content != refinement.justify_content {
-            out.justify_content = self.justify_content.clone();
-        }
-        out.gap = self.gap.subtract(&refinement.gap);
-        if refinement.flex_direction.as_ref() != Some(&self.flex_direction) {
-            out.flex_direction = Some(self.flex_direction.clone());
-        }
-        if refinement.flex_wrap.as_ref() != Some(&self.flex_wrap) {
-            out.flex_wrap = Some(self.flex_wrap.clone());
-        }
-        if refinement.flex_basis.as_ref() != Some(&self.flex_basis) {
-            out.flex_basis = Some(self.flex_basis.clone());
-        }
-        if refinement.flex_grow.as_ref() != Some(&self.flex_grow) {
-            out.flex_grow = Some(self.flex_grow.clone());
-        }
-        if refinement.flex_shrink.as_ref() != Some(&self.flex_shrink) {
-            out.flex_shrink = Some(self.flex_shrink.clone());
-        }
-        if self.background != refinement.background {
-            out.background = self.background.clone();
-        }
-        if self.border_color != refinement.border_color {
-            out.border_color = self.border_color.clone();
-        }
-        if refinement.border_style.as_ref() != Some(&self.border_style) {
-            out.border_style = Some(self.border_style.clone());
-        }
-        out.corner_radii = self.corner_radii.subtract(&refinement.corner_radii);
-        if refinement.box_shadow.as_ref() != Some(&self.box_shadow) {
-            out.box_shadow = Some(self.box_shadow.clone());
-        }
-        out.text = self.text.subtract(&refinement.text);
-        if self.mouse_cursor != refinement.mouse_cursor {
-            out.mouse_cursor = self.mouse_cursor.clone();
-        }
-        if self.opacity != refinement.opacity {
-            out.opacity = self.opacity.clone();
-        }
-        if refinement.direction.as_ref() != Some(&self.direction) {
-            out.direction = Some(self.direction);
-        }
-        #[cfg(debug_assertions)]
-        if refinement.debug.as_ref() != Some(&self.debug) {
-            out.debug = Some(self.debug.clone());
-        }
-        out
-    }
+    };
 }
 
-impl crate::refineable::Refineable for StyleRefinement {
-    type Refinement = StyleRefinement;
+macro_rules! impl_style_refineable {
+    ($style:ident, $refinement:ident { $($(#[$attr:meta])* $kind:ident $field:ident,)* }) => {
+        impl_style_refineable!(@impl concrete, $style, $refinement {
+            $($(#[$attr])* $kind $field,)*
+        });
+        impl_style_refineable!(@impl refinement, $refinement, $refinement {
+            $($(#[$attr])* $kind $field,)*
+        });
+    };
+    (@impl $target:ident, $style:ident, $refinement:ident {
+        $($(#[$attr:meta])* $kind:ident $field:ident,)*
+    }) => {
+        impl crate::refineable::Refineable for $style {
+            type Refinement = $refinement;
 
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.display {
-            self.display = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.visibility {
-            self.visibility = Some(val.clone());
-        }
-        self.overflow.refine(&refinement.overflow);
-        if let Some(ref val) = refinement.scrollbar_width {
-            self.scrollbar_width = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.allow_concurrent_scroll {
-            self.allow_concurrent_scroll = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.restrict_scroll_to_axis {
-            self.restrict_scroll_to_axis = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.position {
-            self.position = Some(val.clone());
-        }
-        self.inset.refine(&refinement.inset);
-        self.size.refine(&refinement.size);
-        self.min_size.refine(&refinement.min_size);
-        self.max_size.refine(&refinement.max_size);
-        if let Some(ref val) = refinement.aspect_ratio {
-            self.aspect_ratio = Some(val.clone());
-        }
-        self.margin.refine(&refinement.margin);
-        self.padding.refine(&refinement.padding);
-        self.border_widths.refine(&refinement.border_widths);
-        if let Some(ref val) = refinement.align_items {
-            self.align_items = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.align_self {
-            self.align_self = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.align_content {
-            self.align_content = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.justify_content {
-            self.justify_content = Some(val.clone());
-        }
-        self.gap.refine(&refinement.gap);
-        if let Some(ref val) = refinement.flex_direction {
-            self.flex_direction = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.flex_wrap {
-            self.flex_wrap = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.flex_basis {
-            self.flex_basis = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.flex_grow {
-            self.flex_grow = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.flex_shrink {
-            self.flex_shrink = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.background {
-            self.background = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.border_color {
-            self.border_color = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.border_style {
-            self.border_style = Some(val.clone());
-        }
-        self.corner_radii.refine(&refinement.corner_radii);
-        if let Some(ref val) = refinement.box_shadow {
-            self.box_shadow = Some(val.clone());
-        }
-        self.text.refine(&refinement.text);
-        if let Some(ref val) = refinement.mouse_cursor {
-            self.mouse_cursor = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.opacity {
-            self.opacity = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.direction {
-            self.direction = Some(*val);
-        }
-        #[cfg(debug_assertions)]
-        if let Some(ref val) = refinement.debug {
-            self.debug = Some(val.clone());
-        }
-    }
+            fn refine(&mut self, refinement: &Self::Refinement) {
+                $(
+                    $(#[$attr])*
+                    refine_style_field!($target, self, refinement, $kind $field);
+                )*
+            }
 
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
+            fn refined(mut self, refinement: Self::Refinement) -> Self {
+                self.refine(&refinement);
+                self
+            }
 
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        check_style_field!(sup, self, refinement, optional display);
-        check_style_field!(sup, self, refinement, optional visibility);
-        {
-            sup = sup && self.overflow.is_superset_of(&refinement.overflow);
-        }
-        check_style_field!(sup, self, refinement, optional scrollbar_width);
-        check_style_field!(sup, self, refinement, optional allow_concurrent_scroll);
-        check_style_field!(sup, self, refinement, optional restrict_scroll_to_axis);
-        check_style_field!(sup, self, refinement, optional position);
-        {
-            sup = sup && self.inset.is_superset_of(&refinement.inset);
-        }
-        {
-            sup = sup && self.size.is_superset_of(&refinement.size);
-        }
-        {
-            sup = sup && self.min_size.is_superset_of(&refinement.min_size);
-        }
-        {
-            sup = sup && self.max_size.is_superset_of(&refinement.max_size);
-        }
-        check_style_field!(sup, self, refinement, optional aspect_ratio);
-        {
-            sup = sup && self.margin.is_superset_of(&refinement.margin);
-        }
-        {
-            sup = sup && self.padding.is_superset_of(&refinement.padding);
-        }
-        {
-            sup = sup && self.border_widths.is_superset_of(&refinement.border_widths);
-        }
-        check_style_field!(sup, self, refinement, optional align_items);
-        check_style_field!(sup, self, refinement, optional align_self);
-        check_style_field!(sup, self, refinement, optional align_content);
-        check_style_field!(sup, self, refinement, optional justify_content);
-        {
-            sup = sup && self.gap.is_superset_of(&refinement.gap);
-        }
-        check_style_field!(sup, self, refinement, optional flex_direction);
-        check_style_field!(sup, self, refinement, optional flex_wrap);
-        check_style_field!(sup, self, refinement, optional flex_basis);
-        check_style_field!(sup, self, refinement, optional flex_grow);
-        check_style_field!(sup, self, refinement, optional flex_shrink);
-        check_style_field!(sup, self, refinement, optional background);
-        check_style_field!(sup, self, refinement, optional border_color);
-        check_style_field!(sup, self, refinement, optional border_style);
-        {
-            sup = sup && self.corner_radii.is_superset_of(&refinement.corner_radii);
-        }
-        check_style_field!(sup, self, refinement, optional box_shadow);
-        {
-            sup = sup && self.text.is_superset_of(&refinement.text);
-        }
-        check_style_field!(sup, self, refinement, optional mouse_cursor);
-        check_style_field!(sup, self, refinement, optional opacity);
-        check_style_field!(sup, self, refinement, optional direction);
-        #[cfg(debug_assertions)]
-        check_style_field!(sup, self, refinement, optional debug);
-        sup
-    }
+            fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
+                let mut sup = true;
+                $(
+                    $(#[$attr])*
+                    check_style_field!($target, sup, self, refinement, $kind $field);
+                )*
+                sup
+            }
 
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = StyleRefinement::default();
-        if self.display != refinement.display {
-            out.display = self.display.clone();
+            fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
+                let mut out = $refinement::default();
+                $(
+                    $(#[$attr])*
+                    subtract_style_field!($target, out, self, refinement, $kind $field);
+                )*
+                out
+            }
         }
-        if self.visibility != refinement.visibility {
-            out.visibility = self.visibility.clone();
-        }
-        out.overflow = self.overflow.subtract(&refinement.overflow);
-        if self.scrollbar_width != refinement.scrollbar_width {
-            out.scrollbar_width = self.scrollbar_width.clone();
-        }
-        if self.allow_concurrent_scroll != refinement.allow_concurrent_scroll {
-            out.allow_concurrent_scroll = self.allow_concurrent_scroll.clone();
-        }
-        if self.restrict_scroll_to_axis != refinement.restrict_scroll_to_axis {
-            out.restrict_scroll_to_axis = self.restrict_scroll_to_axis.clone();
-        }
-        if self.position != refinement.position {
-            out.position = self.position.clone();
-        }
-        out.inset = self.inset.subtract(&refinement.inset);
-        out.size = self.size.subtract(&refinement.size);
-        out.min_size = self.min_size.subtract(&refinement.min_size);
-        out.max_size = self.max_size.subtract(&refinement.max_size);
-        if self.aspect_ratio != refinement.aspect_ratio {
-            out.aspect_ratio = self.aspect_ratio.clone();
-        }
-        out.margin = self.margin.subtract(&refinement.margin);
-        out.padding = self.padding.subtract(&refinement.padding);
-        out.border_widths = self.border_widths.subtract(&refinement.border_widths);
-        if self.align_items != refinement.align_items {
-            out.align_items = self.align_items.clone();
-        }
-        if self.align_self != refinement.align_self {
-            out.align_self = self.align_self.clone();
-        }
-        if self.align_content != refinement.align_content {
-            out.align_content = self.align_content.clone();
-        }
-        if self.justify_content != refinement.justify_content {
-            out.justify_content = self.justify_content.clone();
-        }
-        out.gap = self.gap.subtract(&refinement.gap);
-        if self.flex_direction != refinement.flex_direction {
-            out.flex_direction = self.flex_direction.clone();
-        }
-        if self.flex_wrap != refinement.flex_wrap {
-            out.flex_wrap = self.flex_wrap.clone();
-        }
-        if self.flex_basis != refinement.flex_basis {
-            out.flex_basis = self.flex_basis.clone();
-        }
-        if self.flex_grow != refinement.flex_grow {
-            out.flex_grow = self.flex_grow.clone();
-        }
-        if self.flex_shrink != refinement.flex_shrink {
-            out.flex_shrink = self.flex_shrink.clone();
-        }
-        if self.background != refinement.background {
-            out.background = self.background.clone();
-        }
-        if self.border_color != refinement.border_color {
-            out.border_color = self.border_color.clone();
-        }
-        if self.border_style != refinement.border_style {
-            out.border_style = self.border_style.clone();
-        }
-        out.corner_radii = self.corner_radii.subtract(&refinement.corner_radii);
-        if self.box_shadow != refinement.box_shadow {
-            out.box_shadow = self.box_shadow.clone();
-        }
-        out.text = self.text.subtract(&refinement.text);
-        if self.mouse_cursor != refinement.mouse_cursor {
-            out.mouse_cursor = self.mouse_cursor.clone();
-        }
-        if self.opacity != refinement.opacity {
-            out.opacity = self.opacity.clone();
-        }
-        if self.direction != refinement.direction {
-            out.direction = self.direction;
-        }
-        #[cfg(debug_assertions)]
-        if self.debug != refinement.debug {
-            out.debug = self.debug.clone();
-        }
-        out
-    }
+    };
 }
+
+impl_style_refineable!(Style, StyleRefinement {
+    required display,
+    required visibility,
+    nested overflow,
+    required scrollbar_width,
+    required allow_concurrent_scroll,
+    required restrict_scroll_to_axis,
+    required position,
+    nested inset,
+    nested size,
+    nested min_size,
+    nested max_size,
+    optional aspect_ratio,
+    nested margin,
+    nested padding,
+    nested border_widths,
+    optional align_items,
+    optional align_self,
+    optional align_content,
+    optional justify_content,
+    nested gap,
+    required flex_direction,
+    required flex_wrap,
+    required flex_basis,
+    required flex_grow,
+    required flex_shrink,
+    optional background,
+    optional border_color,
+    required border_style,
+    nested corner_radii,
+    required box_shadow,
+    nested text,
+    optional mouse_cursor,
+    optional opacity,
+    required_copy direction,
+    #[cfg(debug_assertions)]
+    required debug,
+});
 
 impl Styled for StyleRefinement {
     fn style(&mut self) -> &mut StyleRefinement {
@@ -1194,435 +852,23 @@ impl crate::refineable::IsEmpty for TextStyleRefinement {
     }
 }
 
-impl crate::refineable::Refineable for TextStyle {
-    type Refinement = TextStyleRefinement;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.color {
-            self.color = val.clone();
-        }
-        if let Some(ref val) = refinement.font_family {
-            self.font_family = val.clone();
-        }
-        if let Some(ref val) = refinement.font_features {
-            self.font_features = val.clone();
-        }
-        if let Some(ref val) = refinement.font_fallbacks {
-            self.font_fallbacks = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.font_size {
-            self.font_size = val.clone();
-        }
-        if let Some(ref val) = refinement.line_height {
-            self.line_height = val.clone();
-        }
-        if let Some(ref val) = refinement.font_weight {
-            self.font_weight = val.clone();
-        }
-        if let Some(ref val) = refinement.font_style {
-            self.font_style = val.clone();
-        }
-        if let Some(ref val) = refinement.background_color {
-            self.background_color = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.underline {
-            self.underline = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.strikethrough {
-            self.strikethrough = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.white_space {
-            self.white_space = val.clone();
-        }
-        if let Some(ref val) = refinement.text_overflow {
-            self.text_overflow = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.text_align {
-            self.text_align = val.clone();
-        }
-        if let Some(ref val) = refinement.line_clamp {
-            self.line_clamp = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup && refinement.color.as_ref().is_none_or(|v| &self.color == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_family
-                    .as_ref()
-                    .is_none_or(|v| &self.font_family == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_features
-                    .as_ref()
-                    .is_none_or(|v| &self.font_features == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_fallbacks
-                    .as_ref()
-                    .is_none_or(|v| self.font_fallbacks.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_size
-                    .as_ref()
-                    .is_none_or(|v| &self.font_size == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .line_height
-                    .as_ref()
-                    .is_none_or(|v| &self.line_height == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_weight
-                    .as_ref()
-                    .is_none_or(|v| &self.font_weight == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_style
-                    .as_ref()
-                    .is_none_or(|v| &self.font_style == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .background_color
-                    .as_ref()
-                    .is_none_or(|v| self.background_color.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .underline
-                    .as_ref()
-                    .is_none_or(|v| self.underline.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .strikethrough
-                    .as_ref()
-                    .is_none_or(|v| self.strikethrough.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .white_space
-                    .as_ref()
-                    .is_none_or(|v| &self.white_space == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .text_overflow
-                    .as_ref()
-                    .is_none_or(|v| self.text_overflow.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .text_align
-                    .as_ref()
-                    .is_none_or(|v| &self.text_align == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .line_clamp
-                    .as_ref()
-                    .is_none_or(|v| self.line_clamp.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = TextStyleRefinement::default();
-        if refinement.color.as_ref() != Some(&self.color) {
-            out.color = Some(self.color.clone());
-        }
-        if refinement.font_family.as_ref() != Some(&self.font_family) {
-            out.font_family = Some(self.font_family.clone());
-        }
-        if refinement.font_features.as_ref() != Some(&self.font_features) {
-            out.font_features = Some(self.font_features.clone());
-        }
-        if self.font_fallbacks != refinement.font_fallbacks {
-            out.font_fallbacks = self.font_fallbacks.clone();
-        }
-        if refinement.font_size.as_ref() != Some(&self.font_size) {
-            out.font_size = Some(self.font_size.clone());
-        }
-        if refinement.line_height.as_ref() != Some(&self.line_height) {
-            out.line_height = Some(self.line_height.clone());
-        }
-        if refinement.font_weight.as_ref() != Some(&self.font_weight) {
-            out.font_weight = Some(self.font_weight.clone());
-        }
-        if refinement.font_style.as_ref() != Some(&self.font_style) {
-            out.font_style = Some(self.font_style.clone());
-        }
-        if self.background_color != refinement.background_color {
-            out.background_color = self.background_color.clone();
-        }
-        if self.underline != refinement.underline {
-            out.underline = self.underline.clone();
-        }
-        if self.strikethrough != refinement.strikethrough {
-            out.strikethrough = self.strikethrough.clone();
-        }
-        if refinement.white_space.as_ref() != Some(&self.white_space) {
-            out.white_space = Some(self.white_space.clone());
-        }
-        if self.text_overflow != refinement.text_overflow {
-            out.text_overflow = self.text_overflow.clone();
-        }
-        if refinement.text_align.as_ref() != Some(&self.text_align) {
-            out.text_align = Some(self.text_align.clone());
-        }
-        if self.line_clamp != refinement.line_clamp {
-            out.line_clamp = self.line_clamp.clone();
-        }
-        out
-    }
-}
-
-impl crate::refineable::Refineable for TextStyleRefinement {
-    type Refinement = TextStyleRefinement;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.color {
-            self.color = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.font_family {
-            self.font_family = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.font_features {
-            self.font_features = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.font_fallbacks {
-            self.font_fallbacks = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.font_size {
-            self.font_size = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.line_height {
-            self.line_height = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.font_weight {
-            self.font_weight = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.font_style {
-            self.font_style = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.background_color {
-            self.background_color = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.underline {
-            self.underline = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.strikethrough {
-            self.strikethrough = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.white_space {
-            self.white_space = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.text_overflow {
-            self.text_overflow = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.text_align {
-            self.text_align = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.line_clamp {
-            self.line_clamp = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .color
-                    .as_ref()
-                    .is_none_or(|v| self.color.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_family
-                    .as_ref()
-                    .is_none_or(|v| self.font_family.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_features
-                    .as_ref()
-                    .is_none_or(|v| self.font_features.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_fallbacks
-                    .as_ref()
-                    .is_none_or(|v| self.font_fallbacks.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_size
-                    .as_ref()
-                    .is_none_or(|v| self.font_size.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .line_height
-                    .as_ref()
-                    .is_none_or(|v| self.line_height.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_weight
-                    .as_ref()
-                    .is_none_or(|v| self.font_weight.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .font_style
-                    .as_ref()
-                    .is_none_or(|v| self.font_style.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .background_color
-                    .as_ref()
-                    .is_none_or(|v| self.background_color.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .underline
-                    .as_ref()
-                    .is_none_or(|v| self.underline.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .strikethrough
-                    .as_ref()
-                    .is_none_or(|v| self.strikethrough.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .white_space
-                    .as_ref()
-                    .is_none_or(|v| self.white_space.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .text_overflow
-                    .as_ref()
-                    .is_none_or(|v| self.text_overflow.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .text_align
-                    .as_ref()
-                    .is_none_or(|v| self.text_align.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .line_clamp
-                    .as_ref()
-                    .is_none_or(|v| self.line_clamp.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = TextStyleRefinement::default();
-        if self.color != refinement.color {
-            out.color = self.color.clone();
-        }
-        if self.font_family != refinement.font_family {
-            out.font_family = self.font_family.clone();
-        }
-        if self.font_features != refinement.font_features {
-            out.font_features = self.font_features.clone();
-        }
-        if self.font_fallbacks != refinement.font_fallbacks {
-            out.font_fallbacks = self.font_fallbacks.clone();
-        }
-        if self.font_size != refinement.font_size {
-            out.font_size = self.font_size.clone();
-        }
-        if self.line_height != refinement.line_height {
-            out.line_height = self.line_height.clone();
-        }
-        if self.font_weight != refinement.font_weight {
-            out.font_weight = self.font_weight.clone();
-        }
-        if self.font_style != refinement.font_style {
-            out.font_style = self.font_style.clone();
-        }
-        if self.background_color != refinement.background_color {
-            out.background_color = self.background_color.clone();
-        }
-        if self.underline != refinement.underline {
-            out.underline = self.underline.clone();
-        }
-        if self.strikethrough != refinement.strikethrough {
-            out.strikethrough = self.strikethrough.clone();
-        }
-        if self.white_space != refinement.white_space {
-            out.white_space = self.white_space.clone();
-        }
-        if self.text_overflow != refinement.text_overflow {
-            out.text_overflow = self.text_overflow.clone();
-        }
-        if self.text_align != refinement.text_align {
-            out.text_align = self.text_align.clone();
-        }
-        if self.line_clamp != refinement.line_clamp {
-            out.line_clamp = self.line_clamp.clone();
-        }
-        out
-    }
-}
+impl_style_refineable!(TextStyle, TextStyleRefinement {
+    required color,
+    required font_family,
+    required font_features,
+    optional font_fallbacks,
+    required font_size,
+    required line_height,
+    required font_weight,
+    required font_style,
+    optional background_color,
+    optional underline,
+    optional strikethrough,
+    required white_space,
+    optional text_overflow,
+    required text_align,
+    optional line_clamp,
+});
 
 impl Default for TextStyle {
     fn default() -> Self {
@@ -1978,123 +1224,11 @@ impl crate::refineable::IsEmpty for UnderlineStyleRefinement {
     }
 }
 
-impl crate::refineable::Refineable for UnderlineStyle {
-    type Refinement = UnderlineStyleRefinement;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.thickness {
-            self.thickness = val.clone();
-        }
-        if let Some(ref val) = refinement.color {
-            self.color = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.wavy {
-            self.wavy = val.clone();
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .thickness
-                    .as_ref()
-                    .is_none_or(|v| &self.thickness == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .color
-                    .as_ref()
-                    .is_none_or(|v| self.color.as_ref() == Some(v));
-        }
-        {
-            sup = sup && refinement.wavy.as_ref().is_none_or(|v| &self.wavy == v);
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = UnderlineStyleRefinement::default();
-        if refinement.thickness.as_ref() != Some(&self.thickness) {
-            out.thickness = Some(self.thickness.clone());
-        }
-        if self.color != refinement.color {
-            out.color = self.color.clone();
-        }
-        if refinement.wavy.as_ref() != Some(&self.wavy) {
-            out.wavy = Some(self.wavy.clone());
-        }
-        out
-    }
-}
-
-impl crate::refineable::Refineable for UnderlineStyleRefinement {
-    type Refinement = UnderlineStyleRefinement;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.thickness {
-            self.thickness = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.color {
-            self.color = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.wavy {
-            self.wavy = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .thickness
-                    .as_ref()
-                    .is_none_or(|v| self.thickness.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .color
-                    .as_ref()
-                    .is_none_or(|v| self.color.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .wavy
-                    .as_ref()
-                    .is_none_or(|v| self.wavy.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = UnderlineStyleRefinement::default();
-        if self.thickness != refinement.thickness {
-            out.thickness = self.thickness.clone();
-        }
-        if self.color != refinement.color {
-            out.color = self.color.clone();
-        }
-        if self.wavy != refinement.wavy {
-            out.wavy = self.wavy.clone();
-        }
-        out
-    }
-}
+impl_style_refineable!(UnderlineStyle, UnderlineStyleRefinement {
+    required thickness,
+    optional color,
+    required wavy,
+});
 
 /// The properties that can be applied to a strikethrough.
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2124,101 +1258,10 @@ impl crate::refineable::IsEmpty for StrikethroughStyleRefinement {
     }
 }
 
-impl crate::refineable::Refineable for StrikethroughStyle {
-    type Refinement = StrikethroughStyleRefinement;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.thickness {
-            self.thickness = val.clone();
-        }
-        if let Some(ref val) = refinement.color {
-            self.color = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .thickness
-                    .as_ref()
-                    .is_none_or(|v| &self.thickness == v);
-        }
-        {
-            sup = sup
-                && refinement
-                    .color
-                    .as_ref()
-                    .is_none_or(|v| self.color.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = StrikethroughStyleRefinement::default();
-        if refinement.thickness.as_ref() != Some(&self.thickness) {
-            out.thickness = Some(self.thickness.clone());
-        }
-        if self.color != refinement.color {
-            out.color = self.color.clone();
-        }
-        out
-    }
-}
-
-impl crate::refineable::Refineable for StrikethroughStyleRefinement {
-    type Refinement = StrikethroughStyleRefinement;
-
-    fn refine(&mut self, refinement: &Self::Refinement) {
-        if let Some(ref val) = refinement.thickness {
-            self.thickness = Some(val.clone());
-        }
-        if let Some(ref val) = refinement.color {
-            self.color = Some(val.clone());
-        }
-    }
-
-    fn refined(mut self, refinement: Self::Refinement) -> Self {
-        self.refine(&refinement);
-        self
-    }
-
-    fn is_superset_of(&self, refinement: &Self::Refinement) -> bool {
-        let mut sup = true;
-        {
-            sup = sup
-                && refinement
-                    .thickness
-                    .as_ref()
-                    .is_none_or(|v| self.thickness.as_ref() == Some(v));
-        }
-        {
-            sup = sup
-                && refinement
-                    .color
-                    .as_ref()
-                    .is_none_or(|v| self.color.as_ref() == Some(v));
-        }
-        sup
-    }
-
-    fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement {
-        let mut out = StrikethroughStyleRefinement::default();
-        if self.thickness != refinement.thickness {
-            out.thickness = self.thickness.clone();
-        }
-        if self.color != refinement.color {
-            out.color = self.color.clone();
-        }
-        out
-    }
-}
+impl_style_refineable!(StrikethroughStyle, StrikethroughStyleRefinement {
+    required thickness,
+    optional color,
+});
 
 /// The kinds of fill that can be applied to a shape.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2737,6 +1780,308 @@ mod tests {
             };
             assert_eq!(style.is_superset_of(&requested), expected, "{requested:?}");
             assert_eq!(stored.is_superset_of(&requested), expected, "{requested:?}");
+        }
+    }
+
+    #[test]
+    fn style_refine_and_subtract_required_optional_and_nested_fields() {
+        let stored = StyleRefinement {
+            display: Some(Display::Flex),
+            opacity: Some(0.5),
+            overflow: PointRefinement {
+                x: Some(Overflow::Scroll),
+                y: Some(Overflow::Hidden),
+            },
+            direction: Some(LayoutDirection::Rtl),
+            ..StyleRefinement::default()
+        };
+        let style = Style::default().refined(stored.clone());
+
+        for (display, opacity, overflow_x, direction) in [
+            (None, None, None, None),
+            (
+                stored.display,
+                stored.opacity,
+                stored.overflow.x,
+                stored.direction,
+            ),
+            (Some(Display::Block), None, Some(Overflow::Visible), None),
+            (None, Some(0.75), None, Some(LayoutDirection::Ltr)),
+        ] {
+            let patch = StyleRefinement {
+                display,
+                opacity,
+                overflow: PointRefinement {
+                    x: overflow_x,
+                    y: None,
+                },
+                direction,
+                ..StyleRefinement::default()
+            };
+            let expected = StyleRefinement {
+                display: display.or(stored.display),
+                opacity: opacity.or(stored.opacity),
+                overflow: PointRefinement {
+                    x: overflow_x.or(stored.overflow.x),
+                    y: stored.overflow.y,
+                },
+                direction: direction.or(stored.direction),
+                ..StyleRefinement::default()
+            };
+
+            let mut concrete = style.clone();
+            concrete.refine(&patch);
+            assert_eq!(Some(concrete.display), expected.display);
+            assert_eq!(concrete.opacity, expected.opacity);
+            assert_eq!(Some(concrete.overflow.x), expected.overflow.x);
+            assert_eq!(Some(concrete.overflow.y), expected.overflow.y);
+            assert_eq!(Some(concrete.direction), expected.direction);
+
+            let mut partial = stored.clone();
+            partial.refine(&patch);
+            assert_eq!(partial, expected);
+
+            let difference = StyleRefinement {
+                display: (display != stored.display).then_some(Display::Flex),
+                opacity: (opacity != stored.opacity).then_some(0.5),
+                overflow: PointRefinement {
+                    x: (overflow_x != stored.overflow.x).then_some(Overflow::Scroll),
+                    y: Some(Overflow::Hidden),
+                },
+                direction: (direction != stored.direction).then_some(LayoutDirection::Rtl),
+                ..StyleRefinement::default()
+            };
+            assert_eq!(stored.subtract(&patch), difference);
+            let concrete_difference = style.subtract(&patch);
+            assert_eq!(concrete_difference.display, difference.display);
+            assert_eq!(concrete_difference.opacity, difference.opacity);
+            assert_eq!(concrete_difference.overflow.x, difference.overflow.x);
+            assert_eq!(concrete_difference.overflow.y, difference.overflow.y);
+            assert_eq!(concrete_difference.direction, difference.direction);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn style_refine_and_subtract_debug_field() {
+        let stored = StyleRefinement {
+            debug: Some(true),
+            ..StyleRefinement::default()
+        };
+        let style = Style::default().refined(stored.clone());
+
+        for (debug, merged, difference) in [
+            (None, true, Some(true)),
+            (Some(true), true, None),
+            (Some(false), false, Some(true)),
+        ] {
+            let patch = StyleRefinement {
+                debug,
+                ..StyleRefinement::default()
+            };
+            assert_eq!(style.clone().refined(patch.clone()).debug, merged);
+            assert_eq!(stored.clone().refined(patch.clone()).debug, Some(merged));
+            assert_eq!(style.subtract(&patch).debug, difference);
+            assert_eq!(stored.subtract(&patch).debug, difference);
+        }
+    }
+
+    #[test]
+    fn text_style_refine_superset_and_subtract() {
+        let stored = TextStyleRefinement {
+            font_family: Some("First".into()),
+            text_overflow: Some(TextOverflow::Truncate("...".into())),
+            underline: Some(UnderlineStyle::default()),
+            ..TextStyleRefinement::default()
+        };
+        let style = TextStyle::default().refined(stored.clone());
+        let other_underline = UnderlineStyle {
+            thickness: px(2.),
+            wavy: true,
+            ..UnderlineStyle::default()
+        };
+        for (font_family, text_overflow, underline, superset) in [
+            (None, None, None, true),
+            (
+                stored.font_family.clone(),
+                stored.text_overflow.clone(),
+                stored.underline,
+                true,
+            ),
+            (Some("Second".into()), None, None, false),
+            (
+                None,
+                Some(TextOverflow::TruncateStart("...".into())),
+                None,
+                false,
+            ),
+            (None, None, Some(other_underline), false),
+        ] {
+            let patch = TextStyleRefinement {
+                font_family,
+                text_overflow,
+                underline,
+                ..TextStyleRefinement::default()
+            };
+            let expected = TextStyleRefinement {
+                font_family: patch
+                    .font_family
+                    .clone()
+                    .or_else(|| stored.font_family.clone()),
+                text_overflow: patch
+                    .text_overflow
+                    .clone()
+                    .or_else(|| stored.text_overflow.clone()),
+                underline: patch.underline.or(stored.underline),
+                ..TextStyleRefinement::default()
+            };
+            let concrete = style.clone().refined(patch.clone());
+            assert_eq!(Some(concrete.font_family), expected.font_family);
+            assert_eq!(concrete.text_overflow, expected.text_overflow);
+            assert_eq!(concrete.underline, expected.underline);
+            assert_eq!(stored.clone().refined(patch.clone()), expected);
+            assert_eq!(style.is_superset_of(&patch), superset);
+            assert_eq!(stored.is_superset_of(&patch), superset);
+
+            let difference = TextStyleRefinement {
+                font_family: stored
+                    .font_family
+                    .clone()
+                    .filter(|v| patch.font_family.as_ref() != Some(v)),
+                text_overflow: stored
+                    .text_overflow
+                    .clone()
+                    .filter(|v| patch.text_overflow.as_ref() != Some(v)),
+                underline: stored
+                    .underline
+                    .filter(|v| patch.underline.as_ref() != Some(v)),
+                ..TextStyleRefinement::default()
+            };
+            assert_eq!(stored.subtract(&patch), difference);
+            let concrete_difference = style.subtract(&patch);
+            assert_eq!(concrete_difference.font_family, difference.font_family);
+            assert_eq!(concrete_difference.text_overflow, difference.text_overflow);
+            assert_eq!(concrete_difference.underline, difference.underline);
+        }
+
+        let requested = TextStyleRefinement {
+            line_clamp: Some(2),
+            ..TextStyleRefinement::default()
+        };
+        assert!(!style.is_superset_of(&requested));
+        assert!(!stored.is_superset_of(&requested));
+        assert_eq!(style.subtract(&requested).line_clamp, None);
+        assert_eq!(stored.subtract(&requested).line_clamp, None);
+    }
+
+    #[test]
+    fn decoration_styles_refine_superset_and_subtract() {
+        let underline = UnderlineStyle {
+            thickness: px(1.),
+            color: Some(black()),
+            wavy: false,
+        };
+        let strikethrough = StrikethroughStyle {
+            thickness: underline.thickness,
+            color: underline.color,
+        };
+        let stored_underline = UnderlineStyleRefinement {
+            thickness: Some(underline.thickness),
+            color: underline.color,
+            wavy: Some(underline.wavy),
+        };
+        let stored_strikethrough = StrikethroughStyleRefinement {
+            thickness: stored_underline.thickness,
+            color: stored_underline.color,
+        };
+        for (thickness, color, wavy, underline_superset, strikethrough_superset) in [
+            (None, None, None, true, true),
+            (Some(px(1.)), Some(black()), Some(false), true, true),
+            (Some(px(2.)), None, None, false, false),
+            (None, Some(crate::white()), None, false, false),
+            (None, None, Some(true), false, true),
+        ] {
+            let underline_patch = UnderlineStyleRefinement {
+                thickness,
+                color,
+                wavy,
+            };
+            let strikethrough_patch = StrikethroughStyleRefinement { thickness, color };
+
+            let expected = UnderlineStyle {
+                thickness: thickness.unwrap_or(underline.thickness),
+                color: color.or(underline.color),
+                wavy: wavy.unwrap_or(underline.wavy),
+            };
+            let expected_strikethrough = StrikethroughStyle {
+                thickness: expected.thickness,
+                color: expected.color,
+            };
+            assert_eq!(underline.refined(underline_patch.clone()), expected);
+            assert_eq!(
+                strikethrough.refined(strikethrough_patch.clone()),
+                expected_strikethrough
+            );
+            let partial_underline = stored_underline.clone().refined(underline_patch.clone());
+            let partial_strikethrough = stored_strikethrough
+                .clone()
+                .refined(strikethrough_patch.clone());
+            assert_eq!(
+                (
+                    partial_underline.thickness,
+                    partial_underline.color,
+                    partial_underline.wavy
+                ),
+                (
+                    Some(expected.thickness),
+                    expected.color,
+                    Some(expected.wavy)
+                )
+            );
+            assert_eq!(
+                (partial_strikethrough.thickness, partial_strikethrough.color),
+                (Some(expected.thickness), expected.color)
+            );
+
+            assert_eq!(
+                underline.is_superset_of(&underline_patch),
+                underline_superset
+            );
+            assert_eq!(
+                stored_underline.is_superset_of(&underline_patch),
+                underline_superset
+            );
+            assert_eq!(
+                strikethrough.is_superset_of(&strikethrough_patch),
+                strikethrough_superset
+            );
+            assert_eq!(
+                stored_strikethrough.is_superset_of(&strikethrough_patch),
+                strikethrough_superset
+            );
+
+            let expected_thickness =
+                (thickness != Some(underline.thickness)).then_some(underline.thickness);
+            let expected_color = (color != underline.color).then_some(black());
+            let expected_wavy = (wavy != Some(underline.wavy)).then_some(underline.wavy);
+            for diff in [
+                underline.subtract(&underline_patch),
+                stored_underline.subtract(&underline_patch),
+            ] {
+                assert_eq!(
+                    (diff.thickness, diff.color, diff.wavy),
+                    (expected_thickness, expected_color, expected_wavy)
+                );
+            }
+            for diff in [
+                strikethrough.subtract(&strikethrough_patch),
+                stored_strikethrough.subtract(&strikethrough_patch),
+            ] {
+                assert_eq!(
+                    (diff.thickness, diff.color),
+                    (expected_thickness, expected_color)
+                );
+            }
         }
     }
 }
