@@ -1,19 +1,19 @@
-//! Assetpack SQLite object storage backend compatible with `v0.27.5`.
+//! Assetpack SQLite object storage backend.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use assetpack_core::{
   Codec, FileHint, FileReadLimits, FileReader, FileTransformConfig, Hash32, ObjectKind, ObjectSource, Pipeline,
-  PipelineConfig, TransformDecoder, TransformDecoderRegistry, TransformSelector, VerifiedObject, build_recipe,
-  parse_recipe_checked,
+  PipelineConfig, RECIPE_VERSION_V1, RECIPE_VERSION_V2, RECIPE_VERSION_V3, RecipeData, TransformDecoderRegistry,
+  TransformSelector, VerifiedObject, build_recipe, parse_recipe,
 };
 use chrono::{DateTime, Utc};
-use sqlx::QueryBuilder;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{Executor, QueryBuilder, SqliteConnection};
 use tokio::sync::{OnceCell, Semaphore};
 
 use crate::storage::{
@@ -28,7 +28,6 @@ mod tests;
 const MAX_BLOB_SIZE: i64 = i32::MAX as i64;
 const MAX_RECIPE_BYTES: i64 = 32 * 1024 * 1024;
 const OBJECT_INSERT_BATCH: usize = 140;
-const DECODE_BUDGET_MIN_ORIG_BYTES: u64 = 32 * 1024 * 1024;
 const DECODE_MAX_TOTAL_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 const FAST_TRANSFORM_MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
 const _: () = assert!(DECODE_MAX_TOTAL_OUTPUT_BYTES >= FAST_TRANSFORM_MAX_INPUT_BYTES);
@@ -40,12 +39,14 @@ static ASSETPACK_TRANSFORM_SEM: Semaphore = Semaphore::const_new(2);
 const INIT_SQL: &str = "\
 CREATE TABLE IF NOT EXISTS objects (hash BLOB PRIMARY KEY, kind INTEGER NOT NULL, size INTEGER NOT NULL, stored_size INTEGER NOT NULL, codec TEXT NOT NULL, content BLOB NOT NULL, created_at INTEGER NOT NULL);\
 CREATE TABLE IF NOT EXISTS file_recipe_cache (file_hash BLOB PRIMARY KEY, recipe_hash BLOB NOT NULL, updated_at INTEGER NOT NULL);\
-CREATE TABLE IF NOT EXISTS merkle_leaves (hash BLOB PRIMARY KEY, pos INTEGER NOT NULL);\
-CREATE UNIQUE INDEX IF NOT EXISTS idx_merkle_leaves_pos ON merkle_leaves(pos);\
-CREATE TABLE IF NOT EXISTS merkle_nodes (level INTEGER NOT NULL, pos INTEGER NOT NULL, hash BLOB NOT NULL, PRIMARY KEY(level, pos));\
-CREATE TABLE IF NOT EXISTS merkle_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);\
-CREATE TABLE IF NOT EXISTS storage_assetpack_blobs (scope TEXT NOT NULL, key TEXT NOT NULL, recipe_hash TEXT NOT NULL, content_type TEXT NOT NULL, content_length INTEGER NOT NULL, checksum_crc32 TEXT, last_modified_ms INTEGER NOT NULL, PRIMARY KEY (scope, key));\
-CREATE INDEX IF NOT EXISTS storage_assetpack_blobs_scope_prefix_idx ON storage_assetpack_blobs (scope, key);";
+CREATE INDEX IF NOT EXISTS file_recipe_cache_recipe_hash_idx ON file_recipe_cache (recipe_hash);\
+CREATE TABLE IF NOT EXISTS storage_assetpack_recipe_chunks (chunk_hash BLOB NOT NULL, recipe_hash BLOB NOT NULL, PRIMARY KEY (chunk_hash, recipe_hash)) WITHOUT ROWID;\
+CREATE INDEX IF NOT EXISTS storage_assetpack_recipe_chunks_recipe_idx ON storage_assetpack_recipe_chunks (recipe_hash);";
+
+const CREATE_MANIFEST_SQL: &str = "\
+CREATE TABLE IF NOT EXISTS storage_assetpack_blobs (scope TEXT NOT NULL, key TEXT NOT NULL, \
+recipe_hash BLOB NOT NULL CHECK (typeof(recipe_hash) = 'blob' AND length(recipe_hash) = 32), \
+content_type TEXT NOT NULL, content_length INTEGER NOT NULL, checksum_crc32 TEXT, last_modified_ms INTEGER NOT NULL, PRIMARY KEY (scope, key));";
 
 const UPSERT_MANIFEST_SQL: &str = "\
 INSERT INTO storage_assetpack_blobs (scope, key, recipe_hash, content_type, content_length, checksum_crc32, last_modified_ms) \
@@ -93,7 +94,7 @@ fn build_selector(bucket_dir: &Path) -> Arc<TransformSelector> {
 }
 
 async fn fetch_bounded_obj_row(
-  pool: &SqlitePool,
+  conn: &mut SqliteConnection,
   hash: Hash32,
   expected_kind: ObjectKind,
   (min_size, max_size, max_stored): (i64, i64, i64),
@@ -110,7 +111,7 @@ async fn fetch_bounded_obj_row(
   .bind(min_size)
   .bind(max_size)
   .bind(max_stored)
-  .fetch_optional(pool)
+  .fetch_optional(conn)
   .await
   .map_err(ap_err)?
   .ok_or_else(|| ap_err(format!("missing {label} {hash}")))?;
@@ -157,6 +158,171 @@ fn decode_verified_object(
   Ok(VerifiedObject { hash, kind, bytes })
 }
 
+fn parse_bounded_recipe(bytes: &[u8]) -> Result<RecipeData, StorageError> {
+  let count_offset = match bytes.first().copied() {
+    Some(RECIPE_VERSION_V1 | RECIPE_VERSION_V2) => 9,
+    Some(RECIPE_VERSION_V3) => 45,
+    _ => return Err(ap_err("invalid assetpack recipe version")),
+  };
+  let (count, rest) = bytes
+    .get(count_offset..)
+    .and_then(|bytes| bytes.split_first_chunk::<4>())
+    .ok_or_else(|| ap_err("missing assetpack recipe chunk count"))?;
+  if u32::from_le_bytes(*count) as usize > rest.len() / 36 {
+    return Err(ap_err("invalid assetpack recipe chunk count"));
+  }
+  parse_recipe(bytes).map_err(ap_err)
+}
+
+fn decode_recipe(hash: Hash32, row: &ObjRow) -> Result<(VerifiedObject, RecipeData), StorageError> {
+  let obj = decode_verified_object(hash, ObjectKind::Recipe, row.0 as u64, row)?;
+  let recipe = parse_bounded_recipe(&obj.bytes)?;
+  Ok((obj, recipe))
+}
+
+async fn cached_recipe(
+  conn: &mut SqliteConnection,
+  original_hash: Hash32,
+  original_size: i64,
+) -> Result<Option<Hash32>, StorageError> {
+  let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
+    "SELECT o.hash, o.content FROM file_recipe_cache c JOIN objects o ON o.hash = c.recipe_hash \
+     WHERE c.file_hash = ?1 AND o.kind = ?2 AND o.codec = 'raw' AND length(o.content) <= ?3",
+  )
+  .bind(original_hash.as_bytes().as_slice())
+  .bind(ObjectKind::Recipe as i64)
+  .bind(MAX_RECIPE_BYTES)
+  .fetch_optional(&mut *conn)
+  .await
+  .map_err(ap_err)?;
+  let Some((hash, content)) = row else { return Ok(None) };
+  let hash = Hash32::from_bytes(&hash).map_err(ap_err)?;
+  if Hash32::sha3_256(&content) != hash {
+    return Ok(None);
+  }
+  let Ok(recipe) = parse_bounded_recipe(&content) else {
+    return Ok(None);
+  };
+  if recipe.original_file_size != original_size as u64 || recipe.original_file_hash != original_hash {
+    return Ok(None);
+  }
+  let chunks: HashSet<_> = recipe.chunks.iter().map(|&(hash, _)| hash).collect();
+  let chunks: Vec<_> = chunks.iter().collect();
+  for batch in chunks.chunks(OBJECT_INSERT_BATCH) {
+    let mut query = QueryBuilder::new("SELECT COUNT(*) FROM objects WHERE kind = ");
+    query.push_bind(ObjectKind::Chunk as i64).push(" AND hash IN (");
+    let mut values = query.separated(", ");
+    for chunk in batch {
+      values.push_bind(chunk.as_bytes().as_slice());
+    }
+    values.push_unseparated(")");
+    let found: i64 = query.build_query_scalar().fetch_one(&mut *conn).await.map_err(ap_err)?;
+    if found != batch.len() as i64 {
+      return Ok(None);
+    }
+  }
+  index_recipe_chunks(conn, hash.as_bytes(), &recipe.chunks).await?;
+  Ok(Some(hash))
+}
+
+async fn index_recipe_chunks(
+  conn: &mut SqliteConnection,
+  recipe_hash: &[u8],
+  chunks: &[(Hash32, u32)],
+) -> Result<(), StorageError> {
+  for batch in chunks.chunks(OBJECT_INSERT_BATCH) {
+    let mut query =
+      QueryBuilder::new("INSERT OR IGNORE INTO storage_assetpack_recipe_chunks (chunk_hash, recipe_hash) ");
+    query.push_values(batch, |mut row, (hash, _)| {
+      row.push_bind(hash.as_bytes().as_slice()).push_bind(recipe_hash);
+    });
+    query.build().execute(&mut *conn).await.map_err(ap_err)?;
+  }
+  Ok(())
+}
+
+async fn read_recipe_chunks(
+  conn: &mut SqliteConnection,
+  recipe_hash: &[u8],
+) -> Result<Vec<(Hash32, u32)>, StorageError> {
+  let hash = Hash32::from_bytes(recipe_hash).map_err(ap_err)?;
+  let row = fetch_bounded_obj_row(
+    conn,
+    hash,
+    ObjectKind::Recipe,
+    (0, MAX_RECIPE_BYTES, MAX_RECIPE_BYTES),
+    "recipe",
+  )
+  .await?;
+  tokio::task::spawn_blocking(move || decode_recipe(hash, &row).map(|(_, recipe)| recipe.chunks))
+    .await
+    .map_err(ap_err)?
+}
+
+async fn backfill_recipe_chunks(conn: &mut SqliteConnection) -> Result<bool, StorageError> {
+  let missing: Vec<Vec<u8>> = sqlx::query_scalar(
+    "SELECT DISTINCT m.recipe_hash FROM storage_assetpack_blobs m WHERE NOT EXISTS (\
+       SELECT 1 FROM storage_assetpack_recipe_chunks rc WHERE rc.recipe_hash = m.recipe_hash)",
+  )
+  .fetch_all(&mut *conn)
+  .await
+  .map_err(ap_err)?;
+  let mut complete = true;
+  for recipe_hash in missing {
+    if let Ok(chunks) = read_recipe_chunks(conn, &recipe_hash).await {
+      index_recipe_chunks(conn, &recipe_hash, &chunks).await?;
+    } else {
+      complete = false;
+    }
+  }
+  Ok(complete)
+}
+
+const CHUNK_HAS_NO_LIVE_RECIPE: &str = "\
+NOT EXISTS (SELECT 1 FROM storage_assetpack_recipe_chunks rc \
+JOIN storage_assetpack_blobs m ON m.recipe_hash = rc.recipe_hash WHERE rc.chunk_hash = objects.hash)";
+
+async fn collect_unreferenced_recipe(conn: &mut SqliteConnection, hash: Vec<u8>) -> Result<(), StorageError> {
+  let still_live: bool =
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM storage_assetpack_blobs WHERE recipe_hash = ?1)")
+      .bind(&hash)
+      .fetch_one(&mut *conn)
+      .await
+      .map_err(ap_err)?;
+  if still_live {
+    return Ok(());
+  }
+
+  let candidates: Vec<Vec<u8>> =
+    sqlx::query_scalar("DELETE FROM storage_assetpack_recipe_chunks WHERE recipe_hash = ?1 RETURNING chunk_hash")
+      .bind(&hash)
+      .fetch_all(&mut *conn)
+      .await
+      .map_err(ap_err)?;
+  sqlx::query("DELETE FROM file_recipe_cache WHERE recipe_hash = ?1")
+    .bind(&hash)
+    .execute(&mut *conn)
+    .await
+    .map_err(ap_err)?;
+  sqlx::query("DELETE FROM objects WHERE hash = ?1 AND kind = ?2")
+    .bind(&hash)
+    .bind(ObjectKind::Recipe as i64)
+    .execute(&mut *conn)
+    .await
+    .map_err(ap_err)?;
+  for batch in candidates.chunks(OBJECT_INSERT_BATCH) {
+    let mut query = QueryBuilder::new("DELETE FROM objects WHERE kind = ");
+    query.push_bind(ObjectKind::Chunk as i64).push(" AND hash IN (");
+    let mut values = query.separated(", ");
+    for chunk in batch {
+      values.push_bind(chunk.as_slice());
+    }
+    query.push(") AND ").push(CHUNK_HAS_NO_LIVE_RECIPE);
+    query.build().execute(&mut *conn).await.map_err(ap_err)?;
+  }
+  Ok(())
+}
+
 struct TakingSource(Mutex<HashMap<Hash32, (usize, VerifiedObject)>>);
 
 impl ObjectSource for TakingSource {
@@ -173,60 +339,58 @@ impl ObjectSource for TakingSource {
   }
 }
 
-fn precomp2_allow_ext() -> &'static HashSet<String> {
-  static ALLOW_EXT: OnceLock<HashSet<String>> = OnceLock::new();
-  ALLOW_EXT.get_or_init(|| {
-    FileTransformConfig::fast()
-      .allow_ext
-      .into_iter()
-      .map(|e| e.to_ascii_lowercase())
-      .collect()
-  })
-}
-
-pub(crate) fn may_run_precomp2_transform(ext: Option<&str>, body: &[u8]) -> bool {
-  if body.len() < 32 * 1024 || body.len() > 32 * 1024 * 1024 {
-    return false;
+async fn open_assetpack_pool(bucket_dir: &Path) -> Result<SqlitePool, StorageError> {
+  std::fs::create_dir_all(bucket_dir).map_err(|source| StorageError::Io {
+    context: "create assetpack bucket dir",
+    source,
+  })?;
+  let opts = SqliteConnectOptions::new()
+    .filename(bucket_dir.join("assetpack.sqlite"))
+    .create_if_missing(true)
+    .page_size(16_384)
+    .journal_mode(SqliteJournalMode::Wal)
+    .synchronous(SqliteSynchronous::Normal)
+    .busy_timeout(Duration::from_secs(5));
+  let pool = SqlitePoolOptions::new()
+    .max_connections(1)
+    .connect_with(opts)
+    .await
+    .map_err(ap_err)?;
+  let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(ap_err)?;
+  let hash_type: Option<String> =
+    sqlx::query_scalar("SELECT type FROM pragma_table_info('storage_assetpack_blobs') WHERE name = 'recipe_hash'")
+      .fetch_optional(&mut *tx)
+      .await
+      .map_err(ap_err)?;
+  if hash_type.as_deref() == Some("TEXT") {
+    sqlx::query("ALTER TABLE storage_assetpack_blobs RENAME TO storage_assetpack_blobs_text")
+      .execute(&mut *tx)
+      .await
+      .map_err(ap_err)?;
   }
-  if ext.is_some_and(|e| precomp2_allow_ext().contains(e)) {
-    return true;
+  tx.execute(INIT_SQL).await.map_err(ap_err)?;
+  sqlx::query(CREATE_MANIFEST_SQL)
+    .execute(&mut *tx)
+    .await
+    .map_err(ap_err)?;
+  if hash_type.as_deref() == Some("TEXT") {
+    tx.execute(
+      "INSERT INTO storage_assetpack_blobs \
+       SELECT scope, key, unhex(recipe_hash), content_type, content_length, checksum_crc32, last_modified_ms \
+       FROM storage_assetpack_blobs_text; DROP TABLE storage_assetpack_blobs_text;",
+    )
+    .await
+    .map_err(ap_err)?;
   }
-  body.starts_with(b"\x89PNG\r\n\x1a\n")
-    || body.starts_with(b"\x1f\x8b")
-    || body.starts_with(b"PK\x03\x04")
-    || body.starts_with(b"%PDF")
-    || body.starts_with(b"UnityFS\0")
-}
-
-struct FloorSizedDecoder(Arc<dyn TransformDecoder>);
-
-impl TransformDecoder for FloorSizedDecoder {
-  fn id(&self) -> u16 {
-    self.0.id()
-  }
-
-  fn version(&self) -> u16 {
-    self.0.version()
-  }
-
-  fn decode(&self, input: &mut dyn std::io::BufRead, output: &mut dyn std::io::Write) -> assetpack_core::Result<()> {
-    self.0.decode(input, output)
-  }
-
-  fn decode_for_size(
-    &self,
-    input: &mut dyn std::io::BufRead,
-    output: &mut dyn std::io::Write,
-    original_file_size: u64,
-  ) -> assetpack_core::Result<()> {
-    // High-compression-ratio PNGs (e.g. 2800x2800 or 5000x5000 gradients) expand well past
-    // 16x compressed file size into raw pixels. Floor `original_file_size` at 32 MiB so the
-    // upstream 16x budget allows up to 512 MiB of decoded pixels while `precomp2`'s per-segment
-    // `segment_data_limit` still bounds forged small-file segments to `orig_len * 32 + 2 MiB`.
-    self
-      .0
-      .decode_for_size(input, output, original_file_size.max(DECODE_BUDGET_MIN_ORIG_BYTES))
-  }
+  sqlx::query(
+    "CREATE INDEX IF NOT EXISTS storage_assetpack_blobs_recipe_hash_idx ON storage_assetpack_blobs (recipe_hash)",
+  )
+  .execute(&mut *tx)
+  .await
+  .map_err(ap_err)?;
+  backfill_recipe_chunks(&mut tx).await?;
+  tx.commit().await.map_err(ap_err)?;
+  Ok(pool)
 }
 
 impl AssetpackBlobStorage {
@@ -239,7 +403,9 @@ impl AssetpackBlobStorage {
   ) -> Result<Option<(Vec<u8>, ObjectMetadata)>, StorageError> {
     normalize_storage_key(key)?;
     let pool = self.open_pool().await?;
-    let Some((hex, meta)) = self.manifest_row(pool, key).await? else {
+    let permit = ASSETPACK_READ_SEM.acquire().await.map_err(ap_err)?;
+    let mut tx = pool.begin().await.map_err(ap_err)?;
+    let Some((hash, meta)) = self.manifest_row(&mut tx, key).await? else {
       return Ok(None);
     };
     if !(0..=MAX_BLOB_SIZE).contains(&meta.content_length) {
@@ -249,15 +415,12 @@ impl AssetpackBlobStorage {
     if let Some(limit) = u64::try_from(meta.content_length).ok().and_then(too_large) {
       return Err(object_too_large(key, limit));
     }
-    let rhash = Hash32::from_hex(&hex).map_err(ap_err)?;
+    let rhash = Hash32::from_bytes(&hash).map_err(ap_err)?;
     let rlim = (0, MAX_RECIPE_BYTES, MAX_RECIPE_BYTES);
-    let rrow = fetch_bounded_obj_row(pool, rhash, ObjectKind::Recipe, rlim, "recipe").await?;
-    let permit = ASSETPACK_READ_SEM.acquire().await.map_err(ap_err)?;
-    let (recipe_obj, recipe) = tokio::task::spawn_blocking(move || {
-      let _permit = permit;
-      let obj = decode_verified_object(rhash, ObjectKind::Recipe, rrow.0 as u64, &rrow)?;
-      let parsed = parse_recipe_checked(&obj.bytes, &rhash).map_err(ap_err)?;
-      Ok::<_, StorageError>((obj, parsed))
+    let rrow = fetch_bounded_obj_row(&mut tx, rhash, ObjectKind::Recipe, rlim, "recipe").await?;
+    let (permit, recipe_obj, recipe) = tokio::task::spawn_blocking(move || {
+      let (obj, recipe) = decode_recipe(rhash, &rrow)?;
+      Ok::<_, StorageError>((permit, obj, recipe))
     })
     .await
     .map_err(ap_err)??;
@@ -291,12 +454,12 @@ impl AssetpackBlobStorage {
       }
       let rem = i64::try_from(max_stream.saturating_sub(total_stored)).unwrap_or(i64::MAX);
       let lim = (i64::from(expected_len), i64::from(expected_len), rem);
-      let crow = fetch_bounded_obj_row(pool, chash, ObjectKind::Chunk, lim, "chunk").await?;
+      let crow = fetch_bounded_obj_row(&mut tx, chash, ObjectKind::Chunk, lim, "chunk").await?;
       total_stored = total_stored.saturating_add(crow.2.len() as u64);
       chunk_rows.insert(chash, (exp_u64, 1, crow));
     }
+    tx.commit().await.map_err(ap_err)?;
     let decoders = Arc::clone(&self.decoders);
-    let permit = ASSETPACK_READ_SEM.acquire().await.map_err(ap_err)?;
     let body = tokio::task::spawn_blocking(move || {
       let _permit = permit;
       #[cfg(test)]
@@ -334,12 +497,7 @@ impl AssetpackBlobStorage {
     let mut decode_tc = FileTransformConfig::default();
     decode_tc.precomp2.max_total_output = DECODE_MAX_TOTAL_OUTPUT_BYTES;
     let decoders = Arc::new(
-      TransformDecoderRegistry::new(
-        assetpack_transform_precomp2::default_decoders(&decode_tc)
-          .into_iter()
-          .map(|d| Arc::new(FloorSizedDecoder(d)) as Arc<dyn TransformDecoder>),
-      )
-      .map_err(ap_err)?,
+      TransformDecoderRegistry::new(assetpack_transform_precomp2::default_decoders(&decode_tc)).map_err(ap_err)?,
     );
     Ok(Self {
       selector: Some(build_selector(&bucket_dir)),
@@ -365,36 +523,23 @@ impl AssetpackBlobStorage {
   async fn open_pool(&self) -> Result<&SqlitePool, StorageError> {
     self
       .pool
-      .get_or_try_init(|| async {
-        std::fs::create_dir_all(&self.bucket_dir).map_err(|source| StorageError::Io {
-          context: "create assetpack bucket dir",
-          source,
-        })?;
-        let opts = SqliteConnectOptions::new()
-          .filename(self.bucket_dir.join("assetpack.sqlite"))
-          .create_if_missing(true)
-          .journal_mode(SqliteJournalMode::Wal)
-          .busy_timeout(Duration::from_secs(5));
-        let pool = SqlitePoolOptions::new()
-          .max_connections(1)
-          .connect_with(opts)
-          .await
-          .map_err(ap_err)?;
-        sqlx::raw_sql(INIT_SQL).execute(&pool).await.map_err(ap_err)?;
-        Ok(pool)
-      })
+      .get_or_try_init(|| open_assetpack_pool(&self.bucket_dir))
       .await
   }
 
-  async fn manifest_row(&self, pool: &SqlitePool, key: &str) -> Result<Option<(String, ObjectMetadata)>, StorageError> {
-    type Row = (String, String, i64, Option<String>, i64);
+  async fn manifest_row(
+    &self,
+    conn: &mut SqliteConnection,
+    key: &str,
+  ) -> Result<Option<(Vec<u8>, ObjectMetadata)>, StorageError> {
+    type Row = (Vec<u8>, String, i64, Option<String>, i64);
     let row: Option<Row> = sqlx::query_as(
       "SELECT recipe_hash, content_type, content_length, checksum_crc32, last_modified_ms \
        FROM storage_assetpack_blobs WHERE scope = ?1 AND key = ?2",
     )
     .bind(&self.scope)
     .bind(key)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
     .map_err(ap_err)?;
     Ok(
@@ -411,6 +556,39 @@ impl AssetpackBlobStorage {
       }),
     )
   }
+
+  async fn write_manifest(
+    &self,
+    conn: &mut SqliteConnection,
+    key: &str,
+    hash: &[u8],
+    meta: &ObjectMetadata,
+  ) -> Result<(), StorageError> {
+    let previous: Option<Vec<u8>> =
+      sqlx::query_scalar("SELECT recipe_hash FROM storage_assetpack_blobs WHERE scope = ?1 AND key = ?2")
+        .bind(&self.scope)
+        .bind(key)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(ap_err)?;
+    sqlx::query(UPSERT_MANIFEST_SQL)
+      .bind(&self.scope)
+      .bind(key)
+      .bind(hash)
+      .bind(&meta.content_type)
+      .bind(meta.content_length)
+      .bind(&meta.checksum_crc32)
+      .bind(meta.last_modified_ms)
+      .execute(&mut *conn)
+      .await
+      .map_err(ap_err)?;
+    if let Some(previous) = previous
+      && previous != hash
+    {
+      collect_unreferenced_recipe(conn, previous).await?;
+    }
+    Ok(())
+  }
 }
 
 #[async_trait::async_trait]
@@ -422,32 +600,55 @@ impl BlobStorageBackend for AssetpackBlobStorage {
       return Err(ap_err("assetpack blob exceeds max size"));
     }
     let pool = self.open_pool().await?;
-    let ext = key
-      .rsplit_once('.')
-      .and_then(|(_, e)| (!e.is_empty()).then(|| e.to_ascii_lowercase()));
-    let selector = self.selector.clone();
-    let transform_permit = if selector.is_some() && may_run_precomp2_transform(ext.as_deref(), &body) {
+    let write_permit = ASSETPACK_WRITE_SEM.acquire().await.map_err(ap_err)?;
+    let (body, orig, crc) = tokio::task::spawn_blocking(move || {
+      let _permit = write_permit;
+      let orig = Hash32::sha3_256(&body);
+      let crc = checksum_crc32_base64(&body);
+      (body, orig, crc)
+    })
+    .await
+    .map_err(ap_err)?;
+    let meta = ObjectMetadata {
+      content_type: if ct.is_empty() { "application/octet-stream" } else { ct }.to_owned(),
+      content_length: len,
+      last_modified_ms: now_ms(),
+      checksum_crc32: Some(crc),
+    };
+    if self.precomp2 {
+      let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(ap_err)?;
+      if let Some(hash) = cached_recipe(&mut tx, orig, len).await? {
+        self.write_manifest(&mut tx, key, hash.as_bytes(), &meta).await?;
+        tx.commit().await.map_err(ap_err)?;
+        return Ok(meta);
+      }
+      tx.rollback().await.map_err(ap_err)?;
+    }
+    let extension = key
+      .rsplit('/')
+      .next()
+      .and_then(|name| name.rsplit_once('.'))
+      .and_then(|(_, ext)| (!ext.is_empty()).then(|| ext.to_ascii_lowercase()));
+    let hint = FileHint {
+      size: body.len() as u64,
+      head: self.selector.as_ref().map(|_| body[..body.len().min(68)].to_vec()),
+      extension,
+    };
+    let selector = self.selector.clone().filter(|selector| selector.quick_check(&hint));
+    let transform_permit = if selector.is_some() {
       Some(ASSETPACK_TRANSFORM_SEM.acquire().await.map_err(ap_err)?)
     } else {
       None
     };
     let write_permit = ASSETPACK_WRITE_SEM.acquire().await.map_err(ap_err)?;
-    let (crc, orig, plan) = tokio::task::spawn_blocking(move || {
+    let plan = tokio::task::spawn_blocking(move || {
       let _transform_permit = transform_permit;
       let _write_permit = write_permit;
       #[cfg(test)]
       let _hook = tests::enter_write_blocking_hook();
-      let crc = Some(checksum_crc32_base64(&body));
-      let orig = Hash32::sha3_256(&body);
-      let hint = FileHint {
-        size: body.len() as u64,
-        extension: ext,
-        head: Some(body.iter().take(4096).copied().collect()),
-      };
-      let plan = Pipeline::new(PipelineConfig::default())
+      Pipeline::new(PipelineConfig::default())
         .run(body, &hint, orig, selector.as_deref())
-        .map_err(ap_err)?;
-      Ok::<_, StorageError>((crc, orig, plan))
+        .map_err(ap_err)
     })
     .await
     .map_err(ap_err)??;
@@ -472,15 +673,8 @@ impl BlobStorageBackend for AssetpackBlobStorage {
       ));
     }
     rows.push((rhash, ObjectKind::Recipe as i64, recipe.len() as i64, "raw", recipe));
-    let now_ms_val = now_ms();
-    let now_secs = now_ms_val.div_euclid(1000);
-    let meta = ObjectMetadata {
-      content_type: if ct.is_empty() { "application/octet-stream" } else { ct }.to_owned(),
-      content_length: len,
-      last_modified_ms: now_ms_val,
-      checksum_crc32: crc,
-    };
-    let mut tx = pool.begin().await.map_err(ap_err)?;
+    let now_secs = meta.last_modified_ms.div_euclid(1000);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(ap_err)?;
     for batch in rows.chunks(OBJECT_INSERT_BATCH) {
       let mut qb =
         QueryBuilder::new("INSERT OR IGNORE INTO objects (hash, kind, size, stored_size, codec, content, created_at) ");
@@ -495,27 +689,20 @@ impl BlobStorageBackend for AssetpackBlobStorage {
       });
       qb.build().execute(&mut *tx).await.map_err(ap_err)?;
     }
-    sqlx::query(
-      "INSERT INTO file_recipe_cache (file_hash, recipe_hash, updated_at) VALUES (?1, ?2, ?3) \
-       ON CONFLICT (file_hash) DO UPDATE SET recipe_hash = excluded.recipe_hash, updated_at = excluded.updated_at",
-    )
-    .bind(orig.as_bytes().as_ref())
-    .bind(rhash.as_bytes().as_ref())
-    .bind(now_secs)
-    .execute(&mut *tx)
-    .await
-    .map_err(ap_err)?;
-    sqlx::query(UPSERT_MANIFEST_SQL)
-      .bind(&self.scope)
-      .bind(key)
-      .bind(rhash.to_hex())
-      .bind(&meta.content_type)
-      .bind(meta.content_length)
-      .bind(&meta.checksum_crc32)
-      .bind(meta.last_modified_ms)
+    index_recipe_chunks(&mut tx, rhash.as_bytes(), &refs).await?;
+    if self.precomp2 {
+      sqlx::query(
+        "INSERT INTO file_recipe_cache (file_hash, recipe_hash, updated_at) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (file_hash) DO UPDATE SET recipe_hash = excluded.recipe_hash, updated_at = excluded.updated_at",
+      )
+      .bind(orig.as_bytes().as_slice())
+      .bind(rhash.as_bytes().as_slice())
+      .bind(now_secs)
       .execute(&mut *tx)
       .await
       .map_err(ap_err)?;
+    }
+    self.write_manifest(&mut tx, key, rhash.as_bytes(), &meta).await?;
     tx.commit().await.map_err(ap_err)?;
     Ok(meta)
   }
@@ -524,8 +711,8 @@ impl BlobStorageBackend for AssetpackBlobStorage {
     normalize_storage_key(src)?;
     normalize_storage_key(dst)?;
     let pool = self.open_pool().await?;
-    let mut tx = pool.begin().await.map_err(ap_err)?;
-    type SrcRow = (String, String, i64, Option<String>);
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(ap_err)?;
+    type SrcRow = (Vec<u8>, String, i64, Option<String>);
     let Some((recipe_hash, src_ct, content_length, checksum_crc32)): Option<SrcRow> = sqlx::query_as(
       "SELECT recipe_hash, content_type, content_length, checksum_crc32 \
        FROM storage_assetpack_blobs WHERE scope = ?1 AND key = ?2",
@@ -544,17 +731,7 @@ impl BlobStorageBackend for AssetpackBlobStorage {
       checksum_crc32,
       last_modified_ms: now_ms(),
     };
-    sqlx::query(UPSERT_MANIFEST_SQL)
-      .bind(&self.scope)
-      .bind(dst)
-      .bind(&recipe_hash)
-      .bind(&meta.content_type)
-      .bind(meta.content_length)
-      .bind(&meta.checksum_crc32)
-      .bind(meta.last_modified_ms)
-      .execute(&mut *tx)
-      .await
-      .map_err(ap_err)?;
+    self.write_manifest(&mut tx, dst, &recipe_hash, &meta).await?;
     tx.commit().await.map_err(ap_err)?;
     Ok(meta)
   }
@@ -569,17 +746,71 @@ impl BlobStorageBackend for AssetpackBlobStorage {
 
   async fn head(&self, key: &str) -> Result<Option<ObjectMetadata>, StorageError> {
     normalize_storage_key(key)?;
-    Ok(self.manifest_row(self.open_pool().await?, key).await?.map(|(_, m)| m))
+    let mut conn = self.open_pool().await?.acquire().await.map_err(ap_err)?;
+    Ok(self.manifest_row(&mut conn, key).await?.map(|(_, meta)| meta))
   }
 
   async fn delete(&self, key: &str) -> Result<(), StorageError> {
     normalize_storage_key(key)?;
-    sqlx::query("DELETE FROM storage_assetpack_blobs WHERE scope = ?1 AND key = ?2")
-      .bind(&self.scope)
-      .bind(key)
-      .execute(self.open_pool().await?)
+    let mut tx = self
+      .open_pool()
+      .await?
+      .begin_with("BEGIN IMMEDIATE")
       .await
       .map_err(ap_err)?;
+    let hash: Option<Vec<u8>> =
+      sqlx::query_scalar("DELETE FROM storage_assetpack_blobs WHERE scope = ?1 AND key = ?2 RETURNING recipe_hash")
+        .bind(&self.scope)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ap_err)?;
+    if let Some(hash) = hash {
+      collect_unreferenced_recipe(&mut tx, hash).await?;
+    }
+    tx.commit().await.map_err(ap_err)?;
+    Ok(())
+  }
+
+  async fn sweep_unreferenced_objects(&self) -> Result<(), StorageError> {
+    let mut tx = self
+      .open_pool()
+      .await?
+      .begin_with("BEGIN IMMEDIATE")
+      .await
+      .map_err(ap_err)?;
+    sqlx::query(
+      "DELETE FROM file_recipe_cache WHERE NOT EXISTS \
+       (SELECT 1 FROM storage_assetpack_blobs m WHERE m.recipe_hash = file_recipe_cache.recipe_hash)",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ap_err)?;
+    sqlx::query(
+      "DELETE FROM objects WHERE kind = ?1 AND NOT EXISTS \
+       (SELECT 1 FROM storage_assetpack_blobs m WHERE m.recipe_hash = objects.hash)",
+    )
+    .bind(ObjectKind::Recipe as i64)
+    .execute(&mut *tx)
+    .await
+    .map_err(ap_err)?;
+    sqlx::query(
+      "DELETE FROM storage_assetpack_recipe_chunks WHERE NOT EXISTS \
+       (SELECT 1 FROM storage_assetpack_blobs m WHERE m.recipe_hash = storage_assetpack_recipe_chunks.recipe_hash)",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(ap_err)?;
+
+    if backfill_recipe_chunks(&mut tx).await? {
+      let mut query = QueryBuilder::new("DELETE FROM objects WHERE kind = ");
+      query
+        .push_bind(ObjectKind::Chunk as i64)
+        .push(" AND ")
+        .push(CHUNK_HAS_NO_LIVE_RECIPE);
+      query.build().execute(&mut *tx).await.map_err(ap_err)?;
+    }
+    tx.commit().await.map_err(ap_err)?;
     Ok(())
   }
 

@@ -898,7 +898,7 @@ fn assetpack_rejects_oversized_recipe_without_panicking() {
       "INSERT INTO storage_assetpack_blobs (scope, key, recipe_hash, content_type, content_length, checksum_crc32, last_modified_ms) \
        VALUES ('blob', 'ws/bomb.bin', ?1, 'application/octet-stream', 1, NULL, 0)",
     )
-    .bind(rhash.to_hex())
+    .bind(rhash.as_bytes().as_slice())
     .execute(&mut *tx)
     .await
     .expect("insert manifest");
@@ -973,7 +973,7 @@ fn assetpack_blocks_zstd_bomb_and_malformed_precomp2_without_panicking() {
          VALUES ('blob', ?1, ?2, 'application/octet-stream', ?3, NULL, 0)",
       )
       .bind(key)
-      .bind(rhash.to_hex())
+      .bind(rhash.as_bytes().as_slice())
       .bind(orig_len as i64)
       .execute(&mut *tx)
       .await
@@ -1163,7 +1163,7 @@ fn assetpack_blocks_zstd_bomb_and_malformed_precomp2_without_panicking() {
          VALUES ('blob', ?1, ?2, 'application/octet-stream', 64, NULL, 0)",
       )
       .bind(key)
-      .bind(rhash.to_hex())
+      .bind(rhash.as_bytes().as_slice())
       .execute(&mut *tx)
       .await
       .unwrap();
@@ -1198,7 +1198,7 @@ fn assetpack_blocks_zstd_bomb_and_malformed_precomp2_without_panicking() {
       "INSERT INTO storage_assetpack_blobs (scope, key, recipe_hash, content_type, content_length, checksum_crc32, last_modified_ms) \
        VALUES ('blob', 'ws/sql-bounds-recipe.bin', ?1, 'application/octet-stream', 64, NULL, 0)",
     )
-    .bind(bad_rhash.to_hex())
+    .bind(bad_rhash.as_bytes().as_slice())
     .execute(&mut *tx)
     .await
     .unwrap();

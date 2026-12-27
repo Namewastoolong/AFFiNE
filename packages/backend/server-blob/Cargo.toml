@@ -41,13 +41,7 @@ y-octo.workspace        = true
 zstd.workspace          = true
 
 [dev-dependencies]
-assetpack_core_v0275               = { package = "assetpack-core", version = "=0.1.0" }
-assetpack_transform_precomp2_v0275 = { package = "assetpack-transform-precomp2", version = "=0.1.0" }
 axum.workspace                     = true
 flate2.workspace                   = true
 image.workspace                    = true
 test-db-harness.workspace          = true
-
-[[test]]
-name    = "assetpack_frozen_interop"
-harness = false

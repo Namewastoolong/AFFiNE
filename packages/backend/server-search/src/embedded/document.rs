@@ -4,13 +4,12 @@ use serde_json::Value as JsonValue;
 use super::schema::TableSchema;
 use crate::error::{SearchError, SearchResult};
 
-pub(super) fn compile_document(table: &TableSchema, value: JsonValue) -> SearchResult<Document> {
-  let mut object = value
+pub(super) fn compile_document(table: &TableSchema, value: &JsonValue) -> SearchResult<Document> {
+  let object = value
     .as_object()
-    .cloned()
     .ok_or_else(|| SearchError::invalid_input("index document must be an object"))?;
   let explicit_id = object
-    .remove("_id")
+    .get("_id")
     .map(|value| {
       value
         .as_str()
@@ -20,33 +19,28 @@ pub(super) fn compile_document(table: &TableSchema, value: JsonValue) -> SearchR
     .transpose()?;
   let id = match explicit_id {
     Some(id) => id,
-    None => table.document_id(&object)?,
+    None => table.document_id(object)?,
   };
   let mut document = Document::new(id);
   for (name, value) in object {
-    if value.is_null() {
+    if name == "_id" || value.is_null() {
       continue;
     }
-    let field = table.field(&name)?;
-    let values = match value {
-      JsonValue::Array(values) => values.into_iter().filter(|value| !value.is_null()).collect(),
-      value => vec![value],
-    };
-    if values.is_empty() {
-      continue;
+    let field = table.field(name)?;
+    let values = value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice);
+    let values = values
+      .iter()
+      .filter(|value| !value.is_null())
+      .map(|value| compile_value(table.field_type(field), value))
+      .collect::<SearchResult<Vec<_>>>()?;
+    if !values.is_empty() {
+      document.add_values(field, values);
     }
-    document.add_values(
-      field,
-      values
-        .into_iter()
-        .map(|value| compile_value(table.field_type(field), value))
-        .collect::<SearchResult<Vec<_>>>()?,
-    );
   }
   Ok(document)
 }
 
-fn compile_value(field_type: &FieldType, value: JsonValue) -> SearchResult<Value> {
+fn compile_value(field_type: &FieldType, value: &JsonValue) -> SearchResult<Value> {
   match field_type {
     FieldType::Text(_) | FieldType::Keyword => value
       .as_str()

@@ -668,6 +668,9 @@ impl BlobService {
           self.save_orphan_cursor(Some(last_ws), false).await?;
         }
       }
+      if objects_completed && !is_cancelled() {
+        storage.sweep_unreferenced_objects().await.map_err(storage_error)?;
+      }
       report.completed = objects_completed && ownerless_completed && pg_completed;
       Ok(())
     }

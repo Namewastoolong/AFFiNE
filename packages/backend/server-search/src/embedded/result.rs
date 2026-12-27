@@ -124,9 +124,9 @@ fn render_highlight(text: &str, spans: &[(u32, u32)], before: &str, after: &str)
   let mut output = String::new();
   let mut cursor = 0;
   for &(start, end) in spans {
-    let start = utf16_to_byte(text, start as usize);
-    let end = utf16_to_byte(text, end as usize);
-    if start < cursor || end < start || end > text.len() {
+    let start = start as usize;
+    let end = end as usize;
+    if start < cursor || end < start || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
       continue;
     }
     output.push_str(&text[cursor..start]);
@@ -137,17 +137,6 @@ fn render_highlight(text: &str, spans: &[(u32, u32)], before: &str, after: &str)
   }
   output.push_str(&text[cursor..]);
   output
-}
-
-fn utf16_to_byte(text: &str, offset: usize) -> usize {
-  let mut units = 0;
-  for (byte, character) in text.char_indices() {
-    if units >= offset {
-      return byte;
-    }
-    units += character.len_utf16();
-  }
-  text.len()
 }
 
 fn cursor(values: &[SortValue]) -> String {

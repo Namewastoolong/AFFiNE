@@ -1,5 +1,4 @@
-//! End-to-end tests for Assetpack SQLite storage (`v0.27.5` disk compatibility),
-//! mixed `fs` + `assetpack` storage boot, and `appConfigMetadata` non-leakage.
+//! End-to-end tests for Assetpack SQLite storage and mixed filesystem storage.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -71,7 +70,7 @@ fn yjs_snapshot_referencing(key: &str) -> Vec<u8> {
 }
 
 #[test]
-fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
+fn assetpack_mixed_storage_boot_and_metadata_exact_keys() {
   let cluster = PgCluster::from_env_or_docker().expect("test postgres cluster");
   let migrations_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../server/migrations");
   let migrations = MigrationSet::load(&migrations_dir).expect("load migrations");
@@ -90,20 +89,20 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
     std::fs::create_dir_all(&ap_root).unwrap();
     std::fs::create_dir_all(&fs_root).unwrap();
 
-    // 1. Pre-populate v0.27.5 Assetpack SQLite DBs for both "blob" and "avatar" scopes.
+    // Seed the Assetpack blob and avatar buckets before server startup.
     let pre_ws = "pre-ws-assetpack-1";
-    let legacy_blob_body = b"legacy-v0275-assetpack-blob-payload".repeat(32);
-    let legacy_avatar_body = b"\x89PNG\r\n\x1a\nlegacy-avatar-bytes".to_vec();
+    let seed_blob_body = b"seed-assetpack-blob-payload".repeat(32);
+    let seed_avatar_body = b"\x89PNG\r\n\x1a\nseed-avatar-bytes".to_vec();
     let blob_ap = AssetpackBlobStorage::new(ap_root.to_str().unwrap(), "blobs", "blob").unwrap();
     let avatar_ap = AssetpackBlobStorage::new(ap_root.to_str().unwrap(), "avatars", "avatar").unwrap();
     blob_ap
-      .put(&format!("{pre_ws}/legacy-blob.txt"), legacy_blob_body.clone(), "text/plain")
+      .put(&format!("{pre_ws}/seed-blob.txt"), seed_blob_body.clone(), "text/plain")
       .await
-      .expect("seed legacy blob");
+      .expect("seed blob");
     avatar_ap
-      .put("legacy-avatar.png", legacy_avatar_body.clone(), "image/png")
+      .put("seed-avatar.png", seed_avatar_body.clone(), "image/png")
       .await
-      .expect("seed legacy avatar");
+      .expect("seed avatar");
     assert!(ap_root.join("blobs/assetpack.sqlite").exists());
     assert!(ap_root.join("avatars/assetpack.sqlite").exists());
 
@@ -158,7 +157,7 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
     assert_eq!(st_si, 200);
     let cookie = cookie_header(&si_head);
 
-    // Seed PG workspace + membership + blobs row + snapshot referencing legacy-blob.txt.
+    // Seed PG workspace + membership + blobs row + snapshot referencing seed-blob.txt.
     let pool = sqlx::PgPool::connect(&db_url).await.expect("pg pool");
     let admin_id: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'ap-admin@affine.test'")
       .fetch_one(&pool)
@@ -166,7 +165,7 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
       .unwrap();
     sqlx::query(
       "INSERT INTO workspaces (id, name, enable_ai, enable_doc_embedding, last_check_embeddings, created_at) \
-       VALUES ($1, 'Legacy AP', true, true, now(), now())",
+       VALUES ($1, 'Assetpack', true, true, now(), now())",
     )
     .bind(pre_ws)
     .execute(&pool)
@@ -192,10 +191,10 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
     .await
     .unwrap();
     sqlx::query(
-      "INSERT INTO blobs (workspace_id, key, size, mime, status) VALUES ($1, 'legacy-blob.txt', $2, 'text/plain', 'completed')",
+      "INSERT INTO blobs (workspace_id, key, size, mime, status) VALUES ($1, 'seed-blob.txt', $2, 'text/plain', 'completed')",
     )
     .bind(pre_ws)
-    .bind(legacy_blob_body.len() as i32)
+    .bind(seed_blob_body.len() as i32)
     .execute(&pool)
     .await
     .unwrap();
@@ -203,7 +202,7 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
       "INSERT INTO snapshots (workspace_id, guid, blob, created_at, updated_at) VALUES ($1, $1, $2, now(), now())",
     )
     .bind(pre_ws)
-    .bind(yjs_snapshot_referencing("legacy-blob.txt"))
+    .bind(yjs_snapshot_referencing("seed-blob.txt"))
     .execute(&pool)
     .await
     .unwrap();
@@ -212,17 +211,17 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
     let (st_blob, _, got_blob) = raw_http(
       addr1,
       "GET",
-      &format!("/api/workspaces/{pre_ws}/blobs/v1/legacy-blob.txt?sourceType=currentDoc&docId={pre_ws}"),
+      &format!("/api/workspaces/{pre_ws}/blobs/v1/seed-blob.txt?sourceType=currentDoc&docId={pre_ws}"),
       &[("Cookie", &cookie)],
       b"",
     )
     .await;
     assert_eq!(st_blob, 200);
-    assert_eq!(got_blob, legacy_blob_body);
+    assert_eq!(got_blob, seed_blob_body);
 
-    let (st_av, _, got_av) = raw_http(addr1, "GET", "/api/avatars/legacy-avatar.png", &[], b"").await;
+    let (st_av, _, got_av) = raw_http(addr1, "GET", "/api/avatars/seed-avatar.png", &[], b"").await;
     assert_eq!(st_av, 200);
-    assert_eq!(got_av, legacy_avatar_body);
+    assert_eq!(got_av, seed_avatar_body);
 
     // Upload a new blob via GraphQL setBlob and verify roundtrip + SQLite manifest persistence.
     let boundary = "----AssetpackE2EBoundary";
@@ -282,7 +281,7 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
       .fetch_one(&sqlite_pool)
       .await
       .unwrap();
-    assert_eq!(count, 2, "both legacy and newly uploaded blobs must exist in assetpack.sqlite");
+    assert_eq!(count, 2, "both seeded and newly uploaded blobs must exist in assetpack.sqlite");
 
     // 2b. Verify assetpack config.precomp2 defaults to true, hot-reloads to false and back to true,
     //     keeps both precomp2 and raw objects readable over HTTP GET, and leaks zero metadata keys.
@@ -323,13 +322,13 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
       out
     };
     let read_tid = |pool: sqlx::SqlitePool, obj_key: String| async move {
-      let hex: String =
+      let hash: Vec<u8> =
         sqlx::query_scalar("SELECT recipe_hash FROM storage_assetpack_blobs WHERE scope = 'blob' AND key = ?1")
           .bind(&obj_key)
           .fetch_one(&pool)
           .await
           .expect("manifest row");
-      let rhash = assetpack_core::Hash32::from_hex(&hex).unwrap();
+      let rhash = assetpack_core::Hash32::from_bytes(&hash).unwrap();
       let raw: Vec<u8> = sqlx::query_scalar("SELECT content FROM objects WHERE hash = ?1 AND kind = 2")
         .bind(rhash.as_bytes().as_ref())
         .fetch_one(&pool)
@@ -534,9 +533,9 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
       .expect("boot instance 2");
     let addr2 = bound2.addr;
 
-    let (st_av2, _, got_av2) = raw_http(addr2, "GET", "/api/avatars/legacy-avatar.png", &[], b"").await;
+    let (st_av2, _, got_av2) = raw_http(addr2, "GET", "/api/avatars/seed-avatar.png", &[], b"").await;
     assert_eq!(st_av2, 200);
-    assert_eq!(got_av2, legacy_avatar_body);
+    assert_eq!(got_av2, seed_avatar_body);
 
     let (st_meta, _, meta_raw) = raw_http(
       addr2,
@@ -599,7 +598,7 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
     let s3_json: Value = serde_json::from_slice(&s3_raw).unwrap();
     assert!(s3_json["errors"].is_null(), "switch avatar to s3 failed: {s3_json}");
 
-    let (st_403, _, raw_403) = raw_http(addr2, "GET", "/api/avatars/legacy-avatar.png", &[], b"").await;
+    let (st_403, _, raw_403) = raw_http(addr2, "GET", "/api/avatars/seed-avatar.png", &[], b"").await;
     assert_eq!(st_403, 403, "s3 avatar storage must reject GET /api/avatars/:id with 403");
     let env_403: Value = serde_json::from_slice(&raw_403).expect("403 JSON envelope");
     assert_eq!(env_403["name"], "ACTION_FORBIDDEN");
@@ -625,9 +624,9 @@ fn assetpack_v0275_interop_mixed_boot_and_metadata_exact_keys() {
     let clr_json: Value = serde_json::from_slice(&clr_raw).unwrap();
     assert!(clr_json["errors"].is_null(), "clear avatar override failed: {clr_json}");
 
-    let (st_av3, _, got_av3) = raw_http(addr2, "GET", "/api/avatars/legacy-avatar.png", &[], b"").await;
+    let (st_av3, _, got_av3) = raw_http(addr2, "GET", "/api/avatars/seed-avatar.png", &[], b"").await;
     assert_eq!(st_av3, 200);
-    assert_eq!(got_av3, legacy_avatar_body);
+    assert_eq!(got_av3, seed_avatar_body);
 
     cancel2.cancel();
     let _ = bound2.join_handle.await;

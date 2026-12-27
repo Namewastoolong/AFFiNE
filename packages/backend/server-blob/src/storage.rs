@@ -251,6 +251,10 @@ pub trait BlobStorageBackend: Send + Sync + 'static {
       .ok_or_else(|| StorageError::Metadata(format!("staging object `{src}` not found")))?;
     self.put(dst, body, ct).await
   }
+  async fn sweep_unreferenced_objects(&self) -> Result<(), StorageError> {
+    Ok(())
+  }
+
   async fn list_prefix(
     &self,
     _pfx: &str,
@@ -354,6 +358,9 @@ impl BlobStorageBackend for DynamicBlobStorage {
   }
   async fn promote_object(&self, src: &str, dst: &str, ct: &str) -> Result<ObjectMetadata, StorageError> {
     self.current().promote_object(src, dst, ct).await
+  }
+  async fn sweep_unreferenced_objects(&self) -> Result<(), StorageError> {
+    self.current().sweep_unreferenced_objects().await
   }
   async fn list_prefix(
     &self,

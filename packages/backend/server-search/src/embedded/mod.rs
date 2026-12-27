@@ -143,16 +143,11 @@ impl EmbeddedSearchIndex {
             "embedded projection generation does not match target index",
           ));
         }
-        compile_document(&table.schema, document)
+        compile_document(&table.schema, &document)
       })
       .collect::<SearchResult<Vec<_>>>()?;
-    table
-      .index
-      .write()
-      .await
-      .apply_batch(compiled.into_iter().map(Mutation::Upsert).collect())
-      .map_err(|error| SearchError::invalid_state(format!("embedded index write failed: {error}")))?;
-    Ok(())
+    let mut index = table.index.write().await;
+    apply_mutations(&mut index, compiled.into_iter().map(Mutation::Upsert).collect())
   }
 
   pub async fn gc_document_history_for_generation(
@@ -195,6 +190,7 @@ impl EmbeddedSearchIndex {
         },
       )
       .map_err(|error| SearchError::invalid_state(format!("embedded history GC failed: {error}")))?;
+    let mut deletions = Vec::new();
     for hit in matches.hits {
       let mut hit_source_version = None;
       let mut hit_permission_version = None;
@@ -210,10 +206,10 @@ impl EmbeddedSearchIndex {
         }
       }
       if (hit_source_version, hit_permission_version) != (Some(published_tuple.0), Some(published_tuple.1)) {
-        index.delete(&hit.id);
+        deletions.push(Mutation::Delete(hit.id));
       }
     }
-    Ok(())
+    apply_mutations(&mut index, deletions)
   }
 
   pub async fn gc_workspace_for_generation(
@@ -264,6 +260,7 @@ impl EmbeddedSearchIndex {
             )
         })
       });
+    let mut deletions = Vec::new();
     for hit in matches.hits {
       let source_version = hit
         .fields
@@ -275,9 +272,10 @@ impl EmbeddedSearchIndex {
           _ => None,
         });
       if source_version.is_none_or(|version| version <= source_version_high_water) {
-        index.delete(&hit.id);
+        deletions.push(Mutation::Delete(hit.id));
       }
     }
+    apply_mutations(&mut index, deletions)?;
     Ok(may_have_more)
   }
 
@@ -385,6 +383,16 @@ fn ensure_projection_fields(dsl: &mut JsonValue) -> SearchResult<()> {
   Ok(())
 }
 
+fn apply_mutations(index: &mut MemoryIndex, mutations: Vec<Mutation>) -> SearchResult<()> {
+  index
+    .apply_batch(mutations)
+    .map_err(|error| SearchError::invalid_state(format!("embedded index write failed: {error}")))?;
+  if index.dead_term_count() >= 4_096 {
+    index.optimize();
+  }
+  Ok(())
+}
+
 fn highlight_tags(dsl: &JsonValue) -> HighlightTags {
   dsl
     .pointer("/highlight/fields")
@@ -406,6 +414,59 @@ fn highlight_tags(dsl: &JsonValue) -> HighlightTags {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn mixed_highlights_keep_byte_offsets_after_update_and_gc() {
+    let index = EmbeddedSearchIndex::new();
+    let generation_id = Uuid::nil();
+    let document = |id, version, title: &str| {
+      json!({"generation_id": generation_id, "workspace_id": "ws", "doc_id": id,
+        "source_version": version, "permission_version": 1, "title": title})
+    };
+    let terms = (0..4_096).map(|i| format!("pastterm{i}")).collect::<Vec<_>>().join(" ");
+    index
+      .write_for_generation(
+        generation_id,
+        "doc",
+        vec![document("kept", 2, &terms), document("old", 1, &terms)],
+      )
+      .await
+      .unwrap();
+    index
+      .write_for_generation(generation_id, "doc", vec![document("kept", 2, "🙂中文 alpha 尾")])
+      .await
+      .unwrap();
+    let generation = index.manager.generation(generation_id, false).await.unwrap();
+    assert_eq!(
+      generation.doc.schema.schema.position_encoding(),
+      memory_indexer::PositionEncoding::Bytes
+    );
+    index
+      .gc_workspace_for_generation(generation_id, "doc", "ws", 1, 10)
+      .await
+      .unwrap();
+    assert_eq!(generation.doc.index.read().await.dead_term_count(), 0);
+    let result = index
+      .search_for_generation(
+        generation_id,
+        "doc",
+        json!({
+          "query": {"match": {"title": {"query": "中文 alpha"}}},
+          "fields": ["title"],
+          "highlight": {"fields": {"title": {"pre_tags": ["<b>"], "post_tags": ["</b>"]}}}
+        }),
+      )
+      .await
+      .unwrap();
+    assert_eq!(result["total"], 1);
+    assert_eq!(
+      result["nodes"][0]["highlights"]["title"][0]
+        .as_str()
+        .unwrap()
+        .as_bytes(),
+      "🙂<b>中文</b> <b>alpha</b> 尾".as_bytes()
+    );
+  }
 
   #[tokio::test]
   async fn chinese_search_highlights_and_validates_the_pagination_cursor() {
