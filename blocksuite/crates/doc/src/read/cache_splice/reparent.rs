@@ -1,4 +1,4 @@
-//! Move one leaf in a warm snapshot after a direct reparent.
+//! Move one subtree in a warm snapshot after a direct reparent.
 
 use std::sync::Arc;
 
@@ -69,15 +69,19 @@ fn is_expanded(node: &BlockNode) -> bool {
             != Some(true)
 }
 
-fn is_body_parent(node: &BlockNode) -> bool {
-    is_expanded(node)
-        && match &node.content {
-            BlockContent::Paragraph {
-                kind, collapsed, ..
-            } => !collapsed && kind.heading_level().is_none(),
-            BlockContent::List { collapsed, .. } => !collapsed && !is_numbered_list(&node.content),
-            _ => false,
-        }
+impl BlockNode {
+    pub(in crate::read) fn is_body_parent(&self) -> bool {
+        is_expanded(self)
+            && match &self.content {
+                BlockContent::Paragraph {
+                    kind, collapsed, ..
+                } => !collapsed && kind.heading_level().is_none(),
+                BlockContent::List { collapsed, .. } => {
+                    !collapsed && !is_numbered_list(&self.content)
+                }
+                _ => false,
+            }
+    }
 }
 
 fn visible_body_path(snap: &PageSnapshot, path: &NodePath) -> Option<()> {
@@ -98,7 +102,7 @@ fn visible_body_path(snap: &PageSnapshot, path: &NodePath) -> Option<()> {
             return None;
         }
         node = node.children.get(slot)?;
-        if !is_body_parent(node) {
+        if !node.is_body_parent() {
             return None;
         }
     }
@@ -117,7 +121,7 @@ fn same_children(node: &BlockNode, leaf: &CachedLeafBlock) -> bool {
 
 impl SnapshotReadCache {
     /// `true` when `commit` changed only the children of `parent_id`, and the live children
-    /// are the cached ones after the leaf `block_id` moved from `old_slot` to `new_slot`.
+    /// are the cached ones after the block `block_id` moved from `old_slot` to `new_slot`.
     ///
     /// The check reads each slot that the move touches, so it also refuses a commit that
     /// restored or removed a different child in this range.
@@ -141,10 +145,27 @@ impl SnapshotReadCache {
         {
             return false;
         }
-        let Some((children, slot)) = self.history_splice_parent_context(parent_id, block_id) else {
+        if !self.is_clean_warm_for_topology_splice() {
+            return false;
+        }
+        let Some(parent) = self.leaves.get(parent_id) else {
             return false;
         };
-        if slot != old_slot || new_slot == old_slot || new_slot >= children.len() {
+        let Some(parent_node) = self
+            .assembled
+            .as_deref()
+            .and_then(|snap| resolve_node_ref(snap, &self.assembled_paths.get(parent_id)?))
+        else {
+            return false;
+        };
+        let children = &parent.children;
+        if parent_node.id != parent_id
+            || matches!(parent_node.content, BlockContent::Database(_))
+            || self.assembled_paths.child_slot_of(block_id, parent_id) != Some(old_slot)
+            || children.get(old_slot).map(String::as_str) != Some(block_id)
+            || new_slot == old_slot
+            || new_slot >= children.len()
+        {
             return false;
         }
         let lo = old_slot.min(new_slot);
@@ -250,9 +271,6 @@ impl SnapshotReadCache {
         };
         let new_path = new_path.as_ref().unwrap_or(&old_path);
         let old_path = &old_path;
-        if new_path.depth() >= MAX_BLOCK_DEPTH {
-            return None;
-        }
         let old_parent = resolve_node_ref(snap, old_path)?;
         let new_parent = if same_parent {
             old_parent
@@ -260,18 +278,28 @@ impl SnapshotReadCache {
             resolve_node_ref(snap, new_path)?
         };
         let moved = old_parent.children.get(old_slot)?;
-        let moved_leaf = self.leaves.get(moved_id)?;
         if old_parent.id != *old_parent_id
             || new_parent.id != *new_parent_id
             || moved.id != *moved_id
             || !same_children(old_parent, self.leaves.get(old_parent_id)?)
             || (!same_parent && !same_children(new_parent, self.leaves.get(new_parent_id)?))
-            || !moved.children.is_empty()
-            || !same_children(moved, moved_leaf)
-            || !(is_body_parent(moved)
-                || matches!(moved.content, BlockContent::Code { .. }) && is_expanded(moved))
+            || !(moved.is_body_parent()
+                || moved.children.is_empty()
+                    && matches!(moved.content, BlockContent::Code { .. })
+                    && is_expanded(moved))
             || self.assembled_paths.child_slot_of(moved_id, old_parent_id) != Some(old_slot)
         {
+            return None;
+        }
+
+        // Assembly can omit children at the depth limit. Refuse incomplete subtrees
+        // even on outdent, which could make a previously omitted child visible.
+        let height = moved.subtree_height(&|node| {
+            self.leaves
+                .get(&node.id)
+                .is_some_and(|leaf| same_children(node, leaf))
+        })?;
+        if new_path.depth() + 1 + height > MAX_BLOCK_DEPTH {
             return None;
         }
 
@@ -328,7 +356,9 @@ impl SnapshotReadCache {
             return Some(());
         }
 
-        // In either move the inner parent precedes the outer slot. Its path stays valid.
+        // On indent the new parent is the preceding sibling of the moved block.
+        // On outdent it is the grandparent. Neither can be inside the moved subtree.
+        // The inner parent precedes the outer slot, so its path stays valid.
         let (outer_path, inner_path, inner_slot, indent) = if let Some(slot) = self
             .assembled_paths
             .child_slot_of(new_parent_id, old_parent_id)
@@ -512,10 +542,9 @@ mod tests {
     }
 
     #[test]
-    fn reparent_falls_back_for_hidden_numbered_non_leaf_and_unmatched_moves() -> DocResult {
+    fn subtree_reparent_falls_back_for_hidden_numbered_and_unmatched_moves() -> DocResult {
         for case in [
             "expand parent",
-            "non-leaf",
             "numbered member",
             "numbered source neighbor",
             "numbered destination neighbor",
@@ -529,10 +558,6 @@ mod tests {
             let (moved, old, target, slot) = match case {
                 "expand parent" => {
                     set_true(&mut page, "p1", "prop:collapsed")?;
-                    ("p2", "note", "p1", 0)
-                }
-                "non-leaf" => {
-                    page.add_block("child", para("child"), Some("p2"), None, 3)?;
                     ("p2", "note", "p1", 0)
                 }
                 "numbered member" => {
@@ -573,6 +598,7 @@ mod tests {
                 "insert past adjacent slot" => ("sub-grandchild", "sub-child", "sub-parent", 0),
                 _ => unreachable!(),
             };
+            page.add_block("moved-child", para("child"), Some(moved), None, 4)?;
             let held = page.read_page_snapshot_arc()?;
             let old_snapshot = (*held).clone();
             drop(held);
@@ -916,6 +942,231 @@ mod tests {
                 }
             }
             assert_eq!(held.as_deref(), held_copy.as_ref(), "{case}");
+        }
+        Ok(())
+    }
+
+    fn assert_materialized_export(page: &PageDocSession, snap: &PageSnapshot) -> DocResult {
+        let mut blocks = serde_json::Map::new();
+        for node in snap
+            .root
+            .iter()
+            .chain(&snap.detached)
+            .flat_map(|root| root.walk())
+        {
+            let mut fields: serde_json::Map<_, _> =
+                snap.materialized_props(node).into_iter().collect();
+            let children: Vec<_> = node.children.iter().map(|child| &child.id).collect();
+            fields.insert("sys:id".into(), serde_json::json!(node.id));
+            fields.insert("sys:flavour".into(), serde_json::json!(node.flavour));
+            fields.insert("sys:version".into(), serde_json::json!(node.version));
+            fields.insert("sys:children".into(), serde_json::json!(children));
+            blocks.insert(node.id.clone(), serde_json::Value::Object(fields));
+        }
+        assert_eq!(
+            serde_json::json!({ "guid": page.guid(), "blocks": blocks }),
+            page.export_doc_json()?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn subtree_reparent_and_reorder_history_keep_snapshot_and_lookup() -> DocResult {
+        let mut seed = seed_multi_note_page(9_974)?;
+        for i in 0..16 {
+            let parent = if i % 2 == 0 {
+                "p2".into()
+            } else {
+                format!("child{}", i - 1)
+            };
+            seed.add_block(
+                format!("child{i}"),
+                para("子块 child"),
+                Some(&parent),
+                None,
+                3,
+            )?;
+        }
+        for (id, spec) in [
+            (
+                "number-1",
+                BlockSpec::List {
+                    list_type: ListType::Numbered,
+                    text: "First".into(),
+                    checked: false,
+                    order: Some(3),
+                },
+            ),
+            (
+                "number-2",
+                BlockSpec::List {
+                    list_type: ListType::Numbered,
+                    text: "Second".into(),
+                    checked: false,
+                    order: None,
+                },
+            ),
+            (
+                "image",
+                BlockSpec::Image {
+                    source_id: "image-source".into(),
+                    caption: "Image".into(),
+                    width: 40.0,
+                    height: 30.0,
+                    xywh: None,
+                },
+            ),
+            (
+                "bookmark",
+                BlockSpec::Bookmark {
+                    url: "https://example.com/".into(),
+                    title: Some("Link".into()),
+                    description: None,
+                },
+            ),
+        ] {
+            seed.add_block(id, spec, Some("child1"), None, 3)?;
+        }
+        let mut page = PageDocSession::new(seed.guid(), 44)?;
+        page.apply_remote_update_v1(&seed.encode_update_v1()?)?;
+        let initial = page.read_page_snapshot_arc()?;
+        assert_eq!(initial.block_count(), 10_000);
+        assert!(initial.ensure_indexed());
+        let ptr = Arc::as_ptr(&initial);
+        let subtree = initial.block("p2").unwrap().clone();
+        assert_eq!(subtree.walk().count(), 21);
+        let summary = initial.root_content_summary().unwrap().counts();
+        drop(initial);
+        for (step, (op, parent, slot)) in [
+            ("reorder", "note", 501),
+            ("undo", "note", 2),
+            ("redo", "note", 501),
+            ("undo", "note", 2),
+            ("indent", "p1", 0),
+            ("outdent", "note", 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let changed = match op {
+                "undo" => page.undo()?.is_some(),
+                "redo" => page.redo()?.is_some(),
+                "reorder" | "indent" => page
+                    .reparent_block("p2", "note", parent, slot, 100 + step as u64)?
+                    .is_some(),
+                "outdent" => page
+                    .reparent_block("p2", "p1", parent, slot, 100 + step as u64)?
+                    .is_some(),
+                _ => unreachable!(),
+            };
+            assert!(changed, "{op}");
+            assert!(
+                page.snapshot_cache_mut().has_pending_topology_patch(),
+                "{op}"
+            );
+            let hot = page.read_page_snapshot_arc()?;
+            assert_eq!(Arc::as_ptr(&hot), ptr, "{op}");
+            assert!(hot.has_live_index(), "{op}");
+            assert_eq!(
+                hot.root_content_summary().unwrap().counts(),
+                summary,
+                "{op}"
+            );
+            assert_eq!(
+                hot.parent_of("p2").map(|(node, i)| (node.id.as_str(), i)),
+                Some((parent, slot as usize)),
+                "{op}"
+            );
+            for node in subtree.walk() {
+                assert_eq!(hot.block(&node.id), Some(node), "{op}: {}", node.id);
+            }
+            assert_hits(&page, step + 1);
+            assert_materialized_export(&page, &hot)?;
+            drop(cold_parity(&page, op)?);
+            let mut cold = PageDocSession::new(page.guid(), 45)?;
+            cold.apply_remote_update_v1(&page.encode_update_v1()?)?;
+            assert_eq!(
+                page.read_searchable_page_snapshot()?,
+                cold.read_searchable_page_snapshot()?,
+                "{op}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn subtree_reparent_rejects_invalid_targets_and_rebuilds_for_detached_move() -> DocResult {
+        let mut page = seed_multi_note_page(5)?;
+        page.add_block("child", para("child"), Some("p2"), None, 3)?;
+        page.add_block("detached", para("detached"), None, None, 3)?;
+        let before = page.read_page_snapshot_arc()?;
+        let ptr = Arc::as_ptr(&before);
+        drop(before);
+        let exported = page.export_doc_json()?;
+        for target in ["p2", "child", "missing"] {
+            assert!(page.reparent_block("p2", "note", target, 0, 100).is_err());
+            assert_eq!(page.export_doc_json()?, exported, "{target}");
+            assert_eq!(
+                Arc::as_ptr(&page.read_page_snapshot_arc()?),
+                ptr,
+                "{target}"
+            );
+            assert_hits(&page, 0);
+        }
+        assert!(
+            page.reparent_block("p2", "note", "detached", 0, 200)?
+                .is_some()
+        );
+        let after = cold_parity(&page, "move to detached tree")?;
+        assert!(after.block("p2").is_some());
+        assert!(after.parent_of("p2").is_none());
+        assert_hits(&page, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn subtree_reparent_checks_depth_limit_and_recovers_omitted_children() -> DocResult {
+        for within_limit in [true, false] {
+            let mut page = seed_multi_note_page(0)?;
+            let parent_depth = MAX_BLOCK_DEPTH - 2 - usize::from(within_limit);
+            let mut parent = "note".to_owned();
+            for depth in 2..=parent_depth {
+                let child = format!("deep{depth}");
+                page.add_block(&child, para("deep parent"), Some(&parent), None, 3)?;
+                parent = child;
+            }
+            page.add_block("target", para("target"), Some(&parent), None, 4)?;
+            page.add_block("moved", para("subtree"), Some(&parent), None, 5)?;
+            page.add_block("tip", para("tip"), Some("moved"), None, 6)?;
+            let before = page.read_page_snapshot_arc()?;
+            assert!(before.ensure_indexed());
+            let ptr = Arc::as_ptr(&before);
+            drop(before);
+            assert!(
+                page.reparent_block("moved", &parent, "target", 0, 100)?
+                    .is_some()
+            );
+            let after = cold_parity(&page, "subtree depth on indent")?;
+            assert_hits(&page, usize::from(within_limit));
+            assert_eq!(
+                after.parent_of("tip").map(|(node, _)| node.id.as_str()),
+                within_limit.then_some("moved")
+            );
+            if within_limit {
+                assert_eq!(Arc::as_ptr(&after), ptr);
+                assert!(after.has_live_index());
+            }
+            drop(after);
+            assert!(
+                page.reparent_block("moved", "target", &parent, 1, 200)?
+                    .is_some()
+            );
+            let lifted = cold_parity(&page, "subtree depth on outdent")?;
+            assert_eq!(
+                lifted.parent_of("tip").map(|(node, _)| node.id.as_str()),
+                Some("moved")
+            );
+            assert_hits(&page, 2 * usize::from(within_limit));
         }
         Ok(())
     }

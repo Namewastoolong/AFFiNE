@@ -204,14 +204,13 @@ impl PageDocSession {
 
         let src = plan.index as usize;
         let dst = new_index as usize;
-        let hint = (!plan.uncollapse && graph.children(block_id).is_some_and(<[_]>::is_empty))
-            .then(|| DirectTopologyHint::Reparent {
-                old_parent_id: old_parent.into(),
-                new_parent_id: new_parent.into(),
-                moved_id: block_id.into(),
-                old_slot: src,
-                new_slot: dst,
-            });
+        let hint = (!plan.uncollapse).then(|| DirectTopologyHint::Reparent {
+            old_parent_id: old_parent.into(),
+            new_parent_id: new_parent.into(),
+            moved_id: block_id.into(),
+            old_slot: src,
+            new_slot: dst,
+        });
         // `dst` counts the children without the moved block, so undo can use both slots as they are.
         let origin = (hint.is_some()
             && old_parent == new_parent

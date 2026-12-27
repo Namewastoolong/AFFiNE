@@ -65,8 +65,11 @@ impl BlockLookup {
     }
 }
 
-fn depth_of(index: &Index, mut position: u32) -> Option<usize> {
+fn depth_of(index: &Index, mut position: u32, excluded: Option<u32>) -> Option<usize> {
     for depth in 0..=MAX_BLOCK_DEPTH {
+        if excluded == Some(position) {
+            return None;
+        }
         let &(parent, _) = index.nodes.get(position as usize)?;
         match parent {
             TOP => return Some(depth),
@@ -77,18 +80,30 @@ fn depth_of(index: &Index, mut position: u32) -> Option<usize> {
     None
 }
 
-fn leaf_position(
-    root: Option<&BlockNode>,
-    detached: &[BlockNode],
+fn indexed_child<'a>(
+    root: Option<&'a BlockNode>,
+    detached: &'a [BlockNode],
     index: &Index,
     id: &str,
     parent: u32,
     slot: u32,
-) -> Option<u32> {
+) -> Option<(u32, &'a BlockNode)> {
     let position = peek_indexed_position(root, detached, index, id)?;
     let node = node_at(root, detached, index, position, MAX_BLOCK_DEPTH)?;
-    (index.nodes[position as usize] == (parent, slot) && node.id == id && node.children.is_empty())
-        .then_some(position)
+    (index.nodes[position as usize] == (parent, slot) && node.id == id).then_some((position, node))
+}
+
+impl BlockNode {
+    pub(in crate::read) fn subtree_height(&self, valid: &impl Fn(&Self) -> bool) -> Option<usize> {
+        if !valid(self) {
+            return None;
+        }
+        let mut height = 0;
+        for child in &self.children {
+            height = height.max(1 + child.subtree_height(valid)?);
+        }
+        Some(height)
+    }
 }
 
 impl PageSnapshot {
@@ -118,7 +133,7 @@ impl PageSnapshot {
             let first_slot = u32::try_from(first).ok()?;
             u32::try_from(end).ok()?;
             let parent_pos = peek_indexed_position(root, detached, index, parent_id)?;
-            if depth_of(index, parent_pos)? >= MAX_BLOCK_DEPTH {
+            if depth_of(index, parent_pos, None)? >= MAX_BLOCK_DEPTH {
                 return None;
             }
             let parent = node_at(root, detached, index, parent_pos, MAX_BLOCK_DEPTH)?;
@@ -191,7 +206,11 @@ impl PageSnapshot {
             let mut removed = Entries::new(ids.len());
             for (slot, id) in (u32::try_from(first).ok()?..end).zip(ids) {
                 let id = id.as_ref();
-                let position = leaf_position(root, &self.detached, index, id, parent, slot)?;
+                let (position, node) =
+                    indexed_child(root, &self.detached, index, id, parent, slot)?;
+                if !node.children.is_empty() {
+                    return None;
+                }
                 removed.push((id_hash(id), position));
             }
             Some((parent, end, removed))
@@ -298,11 +317,18 @@ impl PageSnapshot {
             let root = self.root.as_ref();
             let old = peek_indexed_position(root, &self.detached, index, old_parent_id)?;
             let new = peek_indexed_position(root, &self.detached, index, new_parent_id)?;
-            if depth_of(index, new)? >= MAX_BLOCK_DEPTH || old == new {
+            if old == new {
                 return None;
             }
             let slot = u32::try_from(old_slot).ok()?;
-            let moved = leaf_position(root, &self.detached, index, moved_id, old, slot)?;
+            let (moved, node) = indexed_child(root, &self.detached, index, moved_id, old, slot)?;
+            if !node.children.is_empty() && !node.is_body_parent() {
+                return None;
+            }
+            let new_depth = depth_of(index, new, Some(moved))?;
+            if new_depth + 1 + node.subtree_height(&|_| true)? > MAX_BLOCK_DEPTH {
+                return None;
+            }
             Some((old, new, moved, slot))
         };
         ReparentChild(prepare())
@@ -394,5 +420,51 @@ impl Index {
             }
         });
         pending.next().is_none().then_some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        DocResult,
+        read::MAX_BLOCK_DEPTH,
+        schema::{BlockSpec, ParagraphType},
+        session::PageDocSession,
+    };
+
+    #[test]
+    fn indexed_subtree_reparent_checks_destination_cycle_and_depth() -> DocResult {
+        let mut page = PageDocSession::new("reparent-lookup", 1)?;
+        page.add_block("root", BlockSpec::Page { title: "".into() }, None, None, 1)?;
+        let para = || BlockSpec::Paragraph {
+            paragraph_type: ParagraphType::Text,
+            text: "".into(),
+        };
+        page.add_block("moved", para(), Some("root"), None, 1)?;
+        page.add_block("tip", para(), Some("moved"), None, 1)?;
+        let mut parent = "root".to_owned();
+        for depth in 1..MAX_BLOCK_DEPTH {
+            let child = format!("deep{depth}");
+            page.add_block(&child, para(), Some(&parent), None, 1)?;
+            parent = child;
+        }
+        let snap = page.read_page_snapshot_arc()?;
+        assert!(snap.ensure_indexed());
+        let just_inside = format!("deep{}", MAX_BLOCK_DEPTH - 2);
+        for (destination, accepts) in [
+            (just_inside.as_str(), true),
+            (parent.as_str(), false),
+            ("moved", false),
+            ("tip", false),
+        ] {
+            assert_eq!(
+                snap.prepare_reparent_child("root", destination, "moved", 0)
+                    .0
+                    .is_some(),
+                accepts,
+                "{destination}"
+            );
+        }
+        Ok(())
     }
 }
