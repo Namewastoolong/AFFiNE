@@ -1,10 +1,8 @@
-//! Link URL validation and normalization: combines the URL standard (`url::Url`),
-//! BlockSuite `isValidUrl` (`shared/src/utils/url.ts`) scheme-padding and TLD rules,
-//! and the host's `sanitize_url` scheme allowlist so confirm buttons and actual link
-//! writes share one source of truth. A database `link` cell reads the same rules with the
-//! scheme set of `url.ts` and stores the serialized URL, as BlockSuite `normalizeUrl` does.
+//! Link validation uses the URL standard and the BlockSuite rules in
+//! `shared/src/utils/url.ts`. The toolbar also checks the host scheme allowlist.
+//! Database link cells use the BlockSuite scheme list and store the serialized URL.
 
-use url::{Host, Url};
+use std::borrow::Cow;
 
 use crate::clipboard::sanitize::sanitize_url;
 
@@ -14,46 +12,121 @@ const ALLOWED_SCHEMES: [&str; 4] = ["http", "https", "mailto", "tel"];
 /// `ALLOWED_SCHEMES` of `url.ts`, which a database `link` cell shows as a link.
 const CELL_SCHEMES: [&str; 6] = ["http", "https", "ftp", "sftp", "mailto", "tel"];
 
+struct ParsedUrl {
+    #[cfg(not(target_family = "wasm"))]
+    url: url::Url,
+    #[cfg(target_family = "wasm")]
+    url: web_sys::Url,
+}
+
+impl ParsedUrl {
+    fn parse(input: &str) -> Option<Self> {
+        #[cfg(not(target_family = "wasm"))]
+        let url = url::Url::parse(input).ok()?;
+        #[cfg(target_family = "wasm")]
+        let url = web_sys::Url::new(input).ok()?;
+        Some(Self { url })
+    }
+
+    fn scheme(&self) -> Cow<'_, str> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            Cow::Borrowed(self.url.scheme())
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let mut protocol = self.url.protocol();
+            if let Some(scheme) = protocol.strip_suffix(':') {
+                protocol.truncate(scheme.len());
+            }
+            Cow::Owned(protocol)
+        }
+    }
+
+    fn domain(&self) -> Option<Cow<'_, str>> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.url.domain().map(Cow::Borrowed)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let host = self.url.hostname();
+            if host.is_empty() || (host.starts_with('[') && host.ends_with(']')) {
+                return None;
+            }
+            if is_special_scheme(&self.scheme()) && host.parse::<std::net::Ipv4Addr>().is_ok() {
+                return None;
+            }
+            Some(Cow::Owned(host))
+        }
+    }
+
+    fn href(&self) -> Cow<'_, str> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let href = self.url.as_str();
+            // Match the Web serializer for an opaque path before a query or fragment.
+            if self.url.cannot_be_a_base()
+                && self.url.path().ends_with(' ')
+                && let Some(delimiter) = href.find(['?', '#'])
+                && let Some(path) = href[..delimiter].strip_suffix(' ')
+            {
+                return Cow::Owned(format!("{path}%20{}", &href[delimiter..]));
+            }
+            Cow::Borrowed(href)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            Cow::Owned(self.url.href())
+        }
+    }
+
+    fn has_root_path(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.url.path() == "/"
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.url.pathname() == "/"
+        }
+    }
+}
+
+fn is_special_scheme(scheme: &str) -> bool {
+    matches!(scheme, "http" | "https" | "ftp" | "ws" | "wss" | "file")
+}
+
 /// Validate and normalize a typed link URL, returning `Some(normalized)` when the
 /// link is valid and allowed by the host, or `None` when the confirm button should
 /// stay disabled and submission should do nothing.
 pub fn normalize_link_url(input: &str) -> Option<String> {
     let input = input.trim();
     let (parsed, padded) = resolve_url(input)?;
-    if !ALLOWED_SCHEMES.contains(&parsed.scheme()) {
+    let scheme = parsed.scheme();
+    if !ALLOWED_SCHEMES.contains(&scheme.as_ref()) {
         return None;
     }
     let candidate = if padded {
         format!("https://{input}")
     } else {
-        // Keep the input verbatim when it already has `scheme://` after its first colon
-        // or uses a non-hierarchical scheme (`tel:`, `mailto:`), so `"https://affine.pro"`
-        // does not gain a trailing slash; when `Url::parse` repairs a missing `//`
-        // (such as `"https:affine.pro"` -> `"https://affine.pro/"`), use `parsed.as_str()`
-        // and drop the empty-path `/` that `Url::parse` adds when the input had none.
+        // Keep the input for URLs with `scheme://` or an opaque scheme.
+        // Use the serialized URL when the parser adds the missing authority slashes.
         let has_authority_slashes = input
             .split_once(':')
             .is_some_and(|(_, rest)| rest.starts_with("//"));
-        if has_authority_slashes
-            || !matches!(
-                parsed.scheme(),
-                "http" | "https" | "ftp" | "ws" | "wss" | "file"
-            )
-        {
+        if has_authority_slashes || !is_special_scheme(&scheme) {
             input.to_string()
         } else {
-            let normalized = parsed.as_str();
-            if parsed.path() == "/"
-                && parsed.query().is_none()
-                && parsed.fragment().is_none()
-                && !input.ends_with('/')
-            {
+            let normalized = parsed.href();
+            // The serialized URL keeps the delimiters of empty queries and fragments.
+            if parsed.has_root_path() && !normalized.contains(['?', '#']) && !input.ends_with('/') {
                 normalized
                     .strip_suffix('/')
-                    .unwrap_or(normalized)
+                    .unwrap_or(&normalized)
                     .to_string()
             } else {
-                normalized.to_string()
+                normalized.into_owned()
             }
         }
     };
@@ -66,23 +139,24 @@ pub fn normalize_link_url(input: &str) -> Option<String> {
 /// as typed.
 pub fn database_link_url(input: &str) -> Option<String> {
     let input = input.trim();
-    let (parsed, _) = resolve_url(input).filter(|(url, _)| CELL_SCHEMES.contains(&url.scheme()))?;
-    let href = parsed.as_str();
+    let (parsed, _) =
+        resolve_url(input).filter(|(url, _)| CELL_SCHEMES.contains(&url.scheme().as_ref()))?;
+    let href = parsed.href();
     Some(match href.strip_suffix('/') {
         Some(stripped) if !input.ends_with('/') => stripped.to_string(),
-        _ => href.to_string(),
+        _ => href.into_owned(),
     })
 }
 
 /// `resolveURL` of `url.ts` with the `https://` retry of `isValidUrl`: the parsed URL and
 /// whether it got `https://`, when its host passes the TLD rules. The caller checks the scheme.
-fn resolve_url(input: &str) -> Option<(Url, bool)> {
+fn resolve_url(input: &str) -> Option<(ParsedUrl, bool)> {
     if input.is_empty() || input.chars().any(|c| c.is_ascii_control()) {
         return None;
     }
-    let (parsed, padded) = match Url::parse(input) {
-        Ok(parsed) => (parsed, false),
-        Err(_) => {
+    let (parsed, padded) = match ParsedUrl::parse(input) {
+        Some(parsed) => (parsed, false),
+        None => {
             // A failed parse that starts with a URL scheme (an ASCII letter, then letters,
             // digits, `+`, `-` or `.`) is a broken URL, such as one with a bad port or host.
             // Text before the colon that cannot be a scheme, such as `365.example.com` or
@@ -100,14 +174,15 @@ fn resolve_url(input: &str) -> Option<(Url, bool)> {
             if dot == 0 || dot + 1 >= input.len() {
                 return None;
             }
-            (Url::parse(&format!("https://{input}")).ok()?, true)
+            (ParsedUrl::parse(&format!("https://{input}"))?, true)
         }
     };
-    if padded && !matches!(parsed.host(), Some(Host::Domain(domain)) if has_tld(domain)) {
+    let domain = parsed.domain();
+    if padded && !domain.as_deref().is_some_and(has_tld) {
         return None;
     }
     if !padded
-        && let Some(Host::Domain(domain)) = parsed.host()
+        && let Some(domain) = domain.as_deref()
         && domain.contains('.')
         && !has_tld(domain)
     {
@@ -128,6 +203,41 @@ mod tests {
     use super::{database_link_url, normalize_link_url};
 
     #[test]
+    fn database_links_serialize_spaces_and_toolbar_links_keep_the_input() {
+        let cases = [
+            (
+                "mailto:a@example.com ?subject=x",
+                Some("mailto:a@example.com%20?subject=x"),
+            ),
+            (
+                "mailto:a@example.com  ?subject=x",
+                Some("mailto:a@example.com %20?subject=x"),
+            ),
+            ("tel:123 #x", Some("tel:123%20#x")),
+            (
+                "mailto:a@example.com%20?subject=x",
+                Some("mailto:a@example.com%20?subject=x"),
+            ),
+            (
+                "mailto:a@example.com?subject=a b",
+                Some("mailto:a@example.com?subject=a%20b"),
+            ),
+            (
+                "https://example.com/a ?b",
+                Some("https://example.com/a%20?b"),
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(database_link_url(input).as_deref(), expected, "{input:?}");
+            assert_eq!(
+                normalize_link_url(input).as_deref(),
+                Some(input),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
     fn link_urls_validate_and_normalize_uniformly() {
         let cases = [
             ("affine.pro", Some("https://affine.pro")),
@@ -136,6 +246,10 @@ mod tests {
             ("HTTP://Affine.Pro/a b", Some("HTTP://Affine.Pro/a b")),
             ("http://affine.pro/d", Some("http://affine.pro/d")),
             ("https:affine.pro", Some("https://affine.pro")),
+            ("https:affine.pro/?", Some("https://affine.pro/?")),
+            ("https:affine.pro/#", Some("https://affine.pro/#")),
+            ("https://example.com/?", Some("https://example.com/?")),
+            ("https://example.com/#", Some("https://example.com/#")),
             (
                 "https:affine.pro/?next=https://example.org",
                 Some("https://affine.pro/?next=https://example.org"),
@@ -168,6 +282,7 @@ mod tests {
             // Disallowed by host `sanitize_url` scheme allowlist:
             ("ftp://files.example.com", None),
             ("sftp://files.example.com/a", None),
+            ("sftp://127.0.0.1/a", None),
             ("javascript:alert(1)", None),
             ("data:text/html,hi", None),
             ("file:///etc/passwd", None),
@@ -213,6 +328,10 @@ mod tests {
                 Some("https://www.example.co.uk/a%20b"),
             ),
             ("http:example.com", Some("http://example.com")),
+            ("https:affine.pro/?", Some("https://affine.pro/?")),
+            ("https:affine.pro/#", Some("https://affine.pro/#")),
+            ("https://example.com/?", Some("https://example.com/?")),
+            ("https://example.com/#", Some("https://example.com/#")),
             ("https://example.com:443/x", Some("https://example.com/x")),
             ("http://example.com:8080", Some("http://example.com:8080")),
             (
@@ -232,6 +351,10 @@ mod tests {
                 Some("https://xn--fsqu00a.example.com"),
             ),
             (
+                "https://bücher.example.de/path",
+                Some("https://xn--bcher-kva.example.de/path"),
+            ),
+            (
                 "https://lin x@example.com",
                 Some("https://lin%20x@example.com"),
             ),
@@ -243,6 +366,8 @@ mod tests {
                 "sftp://Host.Example.org/x",
                 Some("sftp://Host.Example.org/x"),
             ),
+            ("sftp://127.0.0.1/a", None),
+            ("sftp://[::1]/a", Some("sftp://[::1]/a")),
             ("mailto:lin@example.com", Some("mailto:lin@example.com")),
             ("tel:+15550100", Some("tel:+15550100")),
             ("5a", None),

@@ -758,6 +758,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "wasm-bindgen",
+ "web-sys",
  "y-octo",
 ]
 
