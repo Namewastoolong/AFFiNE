@@ -1668,6 +1668,7 @@ mod tests {
                     assert_eq!(elements[id].text.as_deref(), Some(label), "{id}");
                 }
             });
+            app.scroll_page(-400.0);
             app.click("desktop.settings.storage.export");
             app.shell(|_, window, _| {
                 assert!(
@@ -1786,6 +1787,7 @@ mod tests {
             app.capture(&dir.join("appearance-zh-hans-light.png"));
         }
         app.click(Page::Preference.id());
+        app.scroll_page(-400.0);
         app.click("desktop.settings.preference.delete_workspace");
         app.shell(|_, window, _| {
             let desc = window.frame_snapshot().elements["desktop.settings.delete_workspace_confirm.description"]
@@ -2134,6 +2136,7 @@ mod tests {
         });
         session.click("desktop.sidebar.settings");
         session.click(Page::Preference.id());
+        session.scroll_page(-400.0);
 
         session.click("desktop.settings.preference.delete_workspace");
         session.shell(|_, window, _| {
@@ -2196,6 +2199,7 @@ mod tests {
         });
         session.window.request_frame();
         session.click(Page::Preference.id());
+        session.scroll_page(-400.0);
         session.click("desktop.settings.preference.delete_workspace");
         session.click("desktop.settings.delete_workspace_confirm.confirm");
         platform.run_until_parked();

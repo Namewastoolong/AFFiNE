@@ -434,6 +434,9 @@ fn capture_workbench_i18n_evidence() -> Result<()> {
 
 #[test]
 fn settings_account_and_storage_sync_localize_between_en_and_zh_hans() -> Result<()> {
+    const EN_SYNC_CLOUD: &str = "Sync with AFFiNE Cloud\nSome features need AFFiNE Sync. Web workspaces are saved in this browser and may be removed automatically when disk space is low. Enable AFFiNE Sync to keep this workspace safer and available across devices.";
+    const ZH_SYNC_CLOUD: &str = "通过 AFFiNE Cloud 同步\n以下功能需要 AFFiNE 同步。网页版工作区保存在当前浏览器中，磁盘空间不足时可能会被浏览器自动移除。启用 AFFiNE 同步后，可让这个工作区更稳妥，并在多设备使用。";
+
     let host = WorkbenchHost::open(ThemeMode::Light, "en")?;
     host.update_state(|state| {
         state.open_settings();
@@ -446,7 +449,7 @@ fn settings_account_and_storage_sync_localize_between_en_and_zh_hans() -> Result
     assert_eq!(
         host.snap_text("desktop.settings.storage.sync_cloud")?
             .as_deref(),
-        Some("Sync with AFFiNE Cloud")
+        Some(EN_SYNC_CLOUD)
     );
     assert_eq!(
         host.snap_text("desktop.settings.storage.enable_cloud")?
@@ -464,7 +467,7 @@ fn settings_account_and_storage_sync_localize_between_en_and_zh_hans() -> Result
     assert_eq!(
         host.snap_text("desktop.settings.storage.sync_cloud")?
             .as_deref(),
-        Some("通过 AFFiNE Cloud 同步")
+        Some(ZH_SYNC_CLOUD)
     );
     assert_eq!(
         host.snap_text("desktop.settings.storage.enable_cloud")?
@@ -482,7 +485,7 @@ fn settings_account_and_storage_sync_localize_between_en_and_zh_hans() -> Result
     assert_eq!(
         host.snap_text("desktop.settings.storage.sync_cloud")?
             .as_deref(),
-        Some("Sync with AFFiNE Cloud")
+        Some(EN_SYNC_CLOUD)
     );
     Ok(())
 }

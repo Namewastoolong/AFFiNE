@@ -7,17 +7,20 @@ use ui::{
     App, Div, Entity, FocusHandle, FontWeight, InteractiveElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use ui_i18n::Locale;
 use ui_tokens::icons;
 
 use super::{
     MODAL_ID, SettingsModal,
     account_security::retry_button,
     controls::{FocusStops, control_row, description_text, focus_stop, section},
+    navigation::bind_action,
     notifications_page::error_line,
     template_picker::{TemplateTarget, menu_state, template_selector, toggle_switch},
 };
 use crate::{
     DesktopFlexExt,
+    cloud::view::action_button,
     confirm_modal::{ConfirmFocus, OverlayScroll},
     workbench::DesktopShellView,
 };
@@ -25,6 +28,7 @@ use crate::{
 const JOURNAL_TEMPLATE_ID: &str = "desktop.settings.preference.journal_template";
 const PAGE_TEMPLATE_TOGGLE_ID: &str = "desktop.settings.preference.page_template_toggle";
 const PAGE_TEMPLATE_ID: &str = "desktop.settings.preference.page_template";
+const ENABLE_CLOUD_PREF_PANEL_ID: &str = "desktop.settings.preference.enable_cloud_panel";
 const ENABLE_CLOUD_PREF_ID: &str = "desktop.settings.preference.enable_cloud";
 const RESET_SYNC_ID: &str = "desktop.settings.preference.reset_sync";
 const DELETE_WORKSPACE_ID: &str = "desktop.settings.preference.delete_workspace";
@@ -102,6 +106,82 @@ impl DeleteWorkspacePrompt {
 }
 
 impl SettingsModal {
+    /// Shared `<EnableCloudPanel />` card (`0.27.5`) for local workspaces on
+    /// `Members`, `Preference`, and `Storage`.
+    ///
+    /// `section` already adds a `24px` gap above the card on `Preference` and
+    /// `Storage`, so `0.27.5`'s `marginTop: 24px` stays on the `Members` call
+    /// site to avoid double vertical spacing.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn enable_cloud_panel(
+        &self,
+        panel_id: &'static str,
+        button_id: &'static str,
+        workspace_id: String,
+        workspace_name: &str,
+        storage: super::WorkspaceStorage,
+        title_override: Option<&'static str>,
+        readonly: bool,
+        locale: Locale,
+        stops: &mut FocusStops,
+        window: &mut Window,
+        app: &mut App,
+    ) -> Div {
+        let palette = self.palette;
+        let enable_cloud = Key::ShellWorkbenchEnableCloud.t(locale);
+        let desc = Key::SettingsCloudEnableCloudHint.t(locale);
+        let title = match title_override {
+            Some(title) => title.to_owned(),
+            None => match storage {
+                super::WorkspaceStorage::Memory => {
+                    affine_i18n::settings_storage_memory_title(locale, &workspace_name)
+                }
+                _ => affine_i18n::desktop_menu_local_workspace_title(locale, &workspace_name),
+            },
+        };
+        let panel = div()
+            .snapshot(ui::snap_id!("{panel_id}"), Some(ui::snap_id!("{MODAL_ID}")))
+            .snapshot_text(format!("{title}\n{desc}"))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(8.0))
+            .w_full()
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .bg(palette.bg_surface)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(palette.text_secondary)
+                    .child(desc),
+            );
+        if readonly {
+            panel
+        } else {
+            let stop = focus_stop(button_id, stops, window, app);
+            let button = action_button(button_id, enable_cloud, palette, true, false)
+                .focus_visible(move |s| s.border_color(palette.text_primary))
+                .snapshot(
+                    ui::snap_id!("{button_id}"),
+                    Some(ui::snap_id!("{MODAL_ID}")),
+                )
+                .snapshot_text(enable_cloud)
+                .mt(px(4.0));
+            let shell = self.shell.downgrade();
+            panel.child(bind_action(button, stop, window, move |_, app| {
+                let _ = shell.update(app, |view, cx| {
+                    if view.state().store.active_workspace().id == workspace_id
+                        && !view.is_workspace_readonly()
+                    {
+                        view.open_enable_cloud(cx);
+                    }
+                });
+            }))
+        }
+    }
+
     pub(super) fn workspace_preference_sections(
         &self,
         stacked: bool,
@@ -125,77 +205,20 @@ impl SettingsModal {
         let profile_row = self.workspace_profile(locale, stops, window, app);
         let mut info_rows = vec![profile_row];
         info_rows.extend(labels);
-        if ws_meta.kind == crate::WorkspaceKind::Local
-            && !readonly
-            && storage != super::WorkspaceStorage::Server
+        if ws_meta.kind == crate::WorkspaceKind::Local && storage != super::WorkspaceStorage::Server
         {
-            let enable_stop = focus_stop(ENABLE_CLOUD_PREF_ID, stops, window, app);
-            let focused = enable_stop.handle.is_focused(window);
-            let keyboard = window.last_input_was_keyboard();
-            let weak_shell = self.shell.downgrade();
-            let ws_id = ws_meta.id.clone();
-            let click_shell = weak_shell.clone();
-            let click_ws = ws_id.clone();
-            let down_focus = enable_stop.handle.clone();
-            let key_stop = enable_stop.clone();
-            let btn = div()
-                .id(ENABLE_CLOUD_PREF_ID)
-                .snapshot(
-                    ui::snap_id!("{ENABLE_CLOUD_PREF_ID}"),
-                    Some(ui::snap_id!("{MODAL_ID}")),
-                )
-                .snapshot_focused(focused)
-                .snapshot_text(Key::CollabLocalShareEnableCloud.t(locale))
-                .track_focus(&enable_stop.handle)
-                .relative()
-                .h(px(32.0))
-                .px(px(10.0))
-                .flex()
-                .items_center()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(if focused && keyboard {
-                    palette.accent
-                } else {
-                    palette.border
-                })
-                .bg(palette.accent_soft)
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .hover(move |s| s.bg(palette.hover_overlay))
-                .on_mouse_down(MouseButton::Left, move |_, window, app| {
-                    window.focus(&down_focus, app);
-                })
-                .on_click(move |_, _, app| {
-                    let _ = click_shell.update(app, |shell, cx| {
-                        if shell.state().store.active_workspace().id == ws_id {
-                            shell.open_enable_cloud(cx);
-                        }
-                    });
-                })
-                .on_key_down(move |event, window, app| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space")
-                        && !event.keystroke.modifiers.modified()
-                    {
-                        key_stop.reveal(window);
-                        let _ = weak_shell.update(app, |shell, cx| {
-                            if shell.state().store.active_workspace().id == click_ws {
-                                shell.open_enable_cloud(cx);
-                            }
-                        });
-                        window.prevent_default();
-                        app.stop_propagation();
-                    }
-                })
-                .child(Key::CollabLocalShareEnableCloud.t(locale))
-                .child(enable_stop.probe());
-            info_rows.push(control_row(
-                Key::CollabLocalShareSyncAffineCloud.t(locale),
-                Key::SettingsCloudEnableCloudDesc.t(locale),
-                btn,
-                stacked,
-                palette,
+            info_rows.push(self.enable_cloud_panel(
+                ENABLE_CLOUD_PREF_PANEL_ID,
+                ENABLE_CLOUD_PREF_ID,
+                ws_meta.id.clone(),
+                &ws_meta.name,
+                storage,
+                None,
+                readonly,
+                locale,
+                stops,
+                window,
+                app,
             ));
         }
         let info_section = section(

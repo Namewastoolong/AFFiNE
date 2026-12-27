@@ -1529,4 +1529,337 @@ mod cases {
             );
         });
     }
+
+    #[test]
+    fn enable_cloud_panel_matches_across_members_preference_and_storage() {
+        let to_rgb = |color: ui::Hsla| -> [u8; 3] {
+            let rgba = ui::Rgba::from(color);
+            [
+                (rgba.r * 255.0).round() as u8,
+                (rgba.g * 255.0).round() as u8,
+                (rgba.b * 255.0).round() as u8,
+            ]
+        };
+        let assert_close = |actual: [u8; 3], expected: [u8; 3], label: &str| {
+            for c in 0..3 {
+                assert!(
+                    actual[c].abs_diff(expected[c]) <= 2,
+                    "{label}: actual={actual:?}, expected={expected:?}"
+                );
+            }
+        };
+        let pages = [
+            (
+                "members",
+                Page::Members,
+                "desktop.settings.members.local_notice",
+                "desktop.settings.members.enable_cloud",
+            ),
+            (
+                "preference",
+                Page::Preference,
+                "desktop.settings.preference.enable_cloud_panel",
+                "desktop.settings.preference.enable_cloud",
+            ),
+            (
+                "storage",
+                Page::Storage,
+                "desktop.settings.storage.sync_cloud",
+                "desktop.settings.storage.enable_cloud",
+            ),
+        ];
+
+        for theme in [ThemeMode::Light, ThemeMode::Dark] {
+            let palette = crate::palette_for(theme);
+            let expected_card = to_rgb(palette.bg_surface);
+            let expected_button = to_rgb(palette.accent);
+            let expected_focus_ring = to_rgb(palette.text_primary);
+            let shared = Rc::new(RefCell::new(MockState::default()));
+            let session = Session::new(1280, 800, theme);
+            attach_mock_cloud(&session, &shared);
+
+            let ws_name = session.shell(|view, _, _| {
+                assert_eq!(
+                    crate::settings_modal::WorkspaceStorage::of(view),
+                    crate::settings_modal::WorkspaceStorage::Memory
+                );
+                view.state().store.active_workspace().name.clone()
+            });
+            let expected_hint =
+                affine_i18n::Key::SettingsCloudEnableCloudHint.t(ui_i18n::Locale::En);
+            let expected_memory_title =
+                affine_i18n::settings_storage_memory_title(ui_i18n::Locale::En, &ws_name);
+            let expected_storage_memory_title =
+                affine_i18n::Key::CollabLocalShareSyncAffineCloud.t(ui_i18n::Locale::En);
+            let expected_device_title =
+                affine_i18n::desktop_menu_local_workspace_title(ui_i18n::Locale::En, &ws_name);
+            assert_ne!(expected_memory_title, expected_device_title);
+
+            let mut card_colors = Vec::new();
+            let mut button_colors = Vec::new();
+            for (name, page, panel_id, button_id) in pages {
+                session.click(page.id());
+                session.run_until_parked();
+                let mut sampled = None;
+                let expected_title = if page == Page::Storage {
+                    expected_storage_memory_title
+                } else {
+                    expected_memory_title.as_str()
+                };
+                session.shell(|_, window, _| {
+                    let frame = window.frame_snapshot();
+                    let panel_el = frame
+                        .elements
+                        .get(panel_id)
+                        .unwrap_or_else(|| panic!("{name} missing panel {panel_id}"));
+                    assert_eq!(
+                        panel_el.text.as_deref(),
+                        Some(format!("{expected_title}\n{expected_hint}").as_str()),
+                        "{theme:?}/{name} Memory workspace must use expected title + Enable cloud hint"
+                    );
+                    let panel = panel_el.bounds;
+                    let button = frame
+                        .elements
+                        .get(button_id)
+                        .unwrap_or_else(|| panic!("{name} missing button {button_id}"))
+                        .bounds;
+                    let img = window.render_to_image().expect("offscreen render");
+                    let scale = window.scale_factor();
+                    let sample = |x: f32, y: f32| -> [u8; 3] {
+                        let px = img
+                            .get_pixel((x * scale).round() as u32, (y * scale).round() as u32)
+                            .0;
+                        [px[0], px[1], px[2]]
+                    };
+                    let card_rgb = sample(panel.x + panel.width - 14.0, panel.y + 10.0);
+                    let btn_rgb = sample(button.x + 5.0, button.y + button.height / 2.0);
+                    sampled = Some((card_rgb, btn_rgb));
+                });
+                let (card_rgb, btn_rgb) = sampled.expect("sampled pixels");
+                assert_close(card_rgb, expected_card, &format!("{theme:?}/{name} card"));
+                assert_close(
+                    btn_rgb,
+                    expected_button,
+                    &format!("{theme:?}/{name} button"),
+                );
+                card_colors.push(card_rgb);
+                button_colors.push(btn_rgb);
+
+                session.click(button_id);
+                session.shell(|view, _, cx| {
+                    assert!(
+                        matches!(view.cloud.dialog, Some(CloudDialog::EnableCloud)),
+                        "{theme:?}/{name} click should open EnableCloud dialog"
+                    );
+                    view.cloud.dialog = None;
+                    cx.notify();
+                });
+                session.run_until_parked();
+            }
+            assert_eq!(
+                card_colors[0], card_colors[1],
+                "{theme:?} members vs preference card"
+            );
+            assert_eq!(
+                card_colors[0], card_colors[2],
+                "{theme:?} members vs storage card"
+            );
+            assert_eq!(
+                button_colors[0], button_colors[1],
+                "{theme:?} members vs preference button"
+            );
+            assert_eq!(
+                button_colors[0], button_colors[2],
+                "{theme:?} members vs storage button"
+            );
+
+            // Keyboard focus shows a visible `text_primary` border ring in Light & Dark,
+            // and Enter/Space trigger EnableCloud.
+            for (page, button_id, key) in [
+                (
+                    Page::Members,
+                    "desktop.settings.members.enable_cloud",
+                    "enter",
+                ),
+                (
+                    Page::Preference,
+                    "desktop.settings.preference.enable_cloud",
+                    "space",
+                ),
+            ] {
+                session.click(page.id());
+                session.run_until_parked();
+                let mut focused = false;
+                for _ in 0..40 {
+                    assert!(session.press_key("tab"));
+                    if session.shell(|_, window, _| {
+                        window
+                            .frame_snapshot()
+                            .elements
+                            .get(button_id)
+                            .is_some_and(|el| el.focused)
+                    }) {
+                        focused = true;
+                        break;
+                    }
+                }
+                assert!(focused, "{theme:?} failed to Tab-focus {button_id}");
+                let border_rgb = session.shell(|_, window, _| {
+                    let button = window
+                        .frame_snapshot()
+                        .elements
+                        .get(button_id)
+                        .expect("focused button")
+                        .bounds;
+                    let img = window.render_to_image().expect("offscreen render");
+                    let scale = window.scale_factor();
+                    let px = img
+                        .get_pixel(
+                            ((button.x + button.width / 2.0) * scale).round() as u32,
+                            (button.y * scale).round() as u32,
+                        )
+                        .0;
+                    [px[0], px[1], px[2]]
+                });
+                assert_close(
+                    border_rgb,
+                    expected_focus_ring,
+                    &format!("{theme:?}/{button_id} focus_visible border"),
+                );
+                assert!(session.press_key(key));
+                session.shell(|view, _, cx| {
+                    assert!(
+                        matches!(view.cloud.dialog, Some(CloudDialog::EnableCloud)),
+                        "{theme:?}/{button_id} {key} should open EnableCloud dialog"
+                    );
+                    view.cloud.dialog = None;
+                    cx.notify();
+                });
+                session.run_until_parked();
+            }
+
+            // Binding a local writer switches WorkspaceStorage::of to Device and updates the
+            // heading to `desktop_menu_local_workspace_title` across all three pages.
+            session.shell(|view, _, cx| {
+                let ws_id = view.state().store.active_workspace().id.clone();
+                let local_session = std::sync::Arc::new(std::sync::Mutex::new(
+                    affine_client::WorkspaceSession::new(
+                        &ws_id,
+                        "lin",
+                        1,
+                        affine_client::HostKind::Native,
+                        "",
+                        "",
+                        1,
+                    )
+                    .expect("local workspace session"),
+                ));
+                view.state
+                    .store
+                    .bind_writer(crate::doc_store::SessionWriter::new(
+                        ws_id,
+                        local_session,
+                        Default::default(),
+                        1_000,
+                    ));
+                assert_eq!(
+                    crate::settings_modal::WorkspaceStorage::of(view),
+                    crate::settings_modal::WorkspaceStorage::Device
+                );
+                cx.notify();
+            });
+            session.run_until_parked();
+            for (name, page, panel_id, _) in pages {
+                session.click(page.id());
+                session.run_until_parked();
+                session.shell(|_, window, _| {
+                    let text = window
+                        .frame_snapshot()
+                        .elements
+                        .get(panel_id)
+                        .unwrap_or_else(|| panic!("device/{name} missing panel {panel_id}"))
+                        .text
+                        .as_deref();
+                    assert_eq!(
+                        text,
+                        Some(format!("{expected_device_title}\n{expected_hint}").as_str()),
+                        "{theme:?}/{name} Device workspace must use local_workspace_title + Enable cloud hint"
+                    );
+                });
+            }
+
+            // Non-English locale (`fr`) renders the same localized CTA and Enable cloud hint on all three pages.
+            if theme == ThemeMode::Light {
+                let expected_fr =
+                    affine_i18n::Key::ShellWorkbenchEnableCloud.t(ui_i18n::Locale::Fr);
+                let expected_en =
+                    affine_i18n::Key::ShellWorkbenchEnableCloud.t(ui_i18n::Locale::En);
+                let expected_fr_hint =
+                    affine_i18n::Key::SettingsCloudEnableCloudHint.t(ui_i18n::Locale::Fr);
+                assert_ne!(expected_fr, expected_en);
+                assert_ne!(expected_fr_hint, expected_hint);
+                session.shell(|view, _, cx| {
+                    view.set_display_language("fr", cx);
+                });
+                session.run_until_parked();
+                for (name, page, panel_id, button_id) in pages {
+                    session.click(page.id());
+                    session.run_until_parked();
+                    session.shell(|_, window, _| {
+                        let elements = &window.frame_snapshot().elements;
+                        let text = elements
+                            .get(button_id)
+                            .unwrap_or_else(|| panic!("fr/{name} missing button {button_id}"))
+                            .text
+                            .as_deref();
+                        assert_eq!(
+                            text,
+                            Some(expected_fr),
+                            "fr/{name} button must use localized ShellWorkbenchEnableCloud"
+                        );
+                        let panel_text = elements
+                            .get(panel_id)
+                            .unwrap_or_else(|| panic!("fr/{name} missing panel {panel_id}"))
+                            .text
+                            .as_deref()
+                            .unwrap_or_default();
+                        assert!(
+                            panel_text.contains(expected_fr_hint),
+                            "fr/{name} panel must use localized SettingsCloudEnableCloudHint: {panel_text:?}"
+                        );
+                    });
+                }
+                session.shell(|view, _, cx| {
+                    view.set_display_language("en", cx);
+                });
+                session.run_until_parked();
+            }
+
+            // Cloud workspace hides the local Enable Cloud panel on all three pages.
+            session.shell(|view, _, cx| {
+                view.select_cloud_workspace(
+                    test_scope(),
+                    "ws-cloud".into(),
+                    "Cloud Team".into(),
+                    cx,
+                );
+            });
+            session.run_until_parked();
+            for (name, page, panel_id, button_id) in pages {
+                session.click(page.id());
+                session.run_until_parked();
+                session.shell(|_, window, _| {
+                    let elements = &window.frame_snapshot().elements;
+                    assert!(
+                        !elements.contains_key(panel_id),
+                        "{theme:?}/{name} cloud workspace must hide {panel_id}"
+                    );
+                    assert!(
+                        !elements.contains_key(button_id),
+                        "{theme:?}/{name} cloud workspace must hide {button_id}"
+                    );
+                });
+            }
+        }
+    }
 }

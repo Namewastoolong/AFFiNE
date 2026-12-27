@@ -431,6 +431,7 @@ fn failed_archive_aborts_local_workspace_deletion_and_preserves_state_until_retr
         Some("stat /Users/alice/deleted-workspaces/ws.affine: disk full (os error 28)".into());
     app.click(Page::Preference.id());
     app.run_until_parked();
+    app.scroll_page(-400.0);
     assert!(
         frame(&app)
             .elements
@@ -603,6 +604,7 @@ fn async_workspace_delete_does_not_block_ui_locks_modal_and_deletes_original_id_
     port.0.borrow_mut().hold_archive = true;
     app.click(Page::Preference.id());
     app.run_until_parked();
+    app.scroll_page(-400.0);
     app.click("desktop.settings.preference.delete_workspace");
     app.run_until_parked();
     app.click("desktop.settings.delete_workspace_confirm.confirm");

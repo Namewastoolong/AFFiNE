@@ -1,12 +1,11 @@
 //! Workspace storage, local storage use, and backup export.
 
 use affine_i18n::Key;
-use ui::{App, Div, InteractiveElement, ParentElement, Styled, Window, px};
+use ui::{App, Div, InteractiveElement, Window};
 
 use super::{
     MODAL_ID, SettingsModal, WorkspaceStorage, WorkspaceSummary,
-    controls::{FocusStops, control_row, section},
-    navigation::action,
+    controls::{FocusStops, section},
     pages::setting_row,
 };
 
@@ -48,7 +47,7 @@ fn format_bytes(len: usize) -> String {
 impl SettingsModal {
     pub(super) fn workspace_storage_sections(
         &self,
-        stacked: bool,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] stacked: bool,
         stops: &mut FocusStops,
         window: &mut Window,
         app: &mut App,
@@ -85,37 +84,24 @@ impl SettingsModal {
             && storage != WorkspaceStorage::Backup
             && storage != WorkspaceStorage::Server
         {
-            let shell = self.shell.downgrade();
-            let workspace_id = workspace.id.clone();
-            let button = action(ENABLE_CLOUD, palette, stops, window, app, move |_, app| {
-                let _ = shell.update(app, |shell, cx| {
-                    if shell.state().store.active_workspace().id == workspace_id {
-                        shell.open_enable_cloud(cx);
-                    }
-                });
-            })
-            .snapshot_text(Key::CollabLocalShareEnableCloud.t(locale))
-            .h(px(32.0))
-            .px(px(10.0))
-            .flex_shrink(0.0)
-            .bg(palette.accent_soft)
-            .child(Key::CollabLocalShareEnableCloud.t(locale));
-            sections.push(section(
-                None,
-                [control_row(
-                    Key::CollabLocalShareSyncAffineCloud.t(locale),
-                    Key::SettingsStorageSyncCloudDesc.t(locale),
-                    button,
-                    stacked,
-                    palette,
-                )
-                .snapshot(
-                    ui::snap_id!("desktop.settings.storage.sync_cloud"),
-                    Some(ui::snap_id!("{MODAL_ID}")),
-                )
-                .snapshot_text(Key::CollabLocalShareSyncAffineCloud.t(locale))],
-                palette,
-            ));
+            let readonly = shell.is_workspace_readonly();
+            // `desktop.settings.storage.panel` above already shows the in-memory session heading.
+            let title_override = (storage == WorkspaceStorage::Memory)
+                .then(|| Key::CollabLocalShareSyncAffineCloud.t(locale));
+            let panel = self.enable_cloud_panel(
+                "desktop.settings.storage.sync_cloud",
+                ENABLE_CLOUD,
+                workspace.id.clone(),
+                &workspace.name,
+                storage,
+                title_override,
+                readonly,
+                locale,
+                stops,
+                window,
+                app,
+            );
+            sections.push(section(None, [panel], palette));
         }
         #[cfg(not(target_arch = "wasm32"))]
         if !web {

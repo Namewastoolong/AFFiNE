@@ -17,9 +17,8 @@ use ui_kit::VirtualList;
 
 use super::{
     MODAL_ID, Page, SettingsModal,
-    controls::{FocusStops, ScrollRegion, focus_stop, section},
+    controls::{FocusStops, ScrollRegion, section},
     members_rows::member_row_height,
-    navigation::bind_action,
 };
 use crate::{
     DesktopFlexExt, DesktopPalette,
@@ -39,54 +38,29 @@ impl SettingsModal {
         let view = self.shell.read(app);
         let workspace = view.state().store.active_workspace();
         if workspace.kind != WorkspaceKind::Cloud {
-            let enable_cloud = Key::ShellWorkbenchEnableCloud.t(locale);
             let workspace_id = workspace.id.clone();
+            let workspace_name = workspace.name.clone();
+            let storage = super::WorkspaceStorage::of(view);
             let readonly = view.is_workspace_readonly();
-            let title = affine_i18n::desktop_menu_local_workspace_title(locale, &workspace.name);
             let intro = div().font_weight(FontWeight::SEMIBOLD).child(format!(
                 "{} (0)",
                 Key::SettingsWorkspaceMembersTitle.t(locale)
             ));
-            let panel = div()
-                .snapshot(
-                    ui::snap_id!("desktop.settings.members.local_notice"),
-                    Some(ui::snap_id!("{MODAL_ID}")),
-                )
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(8.0))
-                .w_full()
-                .mt(px(24.0))
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(palette.bg_sidebar)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(palette.text_secondary)
-                        .child(Key::SettingsWorkspaceLocalNotice.t(locale)),
-                );
-            let panel = if readonly {
-                panel
-            } else {
-                let id = "desktop.settings.members.enable_cloud";
-                let stop = focus_stop(id, stops, window, app);
-                let button = action_button(id, enable_cloud, palette, true, false)
-                    .snapshot_text(enable_cloud);
-                let shell = self.shell.downgrade();
-                panel.child(bind_action(button, stop, window, move |_, app| {
-                    let _ = shell.update(app, |view, cx| {
-                        if view.state().store.active_workspace().id == workspace_id
-                            && !view.is_workspace_readonly()
-                        {
-                            view.open_enable_cloud(cx);
-                        }
-                    });
-                }))
-            };
-            return vec![section(None, [intro, panel], palette)];
+            let panel = self.enable_cloud_panel(
+                "desktop.settings.members.local_notice",
+                "desktop.settings.members.enable_cloud",
+                workspace_id,
+                &workspace_name,
+                storage,
+                None,
+                readonly,
+                locale,
+                stops,
+                window,
+                app,
+            );
+            // Offset the card below the "Members (0)" heading.
+            return vec![section(None, [intro, panel.mt(px(24.0))], palette)];
         }
 
         let active_cloud = self.shell.read(app).active_cloud_workspace();

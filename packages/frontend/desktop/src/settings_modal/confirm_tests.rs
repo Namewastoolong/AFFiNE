@@ -21,7 +21,10 @@ fn settings_confirmations_cover_the_window_and_darken_the_dialog_edge() {
         (
             "workspace",
             Page::Preference,
-            |app| app.click("desktop.settings.preference.delete_workspace"),
+            |app| {
+                app.scroll_page(-400.0);
+                app.click("desktop.settings.preference.delete_workspace");
+            },
             "desktop.settings.delete_workspace_confirm",
         ),
     ];
