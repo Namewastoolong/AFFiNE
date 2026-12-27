@@ -1,4 +1,5 @@
 mod all_docs_filters;
+mod body_view;
 mod cache;
 mod collection_create;
 #[cfg(test)]
@@ -34,18 +35,13 @@ pub(super) mod text_field;
 
 use super::illustrations::{EmptyLayoutSpec, empty_action_button, render_empty_layout};
 
-use std::{
-    hash::{DefaultHasher, Hash, Hasher},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{rc::Rc, sync::Arc};
 
-use affine_i18n::Key;
 use ui::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, Context, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, px,
 };
-use ui_tokens::{FONT_SANS, icons, illustrations::IllustrationId};
+use ui_tokens::{FONT_SANS, icons};
 
 use cache::ExplorerOrderCache;
 pub(crate) use cache::ExplorerOrderLru;
@@ -67,7 +63,7 @@ use super::{
     PaneLocation, button, display_time,
     doc_order::{DocOrder, order_docs},
     journals::LocalZone,
-    masonry::{MasonryGroupInput, MasonryLayout, MasonryLayoutKey, masonry_scroll},
+    masonry::{MasonryGroupInput, MasonryLayout, MasonryLayoutKey, PlacedCard, masonry_scroll},
     max_width, menu_button, normalize_timestamp, resolve_tag_color as resolve_overview_tag_color,
     scroll::{DocRowKey, RowStyle, doc_identity, virtual_scroll_at_width},
     selection_icon, update_tag, vertical_scroll,
@@ -75,7 +71,6 @@ use super::{
 use crate::{
     DesktopPalette,
     doc_store::{ExplorerRouteScope, ExplorerViewMode, PageWidth},
-    motion::anchored_overlay::{AnchoredOverlay, OverlayPlacement},
     split_view::DesktopRoute,
     workbench::DesktopShellView,
 };
@@ -337,117 +332,19 @@ impl RenderOnce for DocsExplorer {
             .text_color(palette.text_primary);
 
         let can_split = viewport_size.width >= px(640.0);
-        let mut popup_submenu = None;
-        let popup_menu = if let Some(popup) = controls.state.read(app).popup.as_ref() {
-            let anchor = popup.anchor.clone();
-            Some(match &popup.menu {
-                Menu::Row(_) | Menu::Tag if overview => overview_controls::render_popup(
-                    popup,
-                    &controls,
-                    (palette, theme, writable, can_split),
-                    app,
-                ),
-                Menu::Display => {
-                    let custom_defs = cached
-                        .as_ref()
-                        .map(|c| c.props.custom_defs.clone())
-                        .unwrap_or_default();
-                    let (menu, submenu) = render_display_menu(
-                        &controls,
-                        (
-                            scope,
-                            self.view_picker && !matches!(on_route, DesktopRoute::Tag(_)),
-                        ),
-                        (palette, theme, writable, can_split),
-                        &custom_defs,
-                        &controls.display_menu,
-                        window,
-                        app,
-                    );
-                    let submenu_bounds = controls.display_menu.read(app).submenu_bounds.clone();
-                    if let Some(sub) = submenu {
-                        let trigger_bounds = controls
-                            .display_menu
-                            .read(app)
-                            .submenu_trigger_bounds
-                            .clone();
-                        let dm = controls.display_menu.clone();
-                        popup_submenu = Some(
-                            AnchoredOverlay::for_trigger(
-                                trigger_bounds,
-                                OverlayPlacement::Submenu,
-                                sub,
-                            )
-                            .margin(px(8.0))
-                            .priority(1)
-                            .bounds_out(submenu_bounds.clone())
-                            .on_missing_trigger(move |_, app| {
-                                dm.update(app, |m, cx| {
-                                    if m.active_submenu.take().is_some() {
-                                        m.set_focus_submenu_first(false);
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .into_any_element(),
-                        );
-                    } else {
-                        submenu_bounds.set(None);
-                    }
-                    anchor
-                        .place(menu, MenuPlacement::ScrollableEnd, &controls.state)
-                        .ignore_bounds(submenu_bounds)
-                        .into_any_element()
-                }
-                Menu::AddPinnedCollection => {
-                    let menu = render_add_pinned_menu(
-                        MenuAnchor::available_height(viewport_size),
-                        &controls,
-                        (palette, theme, writable),
-                        app,
-                    );
-                    anchor
-                        .place(menu, MenuPlacement::Start, &controls.state)
-                        .into_any_element()
-                }
-                menu => {
-                    let store = &self.shell.read(app).state.store;
-                    let tags = controls
-                        .state
-                        .read(app)
-                        .tag_menu
-                        .borrow_mut()
-                        .rows(&controls, menu, theme, app);
-                    let favorite = match menu {
-                        Menu::Row(id) => store.get_doc(id).is_some_and(|doc| doc.meta.is_favorite),
-                        _ => false,
-                    };
-                    let placement = if matches!(menu, Menu::NewDoc | Menu::Row(_)) {
-                        MenuPlacement::End
-                    } else {
-                        MenuPlacement::Start
-                    };
-                    let menu = render_menu(
-                        popup,
-                        &controls,
-                        palette,
-                        (writable, can_split, favorite),
-                        &tags,
-                        cached
-                            .as_ref()
-                            .map(|cached| Rc::clone(&cached.order_ids))
-                            .unwrap_or_default(),
-                        (theme, MenuAnchor::available_height(viewport_size)),
-                        app,
-                    );
-                    anchor
-                        .place(menu, placement, &controls.state)
-                        .into_any_element()
-                }
-            })
-        } else {
-            None
-        };
+        let (popup_menu, popup_submenu) = body_view::render_popup_overlay(
+            &self.shell,
+            &controls,
+            cached.as_ref(),
+            &on_route,
+            scope,
+            self.view_picker,
+            overview,
+            (palette, theme, writable, can_split),
+            viewport_size,
+            window,
+            app,
+        );
 
         let mut filter_menu = None;
         if all_docs && !compact_height {
@@ -488,60 +385,12 @@ impl RenderOnce for DocsExplorer {
             .as_ref()
             .is_some_and(|cached| cached.order_ids.is_empty())
             .then(|| {
-                let (illustration, title, description, actions) = if placeholder {
-                    (
-                        IllustrationId::CollectionDetail,
-                        Key::ShellWorkbenchEmptyCollection.t(locale),
-                        Key::ShellEmptyCollectionDetailDescription.t(locale),
-                        collection_empty_actions(
-                            &on_route, &controls, palette, theme, writable, app,
-                        ),
-                    )
-                } else if let DesktopRoute::Tag(tag_id) = &on_route {
-                    let new_doc_btn = empty_action_button(
-                        (
-                            "desktop.explorer.tag.new_doc",
-                            ui::snap_id!("desktop.explorer.tag.new_doc"),
-                        ),
-                        ui::snap_id!("desktop.workbench"),
-                        icons::ALL_DOCS,
-                        Key::ShellWorkbenchNewDoc.t(locale),
-                        palette,
-                        theme,
-                        writable,
-                    )
-                    .when(writable, |b| {
-                        b.on_click(controls.new_doc_with_tag(tag_id.clone()))
-                    })
-                    .into_any_element();
-                    (
-                        IllustrationId::Docs,
-                        Key::ShellEmptyDocsTitle.t(locale),
-                        Key::ShellEmptyDocsAllDescription.t(locale),
-                        vec![new_doc_btn],
-                    )
-                } else {
-                    (
-                        IllustrationId::Docs,
-                        Key::ShellEmptyDocsTitle.t(locale),
-                        Key::ShellEmptyDocsAllDescription.t(locale),
-                        Vec::new(),
-                    )
-                };
-                render_empty_layout(
-                    EmptyLayoutSpec {
-                        illustration,
-                        title,
-                        description,
-                        illustration_snapshot: ui::snap_id!("desktop.explorer.empty_illustration"),
-                        title_snapshot: ui::snap_id!("desktop.explorer.empty_title"),
-                        description_snapshot: ui::snap_id!("desktop.explorer.empty_description"),
-                        snapshot_parent: ui::snap_id!("desktop.workbench"),
-                        actions,
-                    },
+                body_view::render_empty_view(
                     &self.shell,
-                    palette,
-                    theme,
+                    &controls,
+                    &on_route,
+                    placeholder,
+                    (locale, palette, theme, writable),
                     window,
                     app,
                 )
@@ -594,160 +443,21 @@ impl RenderOnce for DocsExplorer {
                 app,
             ))
         } else if let Some(cached) = cached.filter(|cached| !cached.order_ids.is_empty()) {
-            let render_controls = controls.clone();
-            let selecting_rows = selecting && writable;
-            let grouped = prefs.group_by.is_some();
-            if view_mode == ExplorerViewMode::Masonry {
-                let location = &controls.location;
-                let scope_key: SharedString = match &on_route {
-                    DesktopRoute::Collection(id) => format!("collection:{id}").into(),
-                    DesktopRoute::Tag(id) => format!("tag:{id}").into(),
-                    _ => active_pinned_col.as_deref().map_or_else(
-                        || SharedString::new_static("all_docs"),
-                        |pin| format!("all_docs:pinned:{pin}").into(),
-                    ),
-                };
-                let collapsed_rev = grouped
-                    .then(|| controls.state.read(app).collapsed_groups.rev())
-                    .unwrap_or(0);
-                let base_key = MasonryLayoutKey {
-                    workspace_id: SharedString::from(location.workspace.as_str()),
-                    scope_key,
-                    layout_gen: cached.layout_gen,
-                    order_len: cached.order_ids.len(),
-                    group_by: prefs.group_by.clone(),
-                    collapsed_rev,
-                    available_width_bits: 0,
-                    scale_factor_bits: 0,
-                    rem_size_bits: 0,
-                };
-                let masonry_state_key = location.key("desktop.explorer.masonry.layout");
-                let cached = Rc::new(cached);
-                let compute_cached = Rc::clone(&cached);
-                let collapsed_snapshot =
-                    grouped.then(|| controls.state.read(app).collapsed_groups.clone());
-                let compute_layout = move |avail_w: f32| {
-                    if let Some(ref collapsed) = collapsed_snapshot {
-                        let inputs: Vec<MasonryGroupInput<'_>> = compute_cached
-                            .groups
-                            .iter()
-                            .map(|g| MasonryGroupInput {
-                                doc_ids: &g.doc_ids,
-                                collapsed: collapsed.contains(&g.key),
-                            })
-                            .collect();
-                        MasonryLayout::compute_groups(avail_w, &inputs)
-                    } else {
-                        MasonryLayout::compute_ungrouped(avail_w, &compute_cached.order_ids)
-                    }
-                };
-                let card_cached = Rc::clone(&cached);
-                let card_controls = render_controls.clone();
-                let card_prefs = prefs.clone();
-                let render_card = move |placed: super::masonry::PlacedCard, app: &App| {
-                    let (group, doc_id) = match placed.group_idx {
-                        Some(g) => card_cached
-                            .groups
-                            .get(g as usize)
-                            .map_or((None, None), |grp| {
-                                (
-                                    Some(grp.key.as_str()),
-                                    grp.doc_ids.get(placed.item_idx as usize),
-                                )
-                            }),
-                        None => (None, card_cached.order_ids.get(placed.item_idx as usize)),
-                    };
-                    let Some(doc_id) = doc_id else {
-                        return div().into_any_element();
-                    };
-                    doc_card(
-                        doc_id,
-                        group,
-                        (writable, can_split),
-                        None,
-                        &card_cached,
-                        &card_prefs,
-                        t,
-                        palette,
-                        &card_controls,
-                        app,
-                    )
-                };
-                let header_cached = Rc::clone(&cached);
-                let render_header = move |group_idx: usize, app: &App| {
-                    let Some(group) = header_cached.groups.get(group_idx) else {
-                        return div().into_any_element();
-                    };
-                    let state = render_controls.state.read(app);
-                    let collapsed = state.collapsed_groups.contains(&group.key);
-                    grouping::render_group_header(
-                        group,
-                        collapsed,
-                        (state.selecting && writable, writable),
-                        &state.selected,
-                        palette,
-                        &render_controls,
-                        app,
-                    )
-                };
-                root.child(masonry_scroll(
-                    scroll_key,
-                    masonry_state_key,
-                    base_key,
-                    palette.bg_canvas,
-                    compute_layout,
-                    render_card,
-                    render_header,
-                ))
-            } else {
-                let style = if grid {
-                    RowStyle::Grid {
-                        selecting: selecting_rows,
-                    }
-                } else {
-                    RowStyle::List {
-                        selecting: selecting_rows,
-                    }
-                };
-                let location = &controls.location;
-                let mut key = DefaultHasher::new();
-                (
-                    &location.workspace,
-                    location.pane,
-                    location.tab,
-                    std::mem::discriminant(&on_route),
-                    match &on_route {
-                        DesktopRoute::Doc(id)
-                        | DesktopRoute::Collection(id)
-                        | DesktopRoute::Tag(id) => Some(id),
-                        _ => None,
-                    },
-                    prefs.row_layout_hash(),
-                    grouped,
-                    active_pinned_col.as_deref().unwrap_or_default(),
-                )
-                    .hash(&mut key);
-                let list_scroll = virtual_scroll_at_width(
-                    scroll_key,
-                    ("desktop.explorer.scroll.layout", key.finish()),
-                    Rc::clone(&cached.row_keys),
-                    style,
-                    move |key, width, app| {
-                        doc_row(
-                            key,
-                            (grid, writable, can_split),
-                            (padding_x, width.into()),
-                            &cached,
-                            &prefs,
-                            t,
-                            palette,
-                            &render_controls,
-                            app,
-                        )
-                    },
-                );
-                root.child(wrap_list_scroll(list_scroll, grid, padding_x))
-            }
+            body_view::render_scroll_body(
+                root,
+                scroll_key,
+                cached,
+                &controls,
+                &on_route,
+                active_pinned_col.as_deref(),
+                view_mode,
+                prefs,
+                (grid, selecting, writable, can_split),
+                padding_x,
+                t,
+                palette,
+                app,
+            )
         } else if let Some(empty_view) = empty_view {
             root.child(empty_view)
         } else {
