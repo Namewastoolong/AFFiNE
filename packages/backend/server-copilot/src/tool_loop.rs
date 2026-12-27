@@ -309,3 +309,51 @@ pub fn merge_tool_calls(acc: &mut Vec<UpstreamToolCall>, incoming: Vec<UpstreamT
   }
   Ok(())
 }
+
+/// Applies confirmed final tool calls from a stream, replacing accumulated
+/// argument fragments for matching slots and re-checking per-call and
+/// per-round argument byte budgets.
+pub(super) fn apply_final_tool_calls(
+  acc: &mut Vec<UpstreamToolCall>,
+  finals: Vec<UpstreamToolCall>,
+) -> Result<(), DomainError> {
+  let mut total_arg_bytes: usize = acc.iter().map(|c| c.arguments.len()).sum();
+  for call in finals {
+    let target_pos = call
+      .index
+      .and_then(|idx| acc.iter().position(|existing| existing.index == Some(idx)))
+      .or_else(|| {
+        (!call.id.is_empty())
+          .then(|| acc.iter().position(|existing| existing.id == call.id))
+          .flatten()
+      });
+
+    if let Some(pos) = target_pos {
+      let existing = &mut acc[pos];
+      if !call.id.is_empty() {
+        existing.id = call.id;
+      }
+      if !call.name.is_empty() {
+        existing.name = call.name;
+      }
+      let next_total = total_arg_bytes
+        .saturating_sub(existing.arguments.len())
+        .saturating_add(call.arguments.len());
+      if call.arguments.len() > MAX_TOOL_ARGS_BYTES || next_total > MAX_ROUND_TOOL_ARGS_BYTES {
+        return Err(DomainError::Internal("copilot_failed_to_generate_text".to_owned()));
+      }
+      total_arg_bytes = next_total;
+      existing.arguments = call.arguments;
+    } else {
+      if acc.len() >= MAX_TOOL_CALLS_PER_ROUND
+        || call.arguments.len() > MAX_TOOL_ARGS_BYTES
+        || total_arg_bytes.saturating_add(call.arguments.len()) > MAX_ROUND_TOOL_ARGS_BYTES
+      {
+        return Err(DomainError::Internal("copilot_failed_to_generate_text".to_owned()));
+      }
+      total_arg_bytes += call.arguments.len();
+      acc.push(call);
+    }
+  }
+  Ok(())
+}

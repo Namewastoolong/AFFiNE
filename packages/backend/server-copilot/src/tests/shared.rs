@@ -1585,3 +1585,728 @@ async fn hydrate_upstream_messages_handles_custom_system_and_legacy_action_templ
     }
   }
 }
+
+#[test]
+fn four_protocol_request_building_preserves_v0275_contracts() {
+  use serde_json::json;
+
+  let client = reqwest::Client::new();
+  let schema = json!({
+    "type": "object",
+    "properties": { "answer": { "type": "string" } },
+    "required": ["answer"]
+  });
+  let tools = vec![json!({
+    "type": "function",
+    "function": {
+      "name": "doc_read",
+      "description": "Read a doc",
+      "parameters": { "type": "object", "properties": { "doc_id": { "type": "string" } }, "required": ["doc_id"] }
+    }
+  })];
+  let messages = vec![
+    json!({ "role": "system", "content": "Be concise." }),
+    json!({
+      "role": "user",
+      "content": "Inspect",
+      "media_parts": [
+        { "mime": "image/png", "data": "iVBORw0KGgo=" },
+        { "mime": "application/pdf", "filename": "spec.pdf", "data": "JVBERi0=" }
+      ]
+    }),
+    json!({
+      "role": "assistant",
+      "content": "Reading both.",
+      "tool_calls": [
+        { "id": "call_1", "type": "function", "function": { "name": "doc_read", "arguments": "{\"doc_id\":\"d1\"}" } },
+        { "id": "call_2", "type": "function", "function": { "name": "doc_read", "arguments": "{\"doc_id\":\"d2\"}" } }
+      ]
+    }),
+    json!({ "role": "tool", "tool_call_id": "call_1", "tool_name": "doc_read", "content": "{\"ok\":1}" }),
+    json!({ "role": "tool", "tool_call_id": "call_2", "tool_name": "doc_read", "content": "{\"ok\":2}" }),
+  ];
+
+  // 1. URL normalization with reverse-proxy subpaths, headers, tools, schema, and PDF/image preservation.
+  let url_cases = [
+    (
+      protocol::UpstreamProtocol::OpenAiChatCompletions,
+      "openai",
+      "gpt-4o-mini",
+      "https://proxy.example.com/custom",
+      "https://proxy.example.com/custom/v1/chat/completions",
+      "authorization",
+      "Bearer sk-test",
+    ),
+    (
+      protocol::UpstreamProtocol::OpenAiChatCompletions,
+      "openai",
+      "gpt-4o-mini",
+      "https://proxy.example.com/custom/v1/",
+      "https://proxy.example.com/custom/v1/chat/completions",
+      "authorization",
+      "Bearer sk-test",
+    ),
+    (
+      protocol::UpstreamProtocol::OpenAiResponses,
+      "openai",
+      "gpt-4o-mini",
+      "https://proxy.example.com/custom",
+      "https://proxy.example.com/custom/v1/responses",
+      "authorization",
+      "Bearer sk-test",
+    ),
+    (
+      protocol::UpstreamProtocol::AnthropicMessages,
+      "anthropic",
+      "claude-sonnet-4-5",
+      "https://proxy.example.com/anth/v1",
+      "https://proxy.example.com/anth/v1/messages",
+      "x-api-key",
+      "sk-test",
+    ),
+    (
+      protocol::UpstreamProtocol::AnthropicMessages,
+      "anthropic",
+      "claude-sonnet-4-5",
+      "https://proxy.example.com/anth",
+      "https://proxy.example.com/anth/v1/messages",
+      "x-api-key",
+      "sk-test",
+    ),
+    (
+      protocol::UpstreamProtocol::GeminiStreamGenerateContent,
+      "google",
+      "gemini-2.5-flash",
+      "https://proxy.example.com/gem",
+      "https://proxy.example.com/gem/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+      "x-goog-api-key",
+      "sk-test",
+    ),
+    (
+      protocol::UpstreamProtocol::GeminiStreamGenerateContent,
+      "google",
+      "gemini-2.5-flash",
+      "https://proxy.example.com/gem/v1beta/",
+      "https://proxy.example.com/gem/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+      "x-goog-api-key",
+      "sk-test",
+    ),
+  ];
+
+  for (proto, provider, model, base_url, expected_url, auth_header, auth_val) in url_cases {
+    let target = StreamTarget {
+      base_url: base_url.to_string(),
+      byok_endpoint: Some(ByokEndpoint::ProviderDefault),
+      api_key: Zeroizing::new("sk-test".to_string()),
+      provider: provider.to_string(),
+      model: model.to_string(),
+      using_byok: true,
+      provider_source: "byok_server",
+      requires_unlimited_copilot: false,
+      prompt_reasoning_effort: None,
+    };
+    let req = build_upstream_request_with_tools(&client, &target, proto, &messages, Some(&schema), Some(&tools))
+      .unwrap()
+      .build()
+      .unwrap();
+    assert_eq!(req.url().as_str(), expected_url, "{proto:?} {base_url}");
+    assert_eq!(
+      req.headers().get(auth_header).and_then(|v| v.to_str().ok()),
+      Some(auth_val),
+      "{proto:?} auth header"
+    );
+    let body: serde_json::Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+    let body_text = body.to_string();
+    assert!(body_text.contains("iVBORw0KGgo="), "{proto:?} missing image");
+    assert!(body_text.contains("JVBERi0="), "{proto:?} missing PDF");
+    assert!(body_text.contains("doc_read"), "{proto:?} missing tool");
+    match proto {
+      protocol::UpstreamProtocol::OpenAiChatCompletions => {
+        assert_eq!(
+          body.pointer("/response_format/type").and_then(|v| v.as_str()),
+          Some("json_schema")
+        );
+      }
+      protocol::UpstreamProtocol::OpenAiResponses => {
+        assert_eq!(
+          body.pointer("/text/format/type").and_then(|v| v.as_str()),
+          Some("json_schema")
+        );
+      }
+      protocol::UpstreamProtocol::AnthropicMessages => {
+        assert_eq!(
+          req.headers().get("anthropic-version").and_then(|v| v.to_str().ok()),
+          Some("2023-06-01")
+        );
+        assert!(
+          body["system"]
+            .to_string()
+            .contains("Respond ONLY with a valid JSON object matching schema:"),
+          "Anthropic must keep explicit schema system instruction"
+        );
+        // Two consecutive tool results must merge into one user message.
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 3, "Anthropic messages: {msgs:?}");
+        assert_eq!(msgs[2]["role"], "user");
+        assert_eq!(msgs[2]["content"].as_array().unwrap().len(), 2);
+      }
+      protocol::UpstreamProtocol::GeminiStreamGenerateContent => {
+        assert_eq!(
+          body
+            .pointer("/generationConfig/responseMimeType")
+            .and_then(|v| v.as_str()),
+          Some("application/json")
+        );
+        let contents = body["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 3, "Gemini contents: {contents:?}");
+        assert_eq!(contents[2]["role"], "user");
+        assert_eq!(contents[2]["parts"].as_array().unwrap().len(), 2);
+      }
+    }
+  }
+
+  // 2. Reasoning gating: OpenAiCompatible suppresses default effort; managed/ProviderDefault emits for AlwaysOn even on custom host.
+  let simple_msg = [json!({ "role": "user", "content": "hi" })];
+  let compat_target = StreamTarget {
+    base_url: "https://compat.example.com".to_string(),
+    byok_endpoint: Some(ByokEndpoint::OpenAiCompatible {
+      url: "https://compat.example.com".to_string(),
+      dialect: Some("chat_completions".to_string()),
+    }),
+    api_key: Zeroizing::new("sk-test".to_string()),
+    provider: "openai".to_string(),
+    model: "o3".to_string(),
+    using_byok: true,
+    provider_source: "byok_server",
+    requires_unlimited_copilot: false,
+    prompt_reasoning_effort: Some("low"),
+  };
+  let compat_req = build_upstream_request_with_tools(
+    &client,
+    &compat_target,
+    protocol::UpstreamProtocol::OpenAiChatCompletions,
+    &simple_msg,
+    None,
+    None,
+  )
+  .unwrap()
+  .build()
+  .unwrap();
+  let compat_body: serde_json::Value = serde_json::from_slice(compat_req.body().unwrap().as_bytes().unwrap()).unwrap();
+  assert!(compat_body.get("reasoning_effort").is_none());
+  assert!(compat_body.get("reasoning").is_none());
+
+  let managed_gemini = StreamTarget {
+    base_url: "https://gemini.example.com".to_string(),
+    byok_endpoint: None,
+    api_key: Zeroizing::new("sk-test".to_string()),
+    provider: "google".to_string(),
+    model: "gemini-4-hydrogen".to_string(),
+    using_byok: false,
+    provider_source: "official",
+    requires_unlimited_copilot: false,
+    prompt_reasoning_effort: Some("low"),
+  };
+  let gem_req = build_upstream_request_with_tools(
+    &client,
+    &managed_gemini,
+    protocol::UpstreamProtocol::GeminiStreamGenerateContent,
+    &simple_msg,
+    None,
+    None,
+  )
+  .unwrap()
+  .build()
+  .unwrap();
+  let gem_body: serde_json::Value = serde_json::from_slice(gem_req.body().unwrap().as_bytes().unwrap()).unwrap();
+  assert_eq!(
+    gem_body
+      .pointer("/generationConfig/thinkingConfig/thinkingLevel")
+      .and_then(|v| v.as_str()),
+    Some("low")
+  );
+}
+
+#[tokio::test]
+async fn four_protocol_streaming_utf8_split_and_eof_semantics() {
+  use futures_util::stream;
+  use serde_json::json;
+  use tokio::io::AsyncWriteExt;
+  use tokio::net::TcpListener;
+
+  use super::upstream_stream::{UpstreamSseReader, UpstreamStreamDecoder};
+
+  // 1. Deterministic mid-character UTF-8 split across chunks on production UpstreamSseReader (zero sleep).
+  let full_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"你好世界\"}}]}\n\ndata: [DONE]\n\n";
+  let split_at = full_sse.find("好").unwrap() + 1;
+  let (part1, part2) = full_sse.as_bytes().split_at(split_at);
+  let chunks: Vec<Result<axum::body::Bytes, String>> = vec![
+    Ok(axum::body::Bytes::copy_from_slice(part1)),
+    Ok(axum::body::Bytes::copy_from_slice(part2)),
+  ];
+  let mut reader = UpstreamSseReader::from_stream(
+    stream::iter(chunks),
+    protocol::UpstreamProtocol::OpenAiChatCompletions,
+    "sk-test",
+  );
+  let mut decoded = String::new();
+  while let Some(chunk) = reader.next_chunk().await.unwrap() {
+    if let Some(d) = chunk.delta {
+      decoded.push_str(&d);
+    }
+  }
+  assert_eq!(decoded, "你好世界");
+  assert!(reader.is_finished());
+
+  // 2. EOF without [DONE]: collect_action_text returns accumulated text, legacy chat rejects as premature.
+  let eof_sse = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"你好世界\"}}]}\n\n".as_bytes();
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr = listener.local_addr().unwrap();
+  let srv = tokio::spawn(async move {
+    for _ in 0..2 {
+      let Ok((mut sock, _)) = listener.accept().await else {
+        break;
+      };
+      tokio::spawn(async move {
+        let mut req_buf = [0u8; 4096];
+        let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req_buf).await;
+        let _ = sock.write_all(eof_sse).await;
+        let _ = sock.shutdown().await;
+      });
+    }
+  });
+
+  let runtime = Arc::new(
+    CopilotRuntime::new(
+      Arc::new(server_spi::CommunityCopilotPolicySpi),
+      Arc::new(server_spi::CommunityQuotaGate),
+      "test-root-secret-32-bytes-minimum!!",
+      server_types::DeploymentMode::Selfhosted,
+      CopilotHooks::default(),
+    )
+    .unwrap(),
+  );
+  let target = StreamTarget {
+    base_url: format!("http://{addr}"),
+    byok_endpoint: None,
+    api_key: Zeroizing::new("sk-test".to_string()),
+    provider: "openai".to_string(),
+    model: "gpt-4o-mini".to_string(),
+    using_byok: false,
+    provider_source: "official",
+    requires_unlimited_copilot: false,
+    prompt_reasoning_effort: None,
+  };
+  let messages = vec![json!({ "role": "user", "content": "hi" })];
+
+  let (collected, _) = collect_action_text(&runtime, &target, &messages, None).await.unwrap();
+  assert_eq!(collected, "你好世界");
+
+  let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+  stream_upstream_completion(
+    Arc::clone(&runtime),
+    "sess-1".to_string(),
+    "user-1".to_string(),
+    target,
+    messages,
+    tx,
+  )
+  .await;
+  let mut events = Vec::new();
+  while let Some(Ok(ev)) = rx.recv().await {
+    events.push(format!("{ev:?}"));
+  }
+  assert!(
+    events
+      .iter()
+      .any(|e| e.contains("你好世界") || e.contains("\\xe4\\xbd\\xa0\\xe5\\xa5\\xbd\\xe4\\xb8\\x96\\xe7\\x95\\x8c")),
+    "expected UTF-8 delta in {events:?}"
+  );
+  assert!(
+    events.iter().any(|e| e.contains("ended prematurely")),
+    "expected premature EOF error in {events:?}"
+  );
+  srv.abort();
+
+  // 3. P1.1: Anthropic mixed delta + no-delta tool calls (forward and reverse order) on one decoder.
+  let anthropic_sequences = [
+    (
+      "delta then no-delta",
+      vec![
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"a","name":"doc_read","input":{}}}"#,
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"doc_id\":\"d1\"}"}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"b","name":"frontend_get_editor_state","input":{}}}"#,
+        r#"{"type":"content_block_stop","index":1}"#,
+        r#"{"type":"message_stop"}"#,
+      ],
+      [
+        ("a", "doc_read", r#"{"doc_id":"d1"}"#),
+        ("b", "frontend_get_editor_state", "{}"),
+      ],
+    ),
+    (
+      "no-delta then delta",
+      vec![
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"b","name":"frontend_get_editor_state","input":{}}}"#,
+        r#"{"type":"content_block_stop","index":0}"#,
+        r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"a","name":"doc_read","input":{}}}"#,
+        r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"doc_id\":\"d1\"}"}}"#,
+        r#"{"type":"content_block_stop","index":1}"#,
+        r#"{"type":"message_stop"}"#,
+      ],
+      [
+        ("b", "frontend_get_editor_state", "{}"),
+        ("a", "doc_read", r#"{"doc_id":"d1"}"#),
+      ],
+    ),
+  ];
+  for (label, frames, expected) in anthropic_sequences {
+    let mut dec = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::AnthropicMessages);
+    let mut calls = Vec::new();
+    let mut done = false;
+    for frame in frames {
+      let c = dec.push_data(frame);
+      assert!(c.error.is_none(), "{label}: unexpected error {:?}", c.error);
+      if !c.tool_calls.is_empty() {
+        super::tool_loop::merge_tool_calls(&mut calls, c.tool_calls).unwrap();
+      }
+      if !c.final_tool_calls.is_empty() {
+        super::tool_loop::apply_final_tool_calls(&mut calls, c.final_tool_calls).unwrap();
+      }
+      if c.done {
+        done = true;
+      }
+    }
+    assert!(done, "{label}: expected done");
+    assert_eq!(calls.len(), 2, "{label}: {calls:?}");
+    for (idx, (eid, ename, eargs)) in expected.iter().enumerate() {
+      assert_eq!(calls[idx].id, *eid, "{label} call[{idx}].id");
+      assert_eq!(calls[idx].name, *ename, "{label} call[{idx}].name");
+      assert_eq!(calls[idx].arguments, *eargs, "{label} call[{idx}].arguments");
+    }
+  }
+
+  // 4. P1.1: Chat late-id upgrade on index 0, indexless repeated-id & anonymous continuations, and distinct-id split.
+  {
+    let chat_cases = [
+      (
+        "late real id on index 0 merges into one call",
+        vec![
+          r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"frontend_get_editor_state","arguments":""}}]}}]}"#,
+          r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"real","function":{"name":"frontend_get_editor_state","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
+          "[DONE]",
+        ],
+        vec![("real", "frontend_get_editor_state", "{}")],
+      ),
+      (
+        "indexless repeated explicit id merges into one call",
+        vec![
+          r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_r","function":{"name":"doc_read","arguments":"{\"doc_id\":"}}]}}]}"#,
+          r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_r","function":{"name":"doc_read","arguments":"\"d1\"}"}}]}}]}"#,
+          "[DONE]",
+        ],
+        vec![("call_r", "doc_read", r#"{"doc_id":"d1"}"#)],
+      ),
+      (
+        "indexless anonymous continuation merges onto prior call",
+        vec![
+          r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_x","function":{"name":"doc_read","arguments":"{\"doc_id\":"}}]}}]}"#,
+          r#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\"d1\"}"}}]}}]}"#,
+          "[DONE]",
+        ],
+        vec![("call_x", "doc_read", r#"{"doc_id":"d1"}"#)],
+      ),
+      (
+        "two different explicit ids on same wire index stay separate",
+        vec![
+          r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"id_1","function":{"name":"doc_read","arguments":"{\"doc_id\":\"1\"}"}}]}}]}"#,
+          r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"id_2","function":{"name":"doc_read","arguments":"{\"doc_id\":\"2\"}"}}]}}]}"#,
+          "[DONE]",
+        ],
+        vec![
+          ("id_1", "doc_read", r#"{"doc_id":"1"}"#),
+          ("id_2", "doc_read", r#"{"doc_id":"2"}"#),
+        ],
+      ),
+      (
+        "explicit id first without index then with index 0 merges into one call",
+        vec![
+          r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_r","function":{"name":"doc_read","arguments":"{\"doc_id\":"}}]}}]}"#,
+          r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_r","function":{"name":"doc_read","arguments":"\"d1\"}"}}]}}]}"#,
+          "[DONE]",
+        ],
+        vec![("call_r", "doc_read", r#"{"doc_id":"d1"}"#)],
+      ),
+      (
+        "wire index 0 A -> B -> A reuses original A slot",
+        vec![
+          r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"A","function":{"name":"doc_read","arguments":"{\"doc_id\":"}}]}}]}"#,
+          r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"B","function":{"name":"doc_search","arguments":"{\"query\":\"x\"}"}}]}}]}"#,
+          r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"A","function":{"arguments":"\"d1\"}"}}]}}]}"#,
+          "[DONE]",
+        ],
+        vec![
+          ("A", "doc_read", r#"{"doc_id":"d1"}"#),
+          ("B", "doc_search", r#"{"query":"x"}"#),
+        ],
+      ),
+    ];
+    for (label, frames, expected) in chat_cases {
+      let mut dec = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::OpenAiChatCompletions);
+      let mut calls = Vec::new();
+      let mut done = false;
+      for frame in frames {
+        let c = dec.push_data(frame);
+        assert!(c.error.is_none(), "{label}: unexpected error {:?}", c.error);
+        if !c.tool_calls.is_empty() {
+          super::tool_loop::merge_tool_calls(&mut calls, c.tool_calls).unwrap();
+        }
+        if !c.final_tool_calls.is_empty() {
+          super::tool_loop::apply_final_tool_calls(&mut calls, c.final_tool_calls).unwrap();
+        }
+        if c.done {
+          done = true;
+        }
+      }
+      assert!(done, "{label}: expected done");
+      assert_eq!(calls.len(), expected.len(), "{label}: {calls:?}");
+      for (i, (eid, ename, eargs)) in expected.iter().enumerate() {
+        assert_eq!(calls[i].id, *eid, "{label} call[{i}].id");
+        assert_eq!(calls[i].name, *ename, "{label} call[{i}].name");
+        assert_eq!(calls[i].arguments, *eargs, "{label} call[{i}].arguments");
+      }
+    }
+  }
+
+  // 5. P1.1: Responses final arguments replacement + mixed output_index/item_id 64 KiB & 256 KiB budget enforcement.
+  {
+    let mut dec = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::OpenAiResponses);
+    let mut calls = Vec::new();
+    for frame in [
+      r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"i","call_id":"c","name":"doc_read","arguments":""}}"#,
+      r#"{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"i","delta":"{"}"#,
+      r#"{"type":"response.function_call_arguments.done","output_index":0,"item_id":"i","arguments":"{\"doc_id\":\"d1\"}"}"#,
+      r#"{"type":"response.completed","response":{"status":"completed"}}"#,
+    ] {
+      let c = dec.push_data(frame);
+      assert!(
+        c.error.is_none() && !c.budget_exceeded,
+        "unexpected failure: {:?}",
+        c.error
+      );
+      if !c.tool_calls.is_empty() {
+        super::tool_loop::merge_tool_calls(&mut calls, c.tool_calls).unwrap();
+      }
+      if !c.final_tool_calls.is_empty() {
+        super::tool_loop::apply_final_tool_calls(&mut calls, c.final_tool_calls).unwrap();
+      }
+    }
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "c");
+    assert_eq!(calls[0].name, "doc_read");
+    assert_eq!(calls[0].arguments, r#"{"doc_id":"d1"}"#);
+
+    let mut dec_single = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::OpenAiResponses);
+    let _ = dec_single.push_data(
+      r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item_a","call_id":"c0","name":"doc_read","arguments":""}}"#,
+    );
+    let half = "a".repeat(33 * 1024);
+    let f1 = format!(r#"{{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{half}"}}"#);
+    let f2 = format!(r#"{{"type":"response.function_call.delta","item_id":"item_a","arguments_delta":"{half}"}}"#);
+    assert!(!dec_single.push_data(&f1).budget_exceeded);
+    assert!(
+      dec_single.push_data(&f2).budget_exceeded,
+      "mixed output_index/item_id must share one 64 KiB bucket"
+    );
+
+    // Unbound item_id bucket migrates into out:0 when (item_id, output_index) appear together with delta:null.
+    let mut dec_migrate = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::OpenAiResponses);
+    let m1 = format!(r#"{{"type":"response.function_call_arguments.delta","item_id":"i","delta":"{half}"}}"#);
+    let m2 = format!(
+      r#"{{"type":"response.function_call.delta","item_id":"i","output_index":0,"delta":null,"arguments_delta":"{half}"}}"#
+    );
+    assert!(!dec_migrate.push_data(&m1).budget_exceeded);
+    assert!(
+      dec_migrate.push_data(&m2).budget_exceeded,
+      "migrated item_id bucket + delta:null/arguments_delta must exceed 64 KiB"
+    );
+
+    let mut dec_round = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::OpenAiResponses);
+    let chunk_56k = "b".repeat(56 * 1024);
+    let mut hit_round_limit = false;
+    for idx in 0..5 {
+      let frame =
+        format!(r#"{{"type":"response.function_call_arguments.delta","output_index":{idx},"delta":"{chunk_56k}"}}"#);
+      if dec_round.push_data(&frame).budget_exceeded {
+        hit_round_limit = true;
+        break;
+      }
+    }
+    assert!(hit_round_limit, "5x56 KiB must trigger 256 KiB round budget");
+  }
+
+  // 6. P1.2: Gemini repeated text ("哈"+"哈"), groundingChunks, and usageMetadata with/without totalTokenCount.
+  {
+    let mut dec = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::GeminiStreamGenerateContent);
+    let c1 = dec.push_data(r#"{"candidates":[{"content":{"parts":[{"text":"哈"}]}}]}"#);
+    let c2 = dec.push_data(
+      r#"{"candidates":[{"content":{"parts":[{"text":"哈"}]},"groundingMetadata":{"groundingChunks":[{"web":{"uri":"https://example.com/a"}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":9,"thoughtsTokenCount":5}}"#,
+    );
+    let combined = format!("{}{}", c1.delta.unwrap_or_default(), c2.delta.unwrap_or_default());
+    assert_eq!(combined, "哈哈");
+    assert_eq!(c2.citations, vec![(1, "https://example.com/a".to_owned())]);
+    assert_eq!(
+      c2.usage.map(|u| (u.prompt_tokens, u.completion_tokens, u.total_tokens)),
+      Some((7, 9, 16))
+    );
+    assert!(c2.done);
+
+    let mut dec_explicit = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::GeminiStreamGenerateContent);
+    let c3 = dec_explicit.push_data(
+      r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":9,"totalTokenCount":21,"thoughtsTokenCount":5}}"#,
+    );
+    assert_eq!(
+      c3.usage.map(|u| (u.prompt_tokens, u.completion_tokens, u.total_tokens)),
+      Some((7, 9, 21))
+    );
+  }
+
+  // 7. P1.3: Chat error:null / absent / real error three-state verification.
+  for (label, frame, expect_ok) in [
+    ("absent error", r#"{"choices":[{"delta":{"content":"ok"}}]}"#, true),
+    (
+      "null error",
+      r#"{"error":null,"choices":[{"delta":{"content":"ok"}}]}"#,
+      true,
+    ),
+    ("real error", r#"{"error":{"message":"boom"}}"#, false),
+  ] {
+    let mut dec = UpstreamStreamDecoder::new(protocol::UpstreamProtocol::OpenAiChatCompletions);
+    let c = dec.push_data(frame);
+    if expect_ok {
+      assert!(c.error.is_none(), "{label}: unexpected error {:?}", c.error);
+      assert_eq!(c.delta.as_deref(), Some("ok"), "{label}");
+      let done = dec.push_data("[DONE]");
+      assert!(done.done && done.error.is_none(), "{label}");
+    } else {
+      assert!(c.error.is_some(), "{label}: expected error");
+    }
+  }
+
+  // 8. P1.4: Production next_chunk_until_closed wakes immediately once parked in Poll::Pending when downstream closes.
+  for send_error in [true, false] {
+    let (up_tx, mut up_rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, String>>(4);
+    let polled_pending = Arc::new(tokio::sync::Notify::new());
+    let pending_signal = Arc::clone(&polled_pending);
+    let controlled = stream::poll_fn(move |cx| match up_rx.poll_recv(cx) {
+      std::task::Poll::Pending => {
+        pending_signal.notify_one();
+        std::task::Poll::Pending
+      }
+      ready => ready,
+    });
+    let mut r =
+      UpstreamSseReader::from_stream(controlled, protocol::UpstreamProtocol::OpenAiChatCompletions, "sk-test");
+    up_tx
+      .send(Ok(axum::body::Bytes::from_static(
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+      )))
+      .await
+      .unwrap();
+    let first = r.next_chunk().await.unwrap().unwrap();
+    assert_eq!(first.delta.as_deref(), Some("hi"));
+
+    let (down_tx, down_rx) = tokio::sync::mpsc::channel::<()>(1);
+    let reader_task = tokio::spawn(async move {
+      r.next_chunk_until_closed(down_tx.closed(), || down_tx.is_closed())
+        .await
+    });
+
+    polled_pending.notified().await;
+    drop(down_rx);
+    if send_error {
+      let _ = up_tx.send(Err("upstream reset".to_owned())).await;
+    } else {
+      let _ = up_tx
+        .send(Ok(axum::body::Bytes::from_static(b": keep-alive\n\n")))
+        .await;
+    }
+    let result = reader_task.await.unwrap();
+    assert!(
+      result.is_none(),
+      "send_error={send_error}: production next_chunk_until_closed must return None on downstream close"
+    );
+  }
+
+  // 9. Minor fixes: Chat mixed attachment order (PDF -> Image -> Text) and Gemini /models/team proxy URL.
+  {
+    let client = reqwest::Client::new();
+    let chat_target = StreamTarget {
+      base_url: "https://api.openai.com".to_string(),
+      byok_endpoint: Some(ByokEndpoint::ProviderDefault),
+      api_key: Zeroizing::new("sk-test".to_string()),
+      provider: "openai".to_string(),
+      model: "gpt-4o-mini".to_string(),
+      using_byok: true,
+      provider_source: "byok_server",
+      requires_unlimited_copilot: false,
+      prompt_reasoning_effort: None,
+    };
+    let mixed = vec![json!({
+      "role": "user",
+      "content": "",
+      "media_parts": [
+        { "mime": "application/pdf", "filename": "a.pdf", "data": "JVBERi0=" },
+        { "mime": "image/png", "data": "iVBORw0KGgo=" },
+        { "mime": "text/plain", "text": "trailing preview" }
+      ]
+    })];
+    let req = build_upstream_request_with_tools(
+      &client,
+      &chat_target,
+      protocol::UpstreamProtocol::OpenAiChatCompletions,
+      &mixed,
+      None,
+      None,
+    )
+    .unwrap()
+    .build()
+    .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+    let types: Vec<&str> = body["messages"][0]["content"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .filter_map(|b| b.get("type").and_then(|v| v.as_str()))
+      .collect();
+    assert_eq!(types, vec!["file", "image_url", "text"]);
+
+    let gem_proxy = StreamTarget {
+      base_url: "https://proxy.example.com/models/team".to_string(),
+      byok_endpoint: Some(ByokEndpoint::ProviderDefault),
+      api_key: Zeroizing::new("sk-test".to_string()),
+      provider: "google".to_string(),
+      model: "gemini-2.5-flash".to_string(),
+      using_byok: true,
+      provider_source: "byok_server",
+      requires_unlimited_copilot: false,
+      prompt_reasoning_effort: None,
+    };
+    let gem_req = build_upstream_request_with_tools(
+      &client,
+      &gem_proxy,
+      protocol::UpstreamProtocol::GeminiStreamGenerateContent,
+      &[json!({ "role": "user", "content": "hi" })],
+      None,
+      None,
+    )
+    .unwrap()
+    .build()
+    .unwrap();
+    assert_eq!(
+      gem_req.url().as_str(),
+      "https://proxy.example.com/models/team/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+    );
+  }
+}

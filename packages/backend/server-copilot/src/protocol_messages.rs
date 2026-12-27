@@ -1,8 +1,11 @@
-//! Provider-specific neutral-to-wire message conversion for OpenAI Chat
-//! Completions, OpenAI Responses, Anthropic Messages, and Gemini GenerateContent.
+//! Provider-neutral message conversion into `llm_adapter::core::CoreMessage`
+//! for OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and
+//! Gemini GenerateContent.
 
+use llm_adapter::core::{CoreContent, CoreMessage, CoreRole};
 use serde_json::{Value, json};
 
+use super::protocol::UpstreamProtocol;
 use server_types::DomainError;
 
 fn attachment_filename(part: &Value, default_name: &str) -> String {
@@ -50,292 +53,231 @@ fn parse_call_args(call: &Value) -> Value {
   serde_json::from_str(raw).unwrap_or_else(|_| json!({}))
 }
 
-/// Converts internal neutral message objects into standard OpenAI Chat
-/// Completions messages (stripping non-standard top-level keys).
-pub(super) fn to_openai_chat_messages(messages: &[Value]) -> Result<Vec<Value>, DomainError> {
-  let mut out = Vec::with_capacity(messages.len());
+pub(super) struct ConvertedMessages {
+  pub messages: Vec<CoreMessage>,
+  pub chat_ordered_content: Vec<(usize, Vec<Value>)>,
+}
+
+/// Converts internal neutral messages into `CoreMessage`s for `llm_adapter`.
+///
+/// For OpenAI Chat Completions messages that include inline PDF attachments,
+/// returns the exact ordered content block array keyed by message index,
+/// because `llm_adapter` omits `CoreContent::File` on Chat Completions.
+pub(super) fn to_core_messages(
+  protocol: UpstreamProtocol,
+  messages: &[Value],
+  anthropic_schema: Option<&Value>,
+) -> Result<ConvertedMessages, DomainError> {
+  let mut out: Vec<CoreMessage> = Vec::with_capacity(messages.len() + 1);
+  let mut chat_ordered_content: Vec<(usize, Vec<Value>)> = Vec::new();
+  let merge_tool_results = matches!(
+    protocol,
+    UpstreamProtocol::AnthropicMessages | UpstreamProtocol::GeminiStreamGenerateContent
+  );
+
   for msg in messages {
     let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+    if role == "system" {
+      let text = msg.get("content").and_then(Value::as_str).unwrap_or_default();
+      if !text.is_empty() {
+        out.push(CoreMessage {
+          role: CoreRole::System,
+          content: vec![CoreContent::Text { text: text.to_owned() }],
+        });
+      }
+      continue;
+    }
+
     if role == "tool" {
-      out.push(json!({
-        "role": "tool",
-        "tool_call_id": msg.get("tool_call_id").and_then(Value::as_str).unwrap_or_default(),
-        "content": msg.get("content").and_then(Value::as_str).unwrap_or_default(),
-      }));
+      let call_id = msg
+        .get("tool_call_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| msg.get("tool_name").or_else(|| msg.get("name")).and_then(Value::as_str))
+        .unwrap_or("tool")
+        .to_owned();
+      let raw = msg.get("content").and_then(Value::as_str).unwrap_or_default();
+      let output = if protocol == UpstreamProtocol::GeminiStreamGenerateContent {
+        serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_owned()))
+      } else {
+        Value::String(raw.to_owned())
+      };
+      let part = CoreContent::ToolResult {
+        call_id,
+        output,
+        is_error: None,
+      };
+      if merge_tool_results
+        && let Some(last) = out.last_mut()
+        && last.role == CoreRole::Tool
+      {
+        last.content.push(part);
+      } else {
+        out.push(CoreMessage {
+          role: CoreRole::Tool,
+          content: vec![part],
+        });
+      }
       continue;
     }
+
     if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
-      out.push(json!({
-        "role": "assistant",
-        "content": msg.get("content").cloned().unwrap_or_else(|| Value::String(String::new())),
-        "tool_calls": calls,
-      }));
+      let mut content = Vec::with_capacity(calls.len() + 1);
+      if let Some(round_text) = msg.get("content").and_then(Value::as_str)
+        && !round_text.is_empty()
+      {
+        content.push(CoreContent::Text {
+          text: round_text.to_owned(),
+        });
+      }
+      for call in calls {
+        content.push(CoreContent::ToolCall {
+          call_id: call.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+          name: call
+            .pointer("/function/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+          arguments: parse_call_args(call),
+          thought: None,
+        });
+      }
+      out.push(CoreMessage {
+        role: CoreRole::Assistant,
+        content,
+      });
       continue;
     }
-    let content = match msg.get("media_parts").and_then(Value::as_array) {
-      Some(parts) if !parts.is_empty() => {
-        let mut blocks = Vec::with_capacity(parts.len() + 1);
-        let text = msg.get("content").and_then(Value::as_str).unwrap_or_default();
-        if !text.is_empty() {
-          blocks.push(json!({ "type": "text", "text": text }));
+
+    let core_role = match role {
+      "assistant" => CoreRole::Assistant,
+      _ => CoreRole::User,
+    };
+    let text = msg.get("content").and_then(Value::as_str).unwrap_or_default();
+    let msg_index = out.len();
+    let mut content = Vec::new();
+    let mut chat_blocks: Vec<Value> = Vec::new();
+    let mut has_chat_pdf = false;
+    if !text.is_empty() {
+      content.push(CoreContent::Text { text: text.to_owned() });
+      chat_blocks.push(json!({ "type": "text", "text": text }));
+    }
+    if let Some(parts) = msg.get("media_parts").and_then(Value::as_array) {
+      for part in parts {
+        let mime = part
+          .get("mime")
+          .and_then(Value::as_str)
+          .unwrap_or("application/octet-stream");
+        if let Some(preview) = part.get("text").and_then(Value::as_str) {
+          content.push(CoreContent::Text {
+            text: preview.to_owned(),
+          });
+          chat_blocks.push(json!({ "type": "text", "text": preview }));
+          continue;
         }
-        for part in parts {
-          let mime = part
-            .get("mime")
-            .and_then(Value::as_str)
-            .unwrap_or("application/octet-stream");
-          if let Some(text_preview) = part.get("text").and_then(Value::as_str) {
-            blocks.push(json!({ "type": "text", "text": text_preview }));
-            continue;
-          }
-          let data = part.get("data").and_then(Value::as_str).unwrap_or_default();
-          if mime.starts_with("image/") {
-            blocks.push(json!({
-              "type": "image_url",
-              "image_url": { "url": format!("data:{mime};base64,{data}") }
-            }));
-          } else if mime == "application/pdf" {
-            let filename = attachment_filename(part, "attachment.pdf");
-            blocks.push(json!({
+        let data = part.get("data").and_then(Value::as_str).unwrap_or_default();
+        if mime.starts_with("image/") && !data.is_empty() {
+          let data_uri = format!("data:{mime};base64,{data}");
+          content.push(CoreContent::Image {
+            source: json!({
+              "url": data_uri,
+              "media_type": mime,
+            }),
+          });
+          chat_blocks.push(json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{mime};base64,{data}") }
+          }));
+        } else if mime == "application/pdf" && !data.is_empty() {
+          let filename = attachment_filename(part, "attachment.pdf");
+          let data_uri = format!("data:{mime};base64,{data}");
+          if protocol == UpstreamProtocol::OpenAiChatCompletions {
+            has_chat_pdf = true;
+            chat_blocks.push(json!({
               "type": "file",
-              "file": { "filename": filename, "file_data": format!("data:{mime};base64,{data}") }
-            }));
-          } else if let Some(fmt) = openai_audio_format(mime) {
-            blocks.push(json!({
-              "type": "input_audio",
-              "input_audio": { "data": data, "format": fmt }
+              "file": { "filename": filename, "file_data": data_uri }
             }));
           } else {
-            blocks.push(json!({ "type": "text", "text": unsupported_or_historical_text(part, mime)? }));
+            content.push(CoreContent::File {
+              source: json!({
+                "filename": filename,
+                "media_type": mime,
+                "data": data_uri,
+              }),
+            });
           }
-        }
-        Value::Array(blocks)
-      }
-      _ => msg
-        .get("content")
-        .cloned()
-        .unwrap_or_else(|| Value::String(String::new())),
-    };
-    out.push(json!({ "role": role, "content": content }));
-  }
-  Ok(out)
-}
-
-pub(super) fn to_openai_responses_input(turns: &[&Value]) -> Result<Vec<Value>, DomainError> {
-  let mut items = Vec::with_capacity(turns.len());
-  for msg in turns {
-    let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
-    if role == "tool" {
-      items.push(json!({
-        "type": "function_call_output",
-        "call_id": msg.get("tool_call_id").and_then(Value::as_str).unwrap_or_default(),
-        "output": msg.get("content").and_then(Value::as_str).unwrap_or_default(),
-      }));
-      continue;
-    }
-    if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
-      for call in calls {
-        items.push(json!({
-          "type": "function_call",
-          "call_id": call.get("id").and_then(Value::as_str).unwrap_or_default(),
-          "name": call.pointer("/function/name").and_then(Value::as_str).unwrap_or_default(),
-          "arguments": call.pointer("/function/arguments").and_then(Value::as_str).unwrap_or("{}"),
-        }));
-      }
-      continue;
-    }
-    let text = msg.get("content").and_then(Value::as_str).unwrap_or_default();
-    if let Some(parts) = msg.get("media_parts").and_then(Value::as_array)
-      && !parts.is_empty()
-    {
-      let mut blocks = Vec::with_capacity(parts.len() + 1);
-      if !text.is_empty() {
-        blocks.push(json!({ "type": "input_text", "text": text }));
-      }
-      for part in parts {
-        let mime = part
-          .get("mime")
-          .and_then(Value::as_str)
-          .unwrap_or("application/octet-stream");
-        if let Some(preview) = part.get("text").and_then(Value::as_str) {
-          blocks.push(json!({ "type": "input_text", "text": preview }));
-          continue;
-        }
-        let data = part.get("data").and_then(Value::as_str).unwrap_or_default();
-        if mime.starts_with("image/") {
-          blocks.push(json!({
-            "type": "input_image",
-            "image_url": format!("data:{mime};base64,{data}")
+        } else if protocol == UpstreamProtocol::OpenAiChatCompletions
+          && let Some(fmt) = openai_audio_format(mime)
+          && !data.is_empty()
+        {
+          content.push(CoreContent::Audio {
+            source: json!({
+              "data": data,
+              "media_type": mime,
+              "format": fmt,
+            }),
+          });
+          chat_blocks.push(json!({
+            "type": "input_audio",
+            "input_audio": { "data": data, "format": fmt }
           }));
-        } else if mime == "application/pdf" {
-          let filename = attachment_filename(part, "attachment.pdf");
-          blocks.push(json!({
-            "type": "input_file",
-            "filename": filename,
-            "file_data": format!("data:{mime};base64,{data}")
-          }));
-        } else {
-          blocks.push(json!({ "type": "input_text", "text": unsupported_or_historical_text(part, mime)? }));
-        }
-      }
-      items.push(json!({ "role": role, "content": blocks }));
-    } else {
-      items.push(json!({ "role": role, "content": text }));
-    }
-  }
-  Ok(items)
-}
-
-pub fn to_anthropic_messages(turns: &[&Value]) -> Result<Vec<Value>, DomainError> {
-  let mut out: Vec<Value> = Vec::with_capacity(turns.len());
-  for msg in turns {
-    let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
-    if role == "tool" {
-      let block = json!({
-        "type": "tool_result",
-        "tool_use_id": msg.get("tool_call_id").and_then(Value::as_str).unwrap_or_default(),
-        "content": msg.get("content").and_then(Value::as_str).unwrap_or_default(),
-      });
-      if let Some(last) = out.last_mut()
-        && last.get("role").and_then(Value::as_str) == Some("user")
-        && let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut)
-        && !arr.is_empty()
-        && arr
-          .iter()
-          .all(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-      {
-        arr.push(block);
-      } else {
-        out.push(json!({ "role": "user", "content": [block] }));
-      }
-      continue;
-    }
-    if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
-      let mut blocks = Vec::with_capacity(calls.len() + 1);
-      if let Some(round_text) = msg.get("content").and_then(Value::as_str)
-        && !round_text.is_empty()
-      {
-        blocks.push(json!({ "type": "text", "text": round_text }));
-      }
-      for call in calls {
-        blocks.push(json!({
-          "type": "tool_use",
-          "id": call.get("id").and_then(Value::as_str).unwrap_or_default(),
-          "name": call.pointer("/function/name").and_then(Value::as_str).unwrap_or_default(),
-          "input": parse_call_args(call),
-        }));
-      }
-      out.push(json!({ "role": "assistant", "content": blocks }));
-      continue;
-    }
-    let text = msg.get("content").and_then(Value::as_str).unwrap_or_default();
-    if let Some(parts) = msg.get("media_parts").and_then(Value::as_array)
-      && !parts.is_empty()
-    {
-      let mut blocks = Vec::with_capacity(parts.len() + 1);
-      for part in parts {
-        let mime = part
-          .get("mime")
-          .and_then(Value::as_str)
-          .unwrap_or("application/octet-stream");
-        if let Some(preview) = part.get("text").and_then(Value::as_str) {
-          blocks.push(json!({ "type": "text", "text": preview }));
-          continue;
-        }
-        let data = part.get("data").and_then(Value::as_str).unwrap_or_default();
-        if mime.starts_with("image/") {
-          blocks.push(json!({
-            "type": "image",
-            "source": { "type": "base64", "media_type": mime, "data": data }
-          }));
-        } else if mime == "application/pdf" {
-          blocks.push(json!({
-            "type": "document",
-            "source": { "type": "base64", "media_type": mime, "data": data }
-          }));
-        } else {
-          blocks.push(json!({ "type": "text", "text": unsupported_or_historical_text(part, mime)? }));
-        }
-      }
-      if !text.is_empty() {
-        blocks.push(json!({ "type": "text", "text": text }));
-      }
-      out.push(json!({ "role": role, "content": blocks }));
-    } else {
-      out.push(json!({ "role": role, "content": text }));
-    }
-  }
-  Ok(out)
-}
-
-pub fn to_gemini_contents(turns: &[&Value]) -> Result<Vec<Value>, DomainError> {
-  let mut out: Vec<Value> = Vec::with_capacity(turns.len());
-  for msg in turns {
-    let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
-    if role == "tool" {
-      let name = msg
-        .get("tool_name")
-        .or_else(|| msg.get("name"))
-        .and_then(Value::as_str)
-        .unwrap_or("tool");
-      let raw = msg.get("content").and_then(Value::as_str).unwrap_or("{}");
-      let response_val: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({ "output": raw }));
-      let part = json!({ "functionResponse": { "name": name, "response": response_val } });
-      if let Some(last) = out.last_mut()
-        && last.get("role").and_then(Value::as_str) == Some("user")
-        && let Some(parts) = last.get_mut("parts").and_then(Value::as_array_mut)
-        && !parts.is_empty()
-        && parts.iter().any(|p| p.get("functionResponse").is_some())
-      {
-        parts.push(part);
-      } else {
-        out.push(json!({ "role": "user", "parts": [part] }));
-      }
-      continue;
-    }
-    if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
-      let mut parts = Vec::with_capacity(calls.len() + 1);
-      if let Some(round_text) = msg.get("content").and_then(Value::as_str)
-        && !round_text.is_empty()
-      {
-        parts.push(json!({ "text": round_text }));
-      }
-      for call in calls {
-        parts.push(json!({
-          "functionCall": {
-            "name": call.pointer("/function/name").and_then(Value::as_str).unwrap_or_default(),
-            "args": parse_call_args(call),
+        } else if protocol == UpstreamProtocol::GeminiStreamGenerateContent
+          && !data.is_empty()
+          && is_gemini_inline_mime(mime)
+        {
+          if mime.starts_with("audio/") {
+            content.push(CoreContent::Audio {
+              source: json!({
+                "data": data,
+                "media_type": mime,
+              }),
+            });
+          } else {
+            content.push(CoreContent::File {
+              source: json!({
+                "media_type": mime,
+                "data": format!("data:{mime};base64,{data}"),
+              }),
+            });
           }
-        }));
-      }
-      out.push(json!({ "role": "model", "parts": parts }));
-      continue;
-    }
-    let gemini_role = if role == "assistant" { "model" } else { "user" };
-    let text = msg.get("content").and_then(Value::as_str).unwrap_or_default();
-    let mut parts = Vec::new();
-    if let Some(media) = msg.get("media_parts").and_then(Value::as_array) {
-      for part in media {
-        let mime = part
-          .get("mime")
-          .and_then(Value::as_str)
-          .unwrap_or("application/octet-stream");
-        if let Some(preview) = part.get("text").and_then(Value::as_str) {
-          parts.push(json!({ "text": preview }));
-          continue;
-        }
-        let data = part.get("data").and_then(Value::as_str).unwrap_or_default();
-        if !data.is_empty() && is_gemini_inline_mime(mime) {
-          parts.push(json!({ "inlineData": { "mimeType": mime, "data": data } }));
         } else {
-          parts.push(json!({ "text": unsupported_or_historical_text(part, mime)? }));
+          let note = unsupported_or_historical_text(part, mime)?;
+          chat_blocks.push(json!({ "type": "text", "text": note }));
+          content.push(CoreContent::Text { text: note });
         }
       }
     }
-    if !text.is_empty() || parts.is_empty() {
-      parts.push(json!({ "text": text }));
+    if has_chat_pdf {
+      chat_ordered_content.push((msg_index, chat_blocks));
     }
-    out.push(json!({ "role": gemini_role, "parts": parts }));
+    if content.is_empty() {
+      content.push(CoreContent::Text { text: String::new() });
+    }
+    out.push(CoreMessage {
+      role: core_role,
+      content,
+    });
   }
-  Ok(out)
+
+  if protocol == UpstreamProtocol::AnthropicMessages
+    && let Some(schema) = anthropic_schema
+  {
+    let instruction = format!("Respond ONLY with a valid JSON object matching schema: {schema}");
+    if let Some(sys) = out.iter_mut().find(|m| m.role == CoreRole::System) {
+      sys.content.push(CoreContent::Text { text: instruction });
+    } else {
+      out.insert(
+        0,
+        CoreMessage {
+          role: CoreRole::System,
+          content: vec![CoreContent::Text { text: instruction }],
+        },
+      );
+    }
+  }
+
+  Ok(ConvertedMessages {
+    messages: out,
+    chat_ordered_content,
+  })
 }

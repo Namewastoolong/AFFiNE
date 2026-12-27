@@ -24,7 +24,7 @@ hmac.workspace = true
 http.workspace = true
 image.workspace = true
 infer = "0.19"
-llm_adapter = { version = "0.4.2", default-features = false, features = ["ureq-client"] }
+llm_adapter = { version = "0.6.0", default-features = false }
 rand.workspace = true
 redis.workspace = true
 reqwest = { workspace = true, features = ["json", "query", "stream"] }

@@ -7,14 +7,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};
 
-use super::{
-  CopilotMessage, CopilotRuntime, StreamTarget, attachment_storage_key, parse_sse_data,
-  protocol::{ParsedSseChunk, UpstreamProtocol},
-  sanitize_byok_error,
-};
+use super::{CopilotMessage, CopilotRuntime, StreamTarget, attachment_storage_key, protocol::UpstreamProtocol};
 use server_types::DomainError;
 
-pub(super) const MAX_SSE_LINE_BYTES: usize = 256 * 1024;
 pub(super) const MAX_ATTACHMENT_HYDRATE_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_REQUEST_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ATTACHMENTS_PER_MESSAGE: usize = 8;
@@ -533,33 +528,21 @@ pub(super) fn parse_sse_line_bounded(
   provider: &str,
   api_key: &str,
 ) -> Result<Option<(Option<String>, bool)>, DomainError> {
-  let Some(parsed) = parse_sse_line_full(raw_line, protocol, provider, api_key)? else {
-    return Ok(None);
-  };
-  Ok(Some((parsed.delta, parsed.done)))
-}
-
-pub(super) fn parse_sse_line_full(
-  raw_line: &[u8],
-  protocol: UpstreamProtocol,
-  provider: &str,
-  api_key: &str,
-) -> Result<Option<ParsedSseChunk>, DomainError> {
-  if raw_line.len() > MAX_SSE_LINE_BYTES {
+  if raw_line.len() > super::PROVIDER_MAX_SSE_LINE_BYTES {
     return Err(DomainError::Internal("copilot_failed_to_generate_text".to_owned()));
   }
   let line = String::from_utf8_lossy(raw_line);
   let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else {
     return Ok(None);
   };
-  let parsed = parse_sse_data(protocol, data);
+  let parsed = super::parse_sse_data(protocol, data);
   if let Some(err_msg) = parsed.error {
-    let sanitized = sanitize_byok_error(&err_msg, Some(api_key));
+    let sanitized = super::sanitize_byok_error(&err_msg, Some(api_key));
     return Err(DomainError::Internal(format!(
       "copilot_provider_side_error:{provider}:stream:{sanitized}"
     )));
   }
-  Ok(Some(parsed))
+  Ok(Some((parsed.delta, parsed.done)))
 }
 
 impl CopilotRuntime {

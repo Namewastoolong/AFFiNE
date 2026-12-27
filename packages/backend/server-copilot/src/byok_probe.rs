@@ -319,6 +319,8 @@ fn probe_request_for_operation(operation: &str, endpoint: &ByokEndpoint) -> Exec
       include: None,
       reasoning: reasoning(),
       response_schema: None,
+      prompt_cache: None,
+      parallel_tool_calls: None,
     }),
     "structured" => ExecutableRequest::Structured(StructuredRequest {
       model: String::new(),

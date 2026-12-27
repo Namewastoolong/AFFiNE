@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use server_spi::CopilotSseFrame;
 use tokio::sync::mpsc;
@@ -10,15 +9,15 @@ use super::{
   CopilotRuntime, StreamMode, UpstreamToolCall,
   auto_title::maybe_generate_auto_title,
   build_upstream_http_client, build_upstream_request_with_tools,
-  image_stream_helpers::{MAX_SSE_LINE_BYTES, parse_sse_line_full},
   protocol::TokenUsage,
   resolve_protocol, sanitize_byok_error,
   tool_exec::{ToolExecContext, execute_copilot_tool},
   tool_loop::{
     MAX_STREAM_OBJECTS, MAX_TOOL_ROUNDS, MAX_TOTAL_TOOL_CALLS, TextStreamCalloutState, ToolLoopFootnotes,
-    V2StreamParams, apply_reasoning_chunk, apply_text_chunk, copilot_tool_definitions, merge_stream_objects,
-    merge_tool_calls, update_usage_event_tokens,
+    V2StreamParams, apply_final_tool_calls, apply_reasoning_chunk, apply_text_chunk, copilot_tool_definitions,
+    merge_stream_objects, merge_tool_calls, update_usage_event_tokens,
   },
+  upstream_stream::{UpstreamSseReader, UpstreamStreamError},
 };
 use server_types::DomainError;
 
@@ -93,218 +92,114 @@ pub(super) async fn run_v2_upstream_stream(
       return;
     }
 
-    let mut line_buf = Vec::new();
     let mut round_tool_calls: Vec<UpstreamToolCall> = Vec::new();
     let mut round_text = String::new();
     let mut round_usage = TokenUsage::default();
-    let mut stream = response.bytes_stream();
-    let mut finished = false;
+    let mut reader = UpstreamSseReader::new(response, protocol, params.target.api_key.as_str());
 
-    while let Some(chunk) = stream.next().await {
-      if tx.is_closed() {
+    loop {
+      let Some(next) = reader.next_chunk_until_closed(tx.closed(), || tx.is_closed()).await else {
         aborted = true;
         break;
-      }
-      let Ok(bytes) = chunk else {
-        let _ = tx
-          .send(Err(DomainError::Internal("copilot_failed_to_generate_text".to_owned())))
-          .await;
-        return;
       };
-      line_buf.extend_from_slice(&bytes);
-      let mut cursor = 0usize;
-      while let Some(rel) = line_buf[cursor..].iter().position(|b| *b == b'\n') {
-        let end = cursor + rel;
-        let parsed = match parse_sse_line_full(
-          &line_buf[cursor..=end],
-          protocol,
-          &params.target.provider,
-          params.target.api_key.as_str(),
+      let parsed = match next {
+        Ok(Some(chunk)) => chunk,
+        Ok(None) => break,
+        Err(UpstreamStreamError::ProviderError(sanitized)) => {
+          let _ = tx
+            .send(Err(DomainError::Internal(format!(
+              "copilot_provider_side_error:{}:stream:{sanitized}",
+              params.target.provider
+            ))))
+            .await;
+          return;
+        }
+        Err(
+          UpstreamStreamError::Transport(_) | UpstreamStreamError::LineTooLong | UpstreamStreamError::BudgetExceeded,
+        ) => {
+          let _ = tx
+            .send(Err(DomainError::Internal("copilot_failed_to_generate_text".to_owned())))
+            .await;
+          return;
+        }
+      };
+      for (idx, url) in parsed.citations {
+        footnotes.record_citation(idx, url);
+      }
+      if !parsed.tool_calls.is_empty()
+        && let Err(err) = merge_tool_calls(&mut round_tool_calls, parsed.tool_calls)
+      {
+        let _ = tx.send(Err(err)).await;
+        return;
+      }
+      if !parsed.final_tool_calls.is_empty()
+        && let Err(err) = apply_final_tool_calls(&mut round_tool_calls, parsed.final_tool_calls)
+      {
+        let _ = tx.send(Err(err)).await;
+        return;
+      }
+      if let Some(usage) = parsed.usage {
+        round_usage.update_in_round(usage);
+      }
+      if let Some(reasoning) = parsed.reasoning {
+        let frame_data = match apply_reasoning_chunk(
+          params.mode,
+          &reasoning,
+          &mut callout,
+          &mut accumulated,
+          &mut accumulated_bytes,
+          MAX_ACCUMULATED_BYTES,
+          &mut stream_objects,
         ) {
-          Ok(p) => p,
+          Ok(d) => d,
           Err(err) => {
             let _ = tx.send(Err(err)).await;
             return;
           }
         };
-        cursor = end + 1;
-        let Some(parsed) = parsed else {
-          continue;
-        };
-        for (idx, url) in parsed.citations {
-          footnotes.record_citation(idx, url);
-        }
-        if !parsed.tool_calls.is_empty()
-          && let Err(err) = merge_tool_calls(&mut round_tool_calls, parsed.tool_calls)
+        if tx
+          .send(Ok(CopilotSseFrame::Message {
+            id: Some(params.message_id.clone()),
+            data: frame_data,
+          }))
+          .await
+          .is_err()
         {
-          let _ = tx.send(Err(err)).await;
-          return;
-        }
-        if let Some(usage) = parsed.usage {
-          round_usage.update_in_round(usage);
-        }
-        if let Some(reasoning) = parsed.reasoning {
-          let frame_data = match apply_reasoning_chunk(
-            params.mode,
-            &reasoning,
-            &mut callout,
-            &mut accumulated,
-            &mut accumulated_bytes,
-            MAX_ACCUMULATED_BYTES,
-            &mut stream_objects,
-          ) {
-            Ok(d) => d,
-            Err(err) => {
-              let _ = tx.send(Err(err)).await;
-              return;
-            }
-          };
-          if tx
-            .send(Ok(CopilotSseFrame::Message {
-              id: Some(params.message_id.clone()),
-              data: frame_data,
-            }))
-            .await
-            .is_err()
-          {
-            aborted = true;
-            break;
-          }
-        }
-        if let Some(delta) = parsed.delta {
-          let frame_data = match apply_text_chunk(
-            params.mode,
-            &delta,
-            &mut callout,
-            &mut accumulated,
-            &mut round_text,
-            &mut accumulated_bytes,
-            MAX_ACCUMULATED_BYTES,
-            &mut stream_objects,
-          ) {
-            Ok(d) => d,
-            Err(err) => {
-              let _ = tx.send(Err(err)).await;
-              return;
-            }
-          };
-          if tx
-            .send(Ok(CopilotSseFrame::Message {
-              id: Some(params.message_id.clone()),
-              data: frame_data,
-            }))
-            .await
-            .is_err()
-          {
-            aborted = true;
-            break;
-          }
-        }
-        if parsed.done {
-          finished = true;
+          aborted = true;
           break;
         }
       }
-      if cursor > 0 {
-        line_buf.drain(..cursor);
-      }
-      if line_buf.len() > MAX_SSE_LINE_BYTES {
-        let _ = tx
-          .send(Err(DomainError::Internal("copilot_failed_to_generate_text".to_owned())))
-          .await;
-        return;
-      }
-      if finished || aborted {
-        break;
-      }
-    }
-
-    if !finished && !aborted && !line_buf.is_empty() {
-      match parse_sse_line_full(
-        &line_buf,
-        protocol,
-        &params.target.provider,
-        params.target.api_key.as_str(),
-      ) {
-        Err(err) => {
-          let _ = tx.send(Err(err)).await;
-          return;
-        }
-        Ok(Some(parsed)) => {
-          for (idx, url) in parsed.citations {
-            footnotes.record_citation(idx, url);
-          }
-          if !parsed.tool_calls.is_empty()
-            && let Err(err) = merge_tool_calls(&mut round_tool_calls, parsed.tool_calls)
-          {
+      if let Some(delta) = parsed.delta {
+        let frame_data = match apply_text_chunk(
+          params.mode,
+          &delta,
+          &mut callout,
+          &mut accumulated,
+          &mut round_text,
+          &mut accumulated_bytes,
+          MAX_ACCUMULATED_BYTES,
+          &mut stream_objects,
+        ) {
+          Ok(d) => d,
+          Err(err) => {
             let _ = tx.send(Err(err)).await;
             return;
           }
-          if let Some(usage) = parsed.usage {
-            round_usage.update_in_round(usage);
-          }
-          if let Some(reasoning) = parsed.reasoning {
-            let frame_data = match apply_reasoning_chunk(
-              params.mode,
-              &reasoning,
-              &mut callout,
-              &mut accumulated,
-              &mut accumulated_bytes,
-              MAX_ACCUMULATED_BYTES,
-              &mut stream_objects,
-            ) {
-              Ok(d) => d,
-              Err(err) => {
-                let _ = tx.send(Err(err)).await;
-                return;
-              }
-            };
-            if tx
-              .send(Ok(CopilotSseFrame::Message {
-                id: Some(params.message_id.clone()),
-                data: frame_data,
-              }))
-              .await
-              .is_err()
-            {
-              aborted = true;
-            }
-          }
-          if !aborted && let Some(delta) = parsed.delta {
-            let frame_data = match apply_text_chunk(
-              params.mode,
-              &delta,
-              &mut callout,
-              &mut accumulated,
-              &mut round_text,
-              &mut accumulated_bytes,
-              MAX_ACCUMULATED_BYTES,
-              &mut stream_objects,
-            ) {
-              Ok(d) => d,
-              Err(err) => {
-                let _ = tx.send(Err(err)).await;
-                return;
-              }
-            };
-            if tx
-              .send(Ok(CopilotSseFrame::Message {
-                id: Some(params.message_id.clone()),
-                data: frame_data,
-              }))
-              .await
-              .is_err()
-            {
-              aborted = true;
-            }
-          }
-          if parsed.done {
-            finished = true;
-          }
+        };
+        if tx
+          .send(Ok(CopilotSseFrame::Message {
+            id: Some(params.message_id.clone()),
+            data: frame_data,
+          }))
+          .await
+          .is_err()
+        {
+          aborted = true;
+          break;
         }
-        Ok(None) => {}
       }
     }
+    let finished = reader.is_finished();
 
     total_usage.accumulate_round(round_usage);
 

@@ -30,7 +30,6 @@ mod prompts;
 mod protocol;
 mod protocol_build;
 mod protocol_messages;
-mod provider_anthropic;
 mod provider_fal;
 mod provider_gemini;
 mod realtime_delegated;
@@ -49,6 +48,7 @@ mod tool_loop;
 mod tool_scope;
 mod turn_persist;
 mod turn_scope;
+mod upstream_stream;
 
 pub use cleanup::{DailyCleanupReport, spawn_copilot_cleanup};
 pub use extension::CommunityCopilot;
@@ -80,11 +80,6 @@ pub use footnotes::{
   AttachmentFootnote, CitationFootnoteFormatter, DocFootnote, append_all_footnotes, collect_attachment_footnotes,
   collect_document_footnotes, format_attachment_footnotes, format_document_footnotes,
 };
-pub use provider_anthropic::{
-  ANTHROPIC_API_VERSION, ANTHROPIC_DEFAULT_BASE_URL, AnthropicMessageTurn, AnthropicSseEvent, AnthropicStreamOutput,
-  AnthropicStreamRequest, PROVIDER_MAX_RESPONSE_BYTES, PROVIDER_MAX_SSE_LINE_BYTES, build_anthropic_messages_body,
-  build_anthropic_messages_url, parse_anthropic_sse_data, stream_anthropic_messages,
-};
 pub use provider_fal::{
   FAL_DEFAULT_BASE_URL, FalGeneratedImage, FalImageRequest, FalImageResponse, build_fal_image_body,
   build_fal_image_url, generate_fal_images, parse_fal_image_response,
@@ -97,6 +92,10 @@ pub use realtime_spi::DelegatedEditorService;
 pub use session_types::{CopilotMessage, CopilotMessageRole, CopilotSession, CreateSessionInput, ListSessionsFilter};
 pub use ssrf::{ByokCustomEndpointMode, ByokEndpoint, ByokPolicy, ByokPolicyConfig, is_public};
 pub use stream::{CopilotStreamEvent, stream_upstream_completion};
+pub use upstream_stream::{
+  PROVIDER_MAX_RESPONSE_BYTES, PROVIDER_MAX_SSE_LINE_BYTES, build_ssrf_pinned_client, collect_bounded_sse_stream,
+  read_bounded_error_text,
+};
 
 pub use access_scope::assert_workspace_ai_access;
 use access_scope::{CachedRedisConn, CopilotLockManager};
@@ -123,11 +122,12 @@ use prompt_catalog::{
   action_result_json_schema, extract_action_structured_result, render_action_messages, render_builtin_prompt,
 };
 use prompts::check_session_prompt_compatibility;
+#[cfg(test)]
+use protocol::parse_sse_data;
 use protocol::{
   UpstreamToolCall, build_upstream_request, build_upstream_request_with_schema, build_upstream_request_with_tools,
-  parse_sse_data, resolve_protocol,
+  resolve_protocol,
 };
-pub use provider_anthropic::{build_ssrf_pinned_client, collect_bounded_sse_stream, read_bounded_error_text};
 use server_blob::BlobStorageBackend;
 pub use session_types::message_from_row;
 use session_types::session_from_row;
@@ -353,7 +353,6 @@ pub mod test_support {
     prompt_catalog::{render_builtin_prompt, summarize_utf16},
     protocol::{TokenUsage, UpstreamProtocol, UpstreamToolCall, parse_sse_data},
     protocol_build::{build_upstream_request_with_schema, build_upstream_request_with_tools, resolve_protocol},
-    protocol_messages::{to_anthropic_messages, to_gemini_contents},
     ssrf::validate_endpoint_url_syntax,
     stream::StreamMode,
     submission::CompatSubmission,
