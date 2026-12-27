@@ -474,59 +474,90 @@ fn narrow_failed_audio_card_keeps_reload_inside_card_and_disjoint_in_page_and_ac
     mock.set_probe("blob-audio-1", AudioProbeResult::Failed(ERROR_TEXT.into()));
     let _guard = AudioHostGuard::with(mock);
 
-    // 1. Page mode at narrow viewport widths (180..=237 px card width).
-    for (locale, direction) in locales_dirs {
-        for card_w in widths {
-            // Page Phone side padding is 24 px each side -> viewport width = card_w + 48.
-            let vp_w = (card_w + 48.0).round() as u32;
-            let session = open_session(
-                audio_doc(true, false),
-                PlaygroundTheme::Light,
-                FormFactor::Desktop,
-                vp_w,
-                500,
-                locale,
-                direction,
-            );
-            let frame = session.draw();
-            let card = rect(&frame, CARD);
-            let play = rect(&frame, PLAY);
-            let rate = rect(&frame, RATE);
-            let reload = rect(&frame, RELOAD);
-            let c = session.view(|v, _| {
-                *v.layout
-                    .as_ref()
-                    .unwrap()
-                    .1
-                    .block("b-audio")
-                    .unwrap()
-                    .body
-                    .audio_controls()
-                    .unwrap()
-            });
-            let wf = c.waveform_rect.translated(card.x, card.y);
-
-            assert!(
-                reload.x >= card.x - 0.5
-                    && reload.right() <= card.right() + 0.5
-                    && reload.y >= card.y - 0.5
-                    && reload.bottom() <= card.bottom() + 0.5,
-                "Page locale={locale:?} dir={direction:?} w={card_w}: reload {reload:?} outside card {card:?}"
-            );
-            for (name, other) in [("rate", rate), ("play", play), ("waveform", wf)] {
-                assert!(
-                    !rects_overlap(reload, other),
-                    "Page locale={locale:?} dir={direction:?} w={card_w}: reload {reload:?} overlaps {name} {other:?}"
+    // 1. Page mode at narrow viewport widths (180..=237 px card width), covering Desktop & Phone.
+    for form_factor in [FormFactor::Desktop, FormFactor::Phone] {
+        for (locale, direction) in locales_dirs {
+            for card_w in widths {
+                // Narrow Page side padding is 24 px each side -> viewport width = card_w + 48.
+                let vp_w = (card_w + 48.0).round() as u32;
+                let session = open_session(
+                    audio_doc(true, false),
+                    PlaygroundTheme::Light,
+                    form_factor,
+                    vp_w,
+                    500,
+                    locale,
+                    direction,
                 );
-            }
-            if let Some(err_ink) = ink_of_color(&session, card, RED) {
+                let frame = session.draw();
+                let card = rect(&frame, CARD);
                 assert!(
-                    !rects_overlap(reload, err_ink),
-                    "Page locale={locale:?} dir={direction:?} w={card_w}: reload {reload:?} overlaps error ink {err_ink:?}"
+                    (card.w - card_w).abs() <= 1.0,
+                    "Page {form_factor:?} locale={locale:?} dir={direction:?} w={card_w}: actual card.w={} != {card_w}",
+                    card.w
+                );
+                let play = rect(&frame, PLAY);
+                let rate = rect(&frame, RATE);
+                let reload = rect(&frame, RELOAD);
+                let (c, reload_vis) = session.app.update(|cx| {
+                    session
+                        .window
+                        .update(cx, |view, w, _| {
+                            let c = *view
+                                .layout
+                                .as_ref()
+                                .unwrap()
+                                .1
+                                .block("b-audio")
+                                .unwrap()
+                                .body
+                                .audio_controls()
+                                .unwrap();
+                            (c, c.reload_btn(ERROR_TEXT, w).translated(card.x, card.y))
+                        })
+                        .unwrap()
+                });
+                let wf = c.waveform_rect.translated(card.x, card.y);
+
+                assert!(
+                    reload_vis.x >= card.x - 0.5
+                        && reload_vis.right() <= card.right() + 0.5
+                        && reload_vis.y >= card.y - 0.5
+                        && reload_vis.bottom() <= card.bottom() + 0.5,
+                    "Page {form_factor:?} locale={locale:?} dir={direction:?} w={card_w}: reload_vis {reload_vis:?} outside card {card:?}"
+                );
+                assert!(
+                    reload.y >= card.y - 1.0 && reload.bottom() <= card.bottom() + 1.0,
+                    "Page {form_factor:?} locale={locale:?} dir={direction:?} w={card_w}: reload hit {reload:?} outside card vertical bounds {card:?}"
+                );
+                for (name, other) in [("rate", rate), ("play", play)] {
+                    assert!(
+                        !rects_overlap(reload, other),
+                        "Page {form_factor:?} locale={locale:?} dir={direction:?} w={card_w}: reload hit {reload:?} overlaps {name} {other:?}"
+                    );
+                }
+                for (name, other) in [
+                    ("rate", c.rate_slot.translated(card.x, card.y)),
+                    ("play", c.play_btn.translated(card.x, card.y)),
+                    ("waveform", wf),
+                ] {
+                    assert!(
+                        !rects_overlap(reload_vis, other),
+                        "Page {form_factor:?} locale={locale:?} dir={direction:?} w={card_w}: reload_vis {reload_vis:?} overlaps {name} {other:?}"
+                    );
+                }
+                let err_ink = ink_of_color(&session, card, RED).unwrap_or_else(|| {
+                    panic!(
+                        "Page {form_factor:?} locale={locale:?} dir={direction:?} w={card_w}: missing red error text ink in card {card:?}"
+                    )
+                });
+                assert!(
+                    !rects_overlap(reload_vis, err_ink),
+                    "Page {form_factor:?} locale={locale:?} dir={direction:?} w={card_w}: reload_vis {reload_vis:?} overlaps error ink {err_ink:?}"
                 );
                 assert!(
                     err_ink.bottom() <= wf.y + 0.5,
-                    "Page locale={locale:?} dir={direction:?} w={card_w}: error ink {err_ink:?} overlaps waveform {wf:?}"
+                    "Page {form_factor:?} locale={locale:?} dir={direction:?} w={card_w}: error ink {err_ink:?} overlaps waveform {wf:?}"
                 );
             }
         }

@@ -427,12 +427,46 @@ fn add_block_below_commits_active_preedit() {
             Some(DocumentSelection::caret(DocPoint::new(&new_id, 0))),
             "single-block: caret moves into the new paragraph"
         );
+
+        // One Undo reverts only the inserted empty paragraph while keeping the committed preedit.
+        apply(&view, &Step::Undo);
+        view.frame();
+        let (undo_ids, undo_texts) = view.run(|v, _, _| child_order_and_texts(v, parent_id));
+        assert_eq!(
+            undo_ids,
+            vec!["p", "q", "z"],
+            "single-block undo: must remove only the inserted paragraph"
+        );
+        assert_eq!(
+            undo_texts,
+            vec![
+                ("p".into(), "alnpha".into()),
+                ("q".into(), "omega".into()),
+                ("z".into(), "last".into()),
+            ],
+            "single-block undo: preedit committed before AddBlockBelow must remain"
+        );
     }
 
-    // Cross-block active preedit merges away `q`; AddBlockBelow("q") commits and aborts insert.
-    {
-        let (doc, parent_id) = reparent_doc(Container::Page);
+    // Cross-block active preedit merges away `q`; AddBlockBelow("q") commits and aborts insert
+    // in both Page and Edgeless Active Note containers.
+    for (container, name) in [
+        (Container::Page, "page"),
+        (Container::EdgelessNote, "active-note"),
+    ] {
+        let (doc, parent_id) = reparent_doc(container);
         let view = Headless::open(doc);
+        if matches!(container, Container::EdgelessNote) {
+            view.run(|v, _, cx| {
+                v.set_mode_immediate(PlaygroundMode::Edgeless, cx);
+                v.set_edgeless_camera(-100.0, -100.0, 0.8, cx);
+            });
+            view.frame();
+            view.run(|v, w, cx| {
+                assert!(v.edgeless_begin_inline_edit(parent_id, w, cx), "{name}");
+            });
+            view.frame();
+        }
 
         apply(&view, &Step::Select(("p", 2), ("q", 2)));
         apply(&view, &Step::Mark("n", None, None));
@@ -449,17 +483,17 @@ fn add_block_below_commits_active_preedit() {
         });
         assert!(
             !preedit_active,
-            "cross-block: active preedit must commit on AddBlockBelow"
+            "{name} cross-block: active preedit must commit on AddBlockBelow"
         );
         assert_eq!(
             ids,
             vec!["p", "z"],
-            "cross-block: merged-away target must not insert a ghost block"
+            "{name} cross-block: merged-away target must not insert a ghost block"
         );
         assert_eq!(
             texts,
             vec![("p".into(), "alnega".into()), ("z".into(), "last".into())],
-            "cross-block: committed text preserved"
+            "{name} cross-block: committed text preserved"
         );
     }
 }

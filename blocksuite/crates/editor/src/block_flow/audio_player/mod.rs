@@ -317,6 +317,10 @@ impl AttachmentAudioControls {
         FlowRect::new(slot.x + x, slot.y, w, slot.h)
     }
 
+    fn uses_narrow_failed_layout(&self) -> bool {
+        self.description_rect.w < self.reload_width + RELOAD_GAP + MIN_INLINE_ERROR_WIDTH
+    }
+
     /// Resolve the failed-state error and Reload rectangles in block-local coordinates.
     ///
     /// At normal card widths, the error text and Reload button share `description_rect` beside
@@ -325,7 +329,7 @@ impl AttachmentAudioControls {
     /// the failed row drops into the full-width band strictly between `play_btn` and
     /// `waveform_rect` as a single-line row.
     pub fn failed_description_layout(&self, error_width: f32) -> FailedDescriptionLayout {
-        if self.description_rect.w >= self.reload_width + RELOAD_GAP + MIN_INLINE_ERROR_WIDTH {
+        if !self.uses_narrow_failed_layout() {
             let row = self.description_rect;
             let max_error_w = row.w - self.reload_width - RELOAD_GAP;
             let error_w = error_width.min(max_error_w);
@@ -371,28 +375,24 @@ impl AttachmentAudioControls {
 
     /// Reload button right after `error` in the failed description row.
     pub fn reload_btn(&self, error: &str, window: &Window) -> FlowRect {
-        self.failed_description_layout(self.error_width(error, window))
+        self.failed_description_layout_for_error(error, window)
+            .0
             .reload_rect
     }
 
-    /// Resolve both the failed-state error text area and Reload button for `error`.
-    pub fn failed_description_layout_for_text(
+    pub(super) fn failed_description_layout_for_error<'a>(
         &self,
-        error: &str,
+        error: &'a str,
         window: &Window,
-    ) -> FailedDescriptionLayout {
-        self.failed_description_layout(self.error_width(error, window))
-    }
-
-    pub(super) fn error_width(&self, error: &str, window: &Window) -> f32 {
+    ) -> (FailedDescriptionLayout, std::borrow::Cow<'a, str>) {
+        let text = if self.uses_narrow_failed_layout() && error.contains('\n') {
+            std::borrow::Cow::Owned(error.replace('\n', " "))
+        } else {
+            std::borrow::Cow::Borrowed(error)
+        };
         let style = description_style(Hsla::default());
-        if self.description_rect.w < self.reload_width + RELOAD_GAP + MIN_INLINE_ERROR_WIDTH
-            && error.contains('\n')
-        {
-            let flat = error.replace('\n', " ");
-            return f32::from(truncate_to_width(window, &flat, &style, f32::MAX).width());
-        }
-        f32::from(truncate_to_width(window, error, &style, f32::MAX).width())
+        let measured_w = f32::from(truncate_to_width(window, &text, &style, f32::MAX).width());
+        (self.failed_description_layout(measured_w), text)
     }
 
     /// Map a block-local horizontal pointer coordinate inside `waveform_rect` to `[0.0, 1.0]`.

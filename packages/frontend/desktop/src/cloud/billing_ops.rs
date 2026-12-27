@@ -283,7 +283,7 @@ impl DesktopShellView {
         let entry = (self.cloud.servers.iter()).find(|e| e.base_url == scope.origin.as_str());
         let due = match self.cloud.billing.probes.get(scope.origin.as_str()) {
             None => true,
-            Some(Probe::Failed { at_ms }) => now_ms - at_ms >= PROBE_RETRY_MS,
+            Some(Probe::Failed { at_ms }) => now_ms.saturating_sub(*at_ms) >= PROBE_RETRY_MS,
             Some(Probe::Loading | Probe::Known(_)) => false,
         };
         due && needs_capability_read(entry) && self.cloud.access(scope) == AccountAccess::Active

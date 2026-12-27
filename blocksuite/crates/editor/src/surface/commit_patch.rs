@@ -150,9 +150,8 @@ impl SurfaceLayout {
             let el = req.elements.get(el_idx)?;
             if el.id != element_id
                 || el.index != expected_index
-                || el.hidden
+                || !super::is_surface_element_visible(el, &st.collapsed_hidden)
                 || el.locked_by_self
-                || st.collapsed_hidden.contains(&el.id)
                 || el.rotate != 0.0
             {
                 return None;

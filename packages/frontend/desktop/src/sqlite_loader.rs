@@ -309,9 +309,13 @@ async fn load_doc(
     .await
 }
 
+fn sort_listed_blobs(listed: &mut [affine_store::sqlite::ListedBlob]) {
+    listed.sort_by(|a, b| a.key.cmp(&b.key));
+}
+
 async fn read_all_blobs(storage: &SqliteDocStorage) -> Result<Vec<(String, String, Vec<u8>)>> {
     let mut listed = storage.list_blobs().await?;
-    listed.sort_by(|a, b| a.key.cmp(&b.key));
+    sort_listed_blobs(&mut listed);
     let mut out = Vec::with_capacity(listed.len());
     for entry in listed {
         if let Some(rec) = storage.get_blob(&entry.key).await? {
@@ -2312,6 +2316,15 @@ mod tests {
                     .await
                     .unwrap();
             }
+            let mut listed = storage.list_blobs().await.unwrap();
+            // Simulate cross-second `created_at DESC, key ASC` order (`stored-c` newest).
+            listed.sort_by(|a, b| a.key.cmp(&b.key));
+            listed.rotate_right(1);
+            let unordered: Vec<&str> = listed.iter().map(|blob| blob.key.as_str()).collect();
+            assert_eq!(unordered, vec!["stored-c", "stored-a", "stored-b"]);
+            sort_listed_blobs(&mut listed);
+            let sorted: Vec<&str> = listed.iter().map(|blob| blob.key.as_str()).collect();
+            assert_eq!(sorted, vec!["stored-a", "stored-b", "stored-c"]);
             storage.close().await;
         });
 

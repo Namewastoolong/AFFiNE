@@ -144,14 +144,13 @@ pub(crate) fn paint_audio_body(
     if let AudioProbeViewState::Failed(error) = &paint.probe {
         let style = description_style(prim.status_error);
         if paint.can_reload {
-            let measured_w = c.error_width(error, window);
-            let layout = c.failed_description_layout(measured_w);
+            let (layout, error_text) = c.failed_description_layout_for_error(error, window);
             let err_rect = layout.error_rect;
             if err_rect.w > 0.0 {
                 if layout.allow_wrap {
-                    let single = truncate_to_width(window, error, &style, f32::MAX);
-                    let fits =
-                        f32::from(single.width()) < layout.max_error_width && !error.contains('\n');
+                    let single = truncate_to_width(window, &error_text, &style, f32::MAX);
+                    let fits = f32::from(single.width()) < layout.max_error_width
+                        && !error_text.contains('\n');
                     if fits {
                         let w = f32::from(single.width());
                         let x = err_rect.x + mirror_x_in_width(0.0, w, err_rect.w, c.direction);
@@ -164,15 +163,18 @@ pub(crate) fn paint_audio_body(
                             cx,
                         );
                     } else {
-                        paint_clamped_error(error, &style, err_rect, start, origin, window, cx);
+                        paint_clamped_error(
+                            &error_text,
+                            &style,
+                            err_rect,
+                            start,
+                            origin,
+                            window,
+                            cx,
+                        );
                     }
                 } else {
-                    let single_line: std::borrow::Cow<'_, str> = if error.contains('\n') {
-                        std::borrow::Cow::Owned(error.replace('\n', " "))
-                    } else {
-                        std::borrow::Cow::Borrowed(error.as_ref())
-                    };
-                    let shaped = truncate_to_width(window, &single_line, &style, err_rect.w);
+                    let shaped = truncate_to_width(window, &error_text, &style, err_rect.w);
                     let w = f32::from(shaped.width());
                     let x = err_rect.x + mirror_x_in_width(0.0, w, err_rect.w, c.direction);
                     let _ = shaped.paint(
