@@ -1081,3 +1081,276 @@ async fn elasticsearch_bulk_retries_request_errors_and_unknown_item_responses() 
   }
   server.abort();
 }
+
+#[test]
+fn upsert_documents_releases_claimed_leases_on_renew_and_apply_errors() {
+  let cluster = PgCluster::start_docker().expect("start PostgreSQL 16");
+  let template = cluster.ensure_template(&MigrationSet::from_migrations(vec![])).unwrap();
+  let lease = cluster.lease(&template, DEFAULT_LEASE_TTL).unwrap();
+  tokio::runtime::Builder::new_multi_thread()
+    .worker_threads(2)
+    .enable_all()
+    .build()
+    .unwrap()
+    .block_on(async {
+      let db = ServerDb::connect(DbConfig::new(lease.url())).await.unwrap();
+      sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        .execute(db.pool())
+        .await
+        .unwrap();
+      db.ensure_schema_ready().await.unwrap();
+      let pool = db.pool();
+
+      let embedded_config = SearchConfig {
+        enabled: true,
+        ..SearchConfig::default()
+      };
+      let embedded_generation = ensure(pool, &embedded_config, None, false).await.unwrap();
+
+      let seed_workspace = |generation_id: Uuid, workspace_id: &'static str| async move {
+        sqlx::query("INSERT INTO workspaces(id) VALUES ($1)")
+          .bind(workspace_id)
+          .execute(pool)
+          .await
+          .unwrap();
+        sqlx::query(
+          "INSERT INTO search_projection.workspace_states(generation_id, workspace_id, covered, pending_scope)
+           VALUES ($1, $2, true, 'none')
+           ON CONFLICT (generation_id, workspace_id) DO UPDATE SET covered = true, pending_scope = 'none'",
+        )
+        .bind(generation_id)
+        .bind(workspace_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        for doc_id in ["doc-a", "doc-b"] {
+          insert_wire_doc(pool, generation_id, workspace_id, doc_id).await;
+        }
+      };
+
+      type LeaseState = (String, bool, Option<i64>, Option<String>, bool);
+      let load_states = |generation_id: Uuid, workspace_id: &'static str| async move {
+        sqlx::query_as::<_, LeaseState>(
+          "SELECT doc_id,
+                  published_source_version = target_source_version,
+                  claim_fence,
+                  lease_owner,
+                  lease_expires_at IS NOT NULL
+           FROM search_projection.document_states
+           WHERE generation_id = $1 AND workspace_id = $2
+           ORDER BY doc_id",
+        )
+        .bind(generation_id)
+        .bind(workspace_id)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+      };
+
+      // Case 1: renew_claims fails with IndexNotReady after claim_document succeeds.
+      seed_workspace(embedded_generation.id, "ws-renew-fail").await;
+      let prepared_embedded = EmbeddedSearchIndex::new();
+      prepared_embedded.prepare_generation(embedded_generation.id).await;
+      sqlx::raw_sql(
+        r#"CREATE OR REPLACE FUNCTION search_projection.test_expire_ws_lease_on_doc_claim()
+           RETURNS trigger AS $$
+           BEGIN
+             IF NEW.workspace_id = 'ws-renew-fail'
+                AND NEW.doc_id = 'doc-b'
+                AND OLD.claim_fence IS NULL
+                AND NEW.claim_fence IS NOT NULL THEN
+               UPDATE search_projection.workspace_states
+               SET lease_expires_at = clock_timestamp()
+               WHERE generation_id = NEW.generation_id
+                 AND workspace_id = NEW.workspace_id;
+             END IF;
+             RETURN NEW;
+           END;
+           $$ LANGUAGE plpgsql;
+           CREATE TRIGGER test_expire_ws_lease_trigger
+             AFTER UPDATE ON search_projection.document_states
+             FOR EACH ROW
+             EXECUTE FUNCTION search_projection.test_expire_ws_lease_on_doc_claim();"#,
+      )
+      .execute(pool)
+      .await
+      .unwrap();
+
+      let renew_err = reconcile_workspace(pool, &prepared_embedded, None, &embedded_generation, "ws-renew-fail")
+        .await
+        .unwrap_err();
+      assert!(
+        matches!(renew_err, SearchError::IndexNotReady),
+        "expected IndexNotReady on renew_claims failure, got {renew_err:?}"
+      );
+      assert_eq!(
+        load_states(embedded_generation.id, "ws-renew-fail").await,
+        vec![
+          ("doc-a".to_owned(), false, None, None, false),
+          ("doc-b".to_owned(), false, None, None, false),
+        ],
+        "renew_claims failure must release all claimed document leases"
+      );
+
+      sqlx::raw_sql(
+        "DROP TRIGGER test_expire_ws_lease_trigger ON search_projection.document_states;
+         DROP FUNCTION search_projection.test_expire_ws_lease_on_doc_claim();",
+      )
+      .execute(pool)
+      .await
+      .unwrap();
+      assert!(
+        reconcile_workspace(pool, &prepared_embedded, None, &embedded_generation, "ws-renew-fail")
+          .await
+          .unwrap()
+      );
+      assert_eq!(
+        load_states(embedded_generation.id, "ws-renew-fail").await,
+        vec![
+          ("doc-a".to_owned(), true, None, None, false),
+          ("doc-b".to_owned(), true, None, None, false),
+        ],
+        "documents must publish immediately on the next tick after renew_claims recovery"
+      );
+
+      // Case 2: apply_documents fails with a non-retryable error (malformed Manticore bulk response).
+      let fail_manticore = Arc::new(std::sync::atomic::AtomicBool::new(true));
+      let fail_manticore_flag = Arc::clone(&fail_manticore);
+      let (mc_addr, _, mc_server) = spawn_mock_http(move |req| match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/sql?mode=raw") => MockReply::json(200, json!({"total": 0})),
+        ("POST", "/bulk") => {
+          if fail_manticore_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            MockReply {
+              status: 200,
+              content_type: "application/json",
+              body: "not-json".to_owned(),
+            }
+          } else {
+            let count = req.body.lines().filter(|line| !line.is_empty()).count();
+            let items = (0..count)
+              .map(|_| json!({"replace": {"status": 200, "created": 1}}))
+              .collect::<Vec<_>>();
+            MockReply::json(200, json!({"errors": false, "items": items}))
+          }
+        }
+        other => panic!("unexpected Manticore request: {other:?}"),
+      })
+      .await;
+      let mc_config = SearchConfig {
+        enabled: true,
+        provider: "manticoresearch".into(),
+        endpoint: format!("http://{mc_addr}"),
+        ..SearchConfig::default()
+      };
+      let mc_provider = SearchProvider::new(&mc_config).unwrap();
+      let mc_generation = ensure(pool, &mc_config, Some(&mc_provider), false).await.unwrap();
+      seed_workspace(mc_generation.id, "ws-apply-err").await;
+
+      let apply_err = reconcile_workspace(
+        pool,
+        &EmbeddedSearchIndex::new(),
+        Some(&mc_provider),
+        &mc_generation,
+        "ws-apply-err",
+      )
+      .await
+      .unwrap_err();
+      assert!(
+        matches!(apply_err, SearchError::Json { .. }),
+        "expected Json error on malformed Manticore bulk response, got {apply_err:?}"
+      );
+      assert_eq!(
+        load_states(mc_generation.id, "ws-apply-err").await,
+        vec![
+          ("doc-a".to_owned(), false, None, None, false),
+          ("doc-b".to_owned(), false, None, None, false),
+        ],
+        "apply_documents error must release all claimed document leases"
+      );
+
+      fail_manticore.store(false, std::sync::atomic::Ordering::SeqCst);
+      assert!(
+        reconcile_workspace(
+          pool,
+          &EmbeddedSearchIndex::new(),
+          Some(&mc_provider),
+          &mc_generation,
+          "ws-apply-err",
+        )
+        .await
+        .unwrap()
+      );
+      assert_eq!(
+        load_states(mc_generation.id, "ws-apply-err").await,
+        vec![
+          ("doc-a".to_owned(), true, None, None, false),
+          ("doc-b".to_owned(), true, None, None, false),
+        ],
+        "documents must publish immediately on the next tick after apply_documents recovers"
+      );
+      mc_server.abort();
+
+      // Case 3: Elasticsearch 503 maps items to BulkItemResult::Retry, releases each claim, and returns ProviderUnavailable.
+      let fail_bulk = Arc::new(std::sync::atomic::AtomicBool::new(true));
+      let fail_bulk_flag = Arc::clone(&fail_bulk);
+      let (addr, _, server) = spawn_mock_http(move |req| {
+        if req.method == "HEAD" {
+          return MockReply::json(200, json!({}));
+        }
+        assert_eq!(req.path, "/_bulk?refresh=wait_for");
+        if fail_bulk_flag.load(std::sync::atomic::Ordering::SeqCst) {
+          return MockReply::json(503, json!({"error": {"type": "unavailable_shards_exception"}}));
+        }
+        bulk_success(&bulk_actions(&req.body))
+      })
+      .await;
+      let es_config = elasticsearch_config(addr);
+      let es_provider = SearchProvider::new(&es_config).unwrap();
+      let es_generation = ensure(pool, &es_config, Some(&es_provider), false).await.unwrap();
+      seed_workspace(es_generation.id, "ws-provider-unavailable").await;
+
+      let unavailable_err = reconcile_workspace(
+        pool,
+        &EmbeddedSearchIndex::new(),
+        Some(&es_provider),
+        &es_generation,
+        "ws-provider-unavailable",
+      )
+      .await
+      .unwrap_err();
+      assert!(
+        matches!(unavailable_err, SearchError::ProviderUnavailable),
+        "expected ProviderUnavailable on ES 503, got {unavailable_err:?}"
+      );
+      assert_eq!(
+        load_states(es_generation.id, "ws-provider-unavailable").await,
+        vec![
+          ("doc-a".to_owned(), false, None, None, false),
+          ("doc-b".to_owned(), false, None, None, false),
+        ],
+        "ProviderUnavailable must leave all document leases released"
+      );
+
+      fail_bulk.store(false, std::sync::atomic::Ordering::SeqCst);
+      assert!(
+        reconcile_workspace(
+          pool,
+          &EmbeddedSearchIndex::new(),
+          Some(&es_provider),
+          &es_generation,
+          "ws-provider-unavailable",
+        )
+        .await
+        .unwrap()
+      );
+      assert_eq!(
+        load_states(es_generation.id, "ws-provider-unavailable").await,
+        vec![
+          ("doc-a".to_owned(), true, None, None, false),
+          ("doc-b".to_owned(), true, None, None, false),
+        ],
+        "documents must publish immediately on the next tick after provider recovers"
+      );
+      server.abort();
+    });
+}

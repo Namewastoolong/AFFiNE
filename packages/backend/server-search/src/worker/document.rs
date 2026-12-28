@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use server_db::{begin_pool_tx, commit_pool_tx};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -32,6 +34,27 @@ pub(super) async fn upsert_documents(
   if doc_ids.is_empty() {
     return Ok(());
   }
+  let mut claimed = VecDeque::with_capacity(doc_ids.len());
+  let result = upsert_documents_inner(context, doc_ids, repair_published, &mut claimed).await;
+  for (doc_id, fence) in claimed {
+    let _ = release_document_claim(
+      context.pool,
+      context.generation.id,
+      context.workspace_id,
+      &doc_id,
+      fence,
+    )
+    .await;
+  }
+  result
+}
+
+async fn upsert_documents_inner(
+  context: &WorkspaceReconcileContext<'_>,
+  doc_ids: Vec<String>,
+  repair_published: bool,
+  claimed: &mut VecDeque<(String, i64)>,
+) -> SearchResult<()> {
   let mut documents = Vec::with_capacity(doc_ids.len());
   let renew_every = std::time::Duration::from_secs(15);
   let mut last_renewal = tokio::time::Instant::now();
@@ -45,6 +68,7 @@ pub(super) async fn upsert_documents(
     let Some(claim) = claim_document(context, &doc_id, repair_published).await? else {
       continue;
     };
+    claimed.push_back((doc_id.clone(), claim.fence));
     match projection_changes(context, &doc_id, &claim).await {
       Ok(changes) => documents.push(ClaimedDocument {
         id: doc_id,
@@ -60,6 +84,7 @@ pub(super) async fn upsert_documents(
           &claim,
         )
         .await?;
+        claimed.pop_back();
       }
       Err(error) => return Err(error),
     }
@@ -90,14 +115,17 @@ pub(super) async fn upsert_documents(
     } = context;
     match result {
       BulkItemResult::Applied => {
-        complete_document(pool, generation.id, workspace_id, &document.id, &document.claim).await?
+        complete_document(pool, generation.id, workspace_id, &document.id, &document.claim).await?;
+        claimed.pop_front();
       }
       BulkItemResult::Rejected => {
-        mark_document_failed(pool, generation.id, workspace_id, &document.id, &document.claim).await?
+        mark_document_failed(pool, generation.id, workspace_id, &document.id, &document.claim).await?;
+        claimed.pop_front();
       }
       BulkItemResult::Retry => {
         retry = true;
         release_document_claim(pool, generation.id, workspace_id, &document.id, document.claim.fence).await?;
+        claimed.pop_front();
       }
     }
   }
